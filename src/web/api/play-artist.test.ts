@@ -6,7 +6,6 @@ import request from "supertest";
 import { createPlayerRouter } from "./player.js";
 import { BotInstance } from "../../bot/instance.js";
 import { PlayQueue } from "../../audio/queue.js";
-import type { BotDatabase } from "../../data/database.js";
 
 function song(id: string): Song {
   return {
@@ -16,7 +15,7 @@ function song(id: string): Song {
     album: "25",
     duration: 200,
     coverUrl: "c",
-    platform: "netease",
+    platform: "youtube",
   };
 }
 
@@ -29,11 +28,15 @@ it("rejects disabled Subsonic before dispatching commands, resolving or mutating
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => { (req as any).user = { role: "admin" }; next(); });
-  app.use("/api/player", createPlayerRouter({ getBot: () => bot } as any, { error: vi.fn() } as any,
-    undefined, undefined, undefined, undefined, { enabledProviders: ["netease"] }));
+  app.use("/api/player", createPlayerRouter(
+    { getBot: () => bot } as any,
+    { error: vi.fn() } as any,
+    undefined,
+    { enabledProviders: ["youtube"] },
+  ));
   const platform = "subsonic";
   const body = { platform, query: "music", playlistId: "1", albumId: "2", artistId: "3", song: { ...song("4"), platform } };
-  for (const route of ["play", "add", "fm", "playlist", "play-playlist", "play-album", "play-artist",
+  for (const route of ["play", "add", "playlist", "play-playlist", "play-album", "play-artist",
                        "play-song", "play-next-song", "play-now-song", "add-song", "add-by-id"]) {
     await request(app).post("/api/player/b/" + route).send(body).expect(403);
   }
@@ -105,7 +108,7 @@ describe("collection playback serialization", () => {
     const bot: any = {
       playGate: Promise.resolve(),
       getProviderFor: () => ({
-        platform: "netease",
+        platform: "youtube",
         getAlbumSongs: async () => [song("A")],
         getPlaylistSongs: async () => [song("A")],
         getArtistSongs: async () => [song("A")],
@@ -135,10 +138,9 @@ describe("collection playback serialization", () => {
     app.use("/api/player/b/play-song", (_req, _res, next) => { notifySingleArrived(); next(); });
     app.use("/api/player", createPlayerRouter({ getBot: () => bot } as any, { error: vi.fn() } as any));
     const collectionRequest = request(app).post(`/api/player/b/play-${kind}`)
-      .send({ [`${kind}Id`]: "collection", platform: "netease" }).then((res) => res);
+      .send({ [`${kind}Id`]: "collection", platform: "youtube" }).then((res) => res);
     await artistStarted;
     const singleRequest = request(app).post("/api/player/b/play-song").send({ song: song("B") }).then((res) => res);
-    // Let the overlapping HTTP request enter the real route while A's URL is pending.
     await singleArrived;
     await Promise.resolve();
     await Promise.resolve();
@@ -154,58 +156,8 @@ describe("collection playback serialization", () => {
 });
 
 describe("collection preflight", () => {
-  it.each(["playlist", "album", "artist"])("checks QQ %s availability using the room's playback account", async kind => {
-    const queue = new PlayQueue();
-    const personalTracks = [{ ...song("personal-library-track"), platform: "qq" }];
-    const readLibrary = vi.fn(async () => personalTracks);
-    const personal = {
-      platform: "qq",
-      getPlaylistSongs: readLibrary,
-      getAlbumSongs: readLibrary,
-      getArtistSongs: readLibrary,
-      getPlayableSongIds: vi.fn(async () => new Set<string>()),
-    };
-    const shared = {
-      platform: "qq",
-      withCookie: vi.fn(() => personal),
-      getPlayableSongIds: vi.fn(async () => new Set(["personal-library-track"])),
-    };
-    const bot = {
-      getProviderFor: () => shared,
-      getQueueManager: () => queue,
-      getPlayer: () => ({ stop: vi.fn(), resetFailures: vi.fn() }),
-      runExclusive: (work: () => Promise<unknown>) => work(),
-      resolveAndPlay: vi.fn(async () => true),
-      emit: vi.fn(),
-    };
-    const db = {
-      getUserMusicPreference: () => null,
-      getUserMusicCookie: () => null,
-      getGrantedMusicAccount: () => ({ cookie: "private-test-cookie", label: "Member's account", accountId: "account" }),
-    } as unknown as BotDatabase;
-    const app = express();
-    app.use(express.json());
-    app.use((req, _res, next) => {
-      (req as { user?: unknown }).user = { id: "member", role: "member", bots: new Set(["b"]), capabilities: new Set(["player.control"]) };
-      next();
-    });
-    app.use("/api/player", createPlayerRouter({ getBot: () => bot } as any, { error: vi.fn() } as any,
-      db, undefined, undefined, undefined, { perUserMusicAccounts: true }));
-
-    const response = await request(app).post(`/api/player/b/play-${kind}`)
-      .send({ [`${kind}Id`]: "id", platform: "qq" }).expect(200);
-
-    expect(response.body).toMatchObject({ ok: true });
-    expect(response.text).not.toContain("private-test-cookie");
-    expect(readLibrary).toHaveBeenCalledOnce();
-    expect(personal.getPlayableSongIds).not.toHaveBeenCalled();
-    expect(shared.getPlayableSongIds).toHaveBeenCalledWith(["personal-library-track"]);
-    expect(queue.current()?.id).toBe("personal-library-track");
-  });
-
   it.each([
     ["playlist", "empty", 200],
-    ["playlist", "unavailable", 200],
     ["album", "empty", 200],
     ["album", "error", 500],
   ])("preserves current playback if the %s is %s", async (kind, result, status) => {
@@ -215,14 +167,13 @@ describe("collection preflight", () => {
     const player = { stop: vi.fn(), resetFailures: vi.fn() };
     const loadSongs = async () => {
       if (result === "error") throw new Error("Upstream failed");
-      return result === "empty" ? [] : [song("next")];
+      return [];
     };
     const bot = {
       getProviderFor: () => ({
-        platform: "qq",
+        platform: "youtube",
         getPlaylistSongs: loadSongs,
         getAlbumSongs: loadSongs,
-        getPlayableSongIds: async () => new Set<string>(),
       }),
       getQueueManager: () => queue,
       getPlayer: () => player,
@@ -232,7 +183,7 @@ describe("collection preflight", () => {
     app.use((req, _res, next) => { (req as any).user = { role: "admin" }; next(); });
     app.use("/api/player", createPlayerRouter({ getBot: () => bot } as any, { error: vi.fn() } as any));
 
-    const response = await request(app).post(`/api/player/b/play-${kind}`).send({ [`${kind}Id`]: "id", platform: "qq" });
+    const response = await request(app).post(`/api/player/b/play-${kind}`).send({ [`${kind}Id`]: "id", platform: "youtube" });
 
     expect(response.status).toBe(status);
     if (status === 200) expect(response.body).toMatchObject({ ok: false });
@@ -296,7 +247,7 @@ it("reports a failed restart while the existing track is still playing", async (
   app.use("/api/player", createPlayerRouter({ getBot: () => bot } as any, { error: vi.fn() } as any));
 
   const response = await request(app).post("/api/player/b/play-song").send({ song: song("playing") });
-  expect(response.body).toEqual({ ok: false, message: expect.stringContaining("当前曲目继续播放") });
+  expect(response.body).toEqual({ ok: false, message: expect.stringContaining("current track is still playing") });
 });
 
 it("keeps authenticated Subsonic links and headers out of the shared queue", async () => {
@@ -310,10 +261,19 @@ it("keeps authenticated Subsonic links and headers out of the shared queue", asy
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => { (req as any).user = { role: "admin" }; next(); });
-  app.use("/api/player", createPlayerRouter({ getBot: () => bot } as any, { error: vi.fn() } as any,
-    undefined, undefined, undefined, undefined, { enabledProviders: ["subsonic"] }));
-  const track = { ...song("id"), platform: "subsonic", url: "https://music.example/stream?t=private",
-    httpHeaders: { token: "private" }, coverUrl: "/api/music/subsonic/cover?id=cover&u=private" };
+  app.use("/api/player", createPlayerRouter(
+    { getBot: () => bot } as any,
+    { error: vi.fn() } as any,
+    undefined,
+    { enabledProviders: ["subsonic"] },
+  ));
+  const track = {
+    ...song("id"),
+    platform: "subsonic",
+    url: "https://music.example/stream?t=private",
+    httpHeaders: { token: "private" },
+    coverUrl: "/api/music/subsonic/cover?id=cover&u=private",
+  };
   await request(app).post("/api/player/b/add-song").send({ song: track }).expect(200);
   expect(queue.current() ?? queue.list()[0]).toMatchObject({ id: "id", coverUrl: "/api/music/subsonic/cover?id=cover" });
   expect(JSON.stringify(queue.list())).not.toContain("private");

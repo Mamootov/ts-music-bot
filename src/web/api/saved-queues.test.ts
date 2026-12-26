@@ -11,7 +11,7 @@ const song = (id: string) => ({
   name: id,
   artist: "",
   album: "",
-  platform: "netease" as const,
+  platform: "youtube" as const,
   coverUrl: "",
   duration: 1,
 });

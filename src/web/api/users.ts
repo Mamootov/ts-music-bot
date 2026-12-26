@@ -221,11 +221,11 @@ export function createUsersRouter(
 
   const requireDjGrantAdmin: RequestHandler<{ id: string }> = (req, res, next) => {
     if (req.user?.role !== "admin" || req.authMethod !== "session") {
-      res.status(403).json({ error: "需要管理员网页登录" });
+      res.status(403).json({ error: "Admin web login is required." });
       return;
     }
     if (users.findById(req.params.id)?.role !== "member") {
-      res.status(404).json({ error: "找不到成员" });
+      res.status(404).json({ error: "Member not found." });
       return;
     }
     next();
@@ -260,13 +260,13 @@ export function createUsersRouter(
     const { botId, durationMinutes } = req.body ?? {};
     if (typeof botId !== "string" || !botId || !Number.isSafeInteger(durationMinutes)
       || durationMinutes < 1 || durationMinutes > 1440) {
-      res.status(400).json({ error: "请选择机器人，并输入 1–1440 分钟的有效时长" });
+      res.status(400).json({ error: "Select a bot and enter a valid duration between 1 and 1440 minutes." });
       return;
     }
     const userId = req.params.id;
     const bots = permissions.getBotAccess(userId);
     if ((bots !== "all" && !bots.includes(botId)) || !botManager?.getBot(botId)) {
-      res.status(400).json({ error: "该机器人不在成员可访问的范围内" });
+      res.status(400).json({ error: "This bot is outside the member's accessible scope." });
       return;
     }
     const serverTime = Date.now();

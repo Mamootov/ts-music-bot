@@ -2,14 +2,157 @@ import { Router } from "express";
 import { createRoomRouter } from "./room.js";
 import { readRoomSettings } from "../../data/room-settings.js";
 import type { BotManager } from "../../bot/manager.js";
-import type { BotConfig, GuestModeConfig, SpotifyConfig, JellyfinConfig, SubsonicConfig, GateableProvider } from "../../data/config.js";
+import type {
+  BotConfig,
+  GuestModeConfig,
+  JellyfinConfig,
+  ProxyConfig,
+  SubsonicConfig,
+  GateableProvider,
+} from "../../data/config.js";
 import { saveConfig, GATEABLE_PROVIDERS, isProviderEnabled, mergeSubsonicConfig, subsonicRestUrl } from "../../data/config.js";
 import type { Logger } from "../../logger.js";
-import type { BotDatabase } from "../../data/database.js";
+import {
+  normalizeAllowedGroups,
+  normalizeAllowedUsers,
+  type BotDatabase,
+} from "../../data/database.js";
 import type { AvatarStore } from "../../data/avatars.js";
+import type { YtDlpRunner } from "../../music/ytdlp.js";
+import { ProxyRuntime, maskProxyConfig } from "../../net/proxy.js";
+import { parseServerAddress } from "../../ts-protocol/voice-endpoint.js";
 import { requirePermission, requireBotAccess } from "../middleware/requirePermission.js";
 import { requireNotGuest } from "../middleware/requireNotGuest.js";
 import { GUEST_PERMISSION_FLAGS } from "../../data/permissions.js";
+
+const VALID_SERVER_PROTOCOLS = new Set(["", "ts3", "ts6"]);
+
+function parseAllowedGroupsInput(
+  raw: unknown,
+): { value?: number[]; error?: string } {
+  if (raw === undefined) return {};
+  if (!Array.isArray(raw)) {
+    return { error: "allowedGroups must be an array of non-negative integers" };
+  }
+  const seen = new Set<number>();
+  const result: number[] = [];
+  for (const item of raw) {
+    if (typeof item !== "number" || !Number.isInteger(item) || item < 0) {
+      return { error: "allowedGroups must be an array of non-negative integers" };
+    }
+    if (!seen.has(item)) {
+      seen.add(item);
+      result.push(item);
+    }
+  }
+  return { value: result };
+}
+
+function parseAllowedUsersInput(
+  raw: unknown,
+): { value?: string[]; error?: string } {
+  if (raw === undefined) return {};
+  if (!Array.isArray(raw)) {
+    return { error: "allowedUsers must be an array of strings" };
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      return { error: "allowedUsers must be an array of strings" };
+    }
+    const trimmed = item.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  return { value: result };
+}
+
+function validateServerPort(raw: unknown): { value?: number; error?: string } {
+  if (raw === undefined) return {};
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > 65535) {
+    return { error: "serverPort must be an integer between 1 and 65535" };
+  }
+  return { value: raw };
+}
+
+function validateServerProtocol(raw: unknown): { value?: "" | "ts3" | "ts6"; error?: string } {
+  if (raw === undefined) return {};
+  if (typeof raw !== "string" || !VALID_SERVER_PROTOCOLS.has(raw)) {
+    return { error: 'serverProtocol must be "", "ts3", or "ts6"' };
+  }
+  return { value: raw as "" | "ts3" | "ts6" };
+}
+
+function mergeAndValidateProxyInput(
+  stored: ProxyConfig,
+  raw: unknown,
+): { value?: ProxyConfig; error?: string } {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { error: "proxy must be an object" };
+  }
+  const input = raw as Record<string, unknown>;
+  const enabled = input.enabled !== undefined ? input.enabled : stored.enabled;
+  if (typeof enabled !== "boolean") {
+    return { error: "proxy.enabled must be a boolean" };
+  }
+  const protocol = input.protocol !== undefined ? input.protocol : stored.protocol;
+  if (protocol !== "http" && protocol !== "socks5") {
+    return { error: 'proxy.protocol must be "http" or "socks5"' };
+  }
+  const host =
+    input.host !== undefined
+      ? typeof input.host === "string"
+        ? input.host.trim()
+        : null
+      : stored.host;
+  if (host === null) {
+    return { error: "proxy.host must be a string" };
+  }
+  if (/[\s/\\]/.test(host) || host.includes("://")) {
+    return { error: "proxy.host must be a valid hostname or IP address without a scheme" };
+  }
+  const port = input.port !== undefined ? input.port : stored.port;
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return { error: "proxy.port must be an integer between 1 and 65535" };
+  }
+  if (enabled && !host) {
+    return { error: "proxy.host is required when proxy is enabled" };
+  }
+  const username =
+    input.username !== undefined
+      ? typeof input.username === "string"
+        ? input.username.trim()
+        : null
+      : stored.username;
+  if (username === null) {
+    return { error: "proxy.username must be a string" };
+  }
+
+  let password = "";
+  const identityUnchanged =
+    host === stored.host && port === stored.port && username === stored.username;
+  if (input.clearPassword === true) {
+    password = "";
+  } else if (typeof input.password === "string" && input.password.length > 0) {
+    password = input.password;
+  } else if (identityUnchanged) {
+    password = stored.password;
+  }
+
+  return {
+    value: {
+      enabled,
+      protocol,
+      host,
+      port,
+      username,
+      password,
+    },
+  };
+}
 
 export function createBotRouter(
   botManager: BotManager,
@@ -19,37 +162,14 @@ export function createBotRouter(
   botDb: BotDatabase,
   avatarStore: AvatarStore,
   onGuestPolicyChanged?: (cfg: GuestModeConfig) => void,
-  // I2: the single process-wide OAuth, so a UI-entered Client ID reaches the
-  // live instance on save (no restart). Structural type = SpotifyOAuth.configure.
-  spotifyOAuth?: { configure(clientId?: string, redirectUri?: string): void },
-  // R2-4: the process-wide Web API SEARCH provider. Boot only wires creds when
-  // spotify.enabled is already true, so a fresh install that enables Spotify via
-  // Settings must push creds here too, or search stays empty until a restart.
-  // Structural type = SpotifyProvider.setCreds.
-  spotifyProvider?: { setCreds(clientId: string, clientSecret: string): void },
-  // The live JellyfinProvider, so a Settings save re-points the connection
-  // without a restart (configure() drops the cached token only when
-  // credential-relevant fields actually changed). Structural type =
-  // JellyfinProvider.configure.
   jellyfinProvider?: { configure(cfg: JellyfinConfig): void },
   subsonicProvider?: { configure(cfg: SubsonicConfig): void },
+  ytDlpRunner?: Pick<YtDlpRunner, "getStatus">,
+  proxyRuntime?: Pick<ProxyRuntime, "reconfigure" | "testConnectivity">,
 ): Router {
   const router = Router();
-  router.use(createRoomRouter(botManager, botDb, config));
+  router.use(createRoomRouter(botManager, botDb, config, ytDlpRunner));
 
-  // Masked spotify view shared by the GET response and the POST echo. The raw
-  // clientSecret is write-only and NEVER serialized — only whether one is stored.
-  const maskedSpotify = () => ({
-    enabled: config.spotify.enabled,
-    backend: config.spotify.backend,
-    clientId: config.spotify.clientId,
-    deviceName: config.spotify.deviceName,
-    bitrate: config.spotify.bitrate,
-    hasClientSecret: config.spotify.clientSecret.length > 0,
-  });
-
-  // Masked jellyfin view: password and apiKey are write-only — only their
-  // presence is reported (mirrors maskedSpotify's clientSecret handling).
   const maskedJellyfin = () => ({
     serverUrl: config.jellyfin.serverUrl,
     authMode: config.jellyfin.authMode,
@@ -58,11 +178,14 @@ export function createBotRouter(
     hasPassword: config.jellyfin.password.length > 0,
     hasApiKey: config.jellyfin.apiKey.length > 0,
   });
+
   const maskedSubsonic = () => ({
     serverUrl: config.subsonic.serverUrl,
     username: config.subsonic.username,
     hasPassword: config.subsonic.password.length > 0,
   });
+
+  const maskedProxy = () => maskProxyConfig(config.proxy);
 
   router.get("/", (req, res) => {
     const all = botManager.getAllBots().map((b) => b.getStatus());
@@ -74,33 +197,32 @@ export function createBotRouter(
     res.json({ bots });
   });
 
-  // GET /api/bot/settings — 读取全局 bot 行为设置
+  // GET /api/bot/settings — read global bot behavior settings
   // NOTE: must be registered before "/:id" so it isn't shadowed by the param route.
   router.get("/settings", requireNotGuest, (req, res) => {
+    const canManage = req.user?.role === "admin" || req.user?.capabilities?.has("bot.manage");
     res.json({
+      webHost: config.webHost,
+      webPort: config.webPort,
       idleTimeoutMinutes: config.idleTimeoutMinutes ?? 0,
       autoPauseOnEmpty: config.autoPauseOnEmpty,
       voiceDucking: config.voiceDucking,
       localAudioEnabled: config.localAudioEnabled,
       savedQueuesEnabled: config.savedQueuesEnabled,
-      perUserMusicAccounts: config.perUserMusicAccounts === true,
       playKeepsQueue: config.playKeepsQueue,
-      // Silent re-resolve budget for a track whose URL came back empty.
       playUrlRetries: config.playUrlRetries ?? 0,
       adminGroups: config.adminGroups ?? [],
       guestMode: config.guestMode,
-      spotify: maskedSpotify(),
+      proxy: maskedProxy(),
       jellyfin: maskedJellyfin(),
-      subsonic: req.user?.role === "admin" || req.user?.capabilities?.has("bot.manage")
-        ? maskedSubsonic() : undefined,
+      subsonic: canManage ? maskedSubsonic() : undefined,
       enabledProviders: config.enabledProviders,
       defaultPlatform: config.defaultPlatform,
     });
   });
 
-  // POST /api/bot/settings — 保存全局 bot 行为设置 (gated: changing global bot
-  // behavior is a bot.manage operation, consistent with PR #80's permission model)
-  router.post("/settings", requirePermission("bot.manage"), (req, res) => {
+  // POST /api/bot/settings — update global bot behavior settings
+  router.post("/settings", requirePermission("bot.manage"), async (req, res) => {
     // Only admins can change guest policy. Reject mixed requests before applying any settings.
     if (req.body?.guestMode !== undefined && req.user?.role !== "admin") {
       res.status(403).json({ error: "forbidden" });
@@ -117,18 +239,21 @@ export function createBotRouter(
     const connectionChanged = subsonic && (subsonic.serverUrl !== config.subsonic.serverUrl ||
       subsonic.username !== config.subsonic.username || subsonic.password !== config.subsonic.password);
     if (subsonic?.serverUrl && !subsonicRestUrl(subsonic.serverUrl)) {
-      res.status(400).json({ error: "请输入有效的 Subsonic HTTP(S) 服务器地址" });
+      res.status(400).json({ error: "Enter a valid Subsonic HTTP(S) server URL" });
       return;
     }
     if (subsonicEnabled && (subsonic || !wasSubsonicEnabled)) {
       const connection = subsonic ?? config.subsonic;
       if (!subsonicRestUrl(connection.serverUrl) || !connection.username || !connection.password) {
-        res.status(400).json({ error: "启用 Subsonic 需要服务器地址、用户名和密码" });
+        res.status(400).json({ error: "Enabling Subsonic requires server URL, username, and password" });
         return;
       }
     }
 
     const {
+      webHost,
+      webPort,
+      proxy,
       idleTimeoutMinutes,
       autoPauseOnEmpty,
       localAudioEnabled,
@@ -136,8 +261,37 @@ export function createBotRouter(
       guestMode,
       adminGroups,
       playUrlRetries,
-      perUserMusicAccounts,
     } = req.body;
+
+    let webBindChanged = false;
+    let nextWebHost = config.webHost;
+    let nextWebPort = config.webPort;
+    if (webHost !== undefined) {
+      if (typeof webHost !== "string" || !webHost.trim()) {
+        res.status(400).json({ error: "webHost must be a non-empty string" });
+        return;
+      }
+      nextWebHost = webHost.trim();
+      if (nextWebHost !== config.webHost) webBindChanged = true;
+    }
+    if (webPort !== undefined) {
+      if (typeof webPort !== "number" || !Number.isInteger(webPort) || webPort < 1 || webPort > 65535) {
+        res.status(400).json({ error: "webPort must be an integer between 1 and 65535" });
+        return;
+      }
+      nextWebPort = webPort;
+      if (nextWebPort !== config.webPort) webBindChanged = true;
+    }
+
+    let nextProxy = config.proxy;
+    if (proxy !== undefined) {
+      const mergedProxy = mergeAndValidateProxyInput(config.proxy, proxy);
+      if (mergedProxy.error || !mergedProxy.value) {
+        res.status(400).json({ error: mergedProxy.error ?? "Invalid proxy configuration" });
+        return;
+      }
+      nextProxy = mergedProxy.value;
+    }
 
     const hasIdle = idleTimeoutMinutes !== undefined;
     if (hasIdle && (typeof idleTimeoutMinutes !== "number" || idleTimeoutMinutes < 0)) {
@@ -147,8 +301,6 @@ export function createBotRouter(
 
     const hasAutoPause = typeof autoPauseOnEmpty === "boolean";
     const hasLocalAudioEnabled = typeof localAudioEnabled === "boolean";
-    // Retry budget is an integer 0..5; out-of-range is a client bug, not
-    // something to silently clamp, so it 400s like the other numeric fields.
     const hasPlayUrlRetries = playUrlRetries !== undefined;
     if (
       hasPlayUrlRetries &&
@@ -161,24 +313,15 @@ export function createBotRouter(
       return;
     }
 
-    const hasPerUserMusicAccounts = typeof perUserMusicAccounts === "boolean";
-    if (hasPerUserMusicAccounts && req.user?.role !== "admin") {
-      res.status(403).json({ error: "forbidden" });
-      return;
-    }
-
-    // Stage the whole request. A failed save must not grant guest access or
-    // leave changes in memory for an unrelated save to persist later.
     const changes: Partial<BotConfig> = {};
+    if (webHost !== undefined) changes.webHost = nextWebHost;
+    if (webPort !== undefined) changes.webPort = nextWebPort;
+    if (proxy !== undefined) changes.proxy = nextProxy;
     if (hasIdle) changes.idleTimeoutMinutes = idleTimeoutMinutes;
     if (hasAutoPause) changes.autoPauseOnEmpty = autoPauseOnEmpty;
     if (hasLocalAudioEnabled) changes.localAudioEnabled = localAudioEnabled;
     if (hasPlayUrlRetries) changes.playUrlRetries = playUrlRetries;
-    if (hasPerUserMusicAccounts) changes.perUserMusicAccounts = perUserMusicAccounts;
 
-    // Voice ducking is a partial settings block. Merge only known, strictly
-    // valid fields so malformed JSON cannot replace the object or inject NaN /
-    // out-of-range gain values into the live audio path.
     const nextVoiceDucking = { ...config.voiceDucking };
     const hasVoiceDucking =
       voiceDucking !== null &&
@@ -198,9 +341,6 @@ export function createBotRouter(
       }
     }
 
-    // Saved-queues + play-keeps-queue toggles (default off). Both read live from
-    // config by BotInstance / the saved-queues router, so no per-bot push needed;
-    // only a literal boolean mutates the stored value (junk is ignored).
     if (typeof req.body.savedQueuesEnabled === "boolean") {
       changes.savedQueuesEnabled = req.body.savedQueuesEnabled;
     }
@@ -222,7 +362,6 @@ export function createBotRouter(
           if (typeof guestMode.permissions[f] === "boolean") {
             gm.permissions[f] = guestMode.permissions[f];
           } else if (f === "uploadLocalAudio" && Object.hasOwn(guestMode.permissions, f)) {
-            // A malformed opt-in must fail closed, while an omitted flag is a partial edit.
             gm.permissions[f] = false;
           }
         }
@@ -236,35 +375,6 @@ export function createBotRouter(
       );
     }
 
-    // Partial-merge the spotify block (mirrors config.ts validation). Invalid
-    // sub-fields are ignored rather than 400-ing the whole request. Omitting
-    // `spotify` entirely leaves config.spotify untouched.
-    const VALID_BACKENDS = ["auto", "go-librespot", "librespot"] as const;
-    const VALID_BITRATES = [96, 160, 320];
-    const nextSpotify = { ...config.spotify };
-    const sp = req.body?.spotify;
-    if (sp && typeof sp === "object") {
-      const t = nextSpotify;
-      if (typeof sp.enabled === "boolean") t.enabled = sp.enabled;
-      if (typeof sp.backend === "string" && (VALID_BACKENDS as readonly string[]).includes(sp.backend)) {
-        t.backend = sp.backend as SpotifyConfig["backend"];
-      }
-      if (typeof sp.clientId === "string") t.clientId = sp.clientId;
-      // Secret is write-only + set-on-non-empty so a blank field never wipes it.
-      if (typeof sp.clientSecret === "string" && sp.clientSecret.length > 0) {
-        t.clientSecret = sp.clientSecret;
-      }
-      if (typeof sp.deviceName === "string" && sp.deviceName.trim().length > 0) {
-        t.deviceName = sp.deviceName.trim();
-      }
-      if (typeof sp.bitrate === "number" && VALID_BITRATES.includes(sp.bitrate)) {
-        t.bitrate = sp.bitrate;
-      }
-    }
-
-    // Partial-merge the jellyfin block (same contract as spotify): invalid
-    // sub-fields are ignored; password/apiKey are write-only and only stored
-    // when non-empty so a blank (masked) field never wipes them.
     const nextJellyfin = { ...config.jellyfin };
     const jf = req.body?.jellyfin;
     if (jf && typeof jf === "object") {
@@ -279,21 +389,10 @@ export function createBotRouter(
       if (typeof jf.userId === "string") t.userId = jf.userId;
     }
 
-    // enabledProviders: full replace, known providers only (mirrors loadConfig).
-    // An empty array is a valid "all gateable sources off". NOTE: the NetEase/QQ
-    // sidecar API servers are only started at boot, so newly enabling those two
-    // still needs a restart; jellyfin and the rest take effect immediately.
     const enabledProviders = Array.isArray(ep)
       ? ep.filter((p: unknown): p is GateableProvider => (GATEABLE_PROVIDERS as readonly string[]).includes(p as string))
       : config.enabledProviders;
 
-    // defaultPlatform (issue #126): the operator-chosen default source for
-    // platform-less commands/REST/WebUI calls. Reconciled AFTER enabledProviders
-    // so both are validated against the same (possibly updated) enabled list:
-    //   1) Drop a stored default that the new enabledProviders no longer allows,
-    //      keeping the persisted config consistent with loadConfig's invariant.
-    //   2) Apply an explicit change — `null`/`""` clears it (back to priority
-    //      order); a known+enabled provider sets it; anything else is ignored.
     let defaultPlatform = config.defaultPlatform && enabledProviders.includes(config.defaultPlatform)
       ? config.defaultPlatform : null;
     const dp = req.body.defaultPlatform;
@@ -309,7 +408,7 @@ export function createBotRouter(
     try {
       saveConfig(configPath, {
         ...config, ...changes, guestMode: gm, voiceDucking: nextVoiceDucking,
-        spotify: nextSpotify, jellyfin: nextJellyfin,
+        jellyfin: nextJellyfin,
       });
     } catch (err) {
       logger.error({ err }, "Failed to save bot settings");
@@ -317,75 +416,89 @@ export function createBotRouter(
       return;
     }
 
-    // Existing bots and controllers retain references to these settings.
-    // Subsonic uses a replacement object to detect a connection change.
     Object.assign(config, changes);
     const { permissions, ...policy } = gm;
     Object.assign(config.guestMode, policy);
     Object.assign(config.guestMode.permissions, permissions);
     Object.assign(config.voiceDucking, nextVoiceDucking);
-    Object.assign(config.spotify, nextSpotify);
     Object.assign(config.jellyfin, nextJellyfin);
     if (connectionChanged || wasSubsonicEnabled !== subsonicEnabled) {
       subsonicProvider?.configure(config.subsonic);
     }
 
-    // Hot-apply the (possibly re-pointed) Jellyfin connection to the live
-    // provider — a Settings save must work without a restart.
     if (jf && typeof jf === "object") {
       jellyfinProvider?.configure(config.jellyfin);
     }
 
-    // I2: only when the spotify block was present, push the (possibly UI-entered)
-    // Client ID into the live process-wide OAuth so Connect works without a
-    // restart. Empty clientId => undefined redirect => configure() disables OAuth.
-    if (sp && typeof sp === "object") {
-      const redirectUri = config.spotify.clientId
-        ? `http://127.0.0.1:${config.webPort}/api/spotify/callback`
-        : undefined;
-      spotifyOAuth?.configure(config.spotify.clientId, redirectUri);
-      // R2-4: also refresh the live Web API search provider so search/getAuthStatus
-      // work without a restart. Uses the post-merge values so a masked/omitted
-      // secret keeps the stored one. The secret is never logged.
-      spotifyProvider?.setCreds(config.spotify.clientId, config.spotify.clientSecret);
-    }
-
-    // Guest-mode changed: tear down / re-scope in-flight guest WS sockets so a
-    // disabled or narrowed scope takes effect immediately (matches requireAuth's
-    // "disabling immediately invalidates in-flight guest sessions" invariant).
     if (hasGuestMode) {
       onGuestPolicyChanged?.(config.guestMode);
     }
 
-    // 通知所有 bot 实例更新
+    if (proxy !== undefined && proxyRuntime) {
+      try {
+        await proxyRuntime.reconfigure(config.proxy);
+      } catch (err) {
+        logger.warn({ err }, "Failed to reconfigure live proxy runtime");
+      }
+    }
+
     for (const bot of botManager.getAllBots()) {
       if (wasSubsonicEnabled && (!subsonicEnabled || connectionChanged)) bot.invalidateSubsonicPlayback();
       if (hasIdle) bot.updateIdleTimeout(config.idleTimeoutMinutes);
       if (hasAutoPause) bot.updateAutoPause(config.autoPauseOnEmpty);
       if (hasVoiceDucking) bot.updateVoiceDucking(config.voiceDucking);
-      if (typeof req.body.savedQueuesEnabled === "boolean" || Array.isArray(req.body.enabledProviders) || hasLocalAudioEnabled || req.body.spotify) {
+      if (typeof req.body.savedQueuesEnabled === "boolean" || Array.isArray(req.body.enabledProviders) || hasLocalAudioEnabled) {
         bot.updateRoomSettings?.(readRoomSettings(botDb, bot.id));
       }
     }
 
     res.json({
+      webHost: config.webHost,
+      webPort: config.webPort,
+      ...(webBindChanged ? { restartRequired: true } : {}),
       idleTimeoutMinutes: config.idleTimeoutMinutes ?? 0,
       autoPauseOnEmpty: config.autoPauseOnEmpty,
       voiceDucking: config.voiceDucking,
       localAudioEnabled: config.localAudioEnabled,
       savedQueuesEnabled: config.savedQueuesEnabled,
-      perUserMusicAccounts: config.perUserMusicAccounts === true,
       playKeepsQueue: config.playKeepsQueue,
-      // Silent re-resolve budget for a track whose URL came back empty.
       playUrlRetries: config.playUrlRetries ?? 0,
       adminGroups: config.adminGroups ?? [],
       guestMode: config.guestMode,
-      spotify: maskedSpotify(),
+      proxy: maskedProxy(),
       jellyfin: maskedJellyfin(),
       subsonic: maskedSubsonic(),
       enabledProviders: config.enabledProviders,
       defaultPlatform: config.defaultPlatform,
     });
+  });
+
+  // POST /api/bot/settings/proxy/test — probe proxy connectivity without mutating saved config
+  router.post("/settings/proxy/test", requirePermission("bot.manage"), async (req, res) => {
+    const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+    const merged = mergeAndValidateProxyInput(config.proxy, { ...body, enabled: true });
+    if (merged.error || !merged.value) {
+      res.status(200).json({ ok: false, error: merged.error ?? "Invalid proxy configuration" });
+      return;
+    }
+
+    try {
+      if (proxyRuntime) {
+        const result = await proxyRuntime.testConnectivity(merged.value);
+        res.json(result);
+        return;
+      }
+      const tempRuntime = new ProxyRuntime(config.proxy, { logger });
+      try {
+        const result = await tempRuntime.testConnectivity(merged.value);
+        res.json(result);
+      } finally {
+        await tempRuntime.stop();
+      }
+    } catch (err) {
+      logger.warn({ err }, "Proxy connectivity test failed");
+      res.json({ ok: false, error: (err as Error).message || "Proxy test failed" });
+    }
   });
 
   router.get("/:id", requireBotAccess("id"), (req, res) => {
@@ -397,17 +510,19 @@ export function createBotRouter(
     res.json(bot.getStatus());
   });
 
-  // Get saved config for a bot
   router.get("/:id/config", requirePermission("bot.manage"), requireBotAccess("id"), (req, res) => {
     const saved = botManager.getBotConfig(req.params.id);
     if (!saved) {
       res.status(404).json({ error: "Bot config not found" });
       return;
     }
-    // Never expose the TS identity / API key to the client; the edit form only
-    // consumes channel/server passwords.
-    const { ts6ApiKey: _ts6ApiKey, identity: _identity, ...safe } = saved as unknown as Record<string, unknown>;
-    res.json(safe);
+    const { ts6ApiKey, identity: _identity, ...safe } = saved as unknown as Record<string, unknown>;
+    res.json({
+      ...safe,
+      hasTs6ApiKey: typeof ts6ApiKey === "string" && ts6ApiKey.length > 0,
+      allowedGroups: normalizeAllowedGroups(saved.allowedGroups),
+      allowedUsers: normalizeAllowedUsers(saved.allowedUsers),
+    });
   });
 
   router.get("/:id/avatar", requirePermission("bot.manage"), requireBotAccess("id"), (req, res) => {
@@ -485,24 +600,65 @@ export function createBotRouter(
         channelId,
         channelPassword,
         serverPassword,
+        serverProtocol,
+        ts6ApiKey,
         autoStart,
-      } = req.body;
-      if (!name || !serverAddress || !nickname) {
+        allowedGroups,
+        allowedUsers,
+      } = req.body ?? {};
+      if (
+        typeof name !== "string" || !name.trim() ||
+        typeof serverAddress !== "string" || !serverAddress.trim() ||
+        typeof nickname !== "string" || !nickname.trim()
+      ) {
         res
           .status(400)
           .json({ error: "name, serverAddress, and nickname are required" });
         return;
       }
+      const portCheck = validateServerPort(serverPort);
+      if (portCheck.error) {
+        res.status(400).json({ error: portCheck.error });
+        return;
+      }
+      const protoCheck = validateServerProtocol(serverProtocol);
+      if (protoCheck.error) {
+        res.status(400).json({ error: protoCheck.error });
+        return;
+      }
+      if (autoStart !== undefined && typeof autoStart !== "boolean") {
+        res.status(400).json({ error: "autoStart must be a boolean" });
+        return;
+      }
+      const groupsCheck = parseAllowedGroupsInput(allowedGroups);
+      if (groupsCheck.error) {
+        res.status(400).json({ error: groupsCheck.error });
+        return;
+      }
+      const usersCheck = parseAllowedUsersInput(allowedUsers);
+      if (usersCheck.error) {
+        res.status(400).json({ error: usersCheck.error });
+        return;
+      }
+      const parsedAddress = parseServerAddress(serverAddress, portCheck.value ?? 9987);
+      if (!parsedAddress.host) {
+        res.status(400).json({ error: "serverAddress must be a valid hostname, IP, or server nickname" });
+        return;
+      }
       const bot = await botManager.createBot({
-        name,
-        serverAddress,
-        serverPort: serverPort ?? 9987,
-        nickname,
+        name: name.trim(),
+        serverAddress: parsedAddress.host,
+        serverPort: parsedAddress.hasExplicitPort ? parsedAddress.port : (portCheck.value ?? 9987),
+        nickname: nickname.trim(),
         defaultChannel,
         channelId,
         channelPassword,
         serverPassword,
+        serverProtocol: protoCheck.value,
+        ts6ApiKey: typeof ts6ApiKey === "string" ? ts6ApiKey : undefined,
         autoStart: autoStart ?? false,
+        allowedGroups: groupsCheck.value ?? [],
+        allowedUsers: usersCheck.value ?? [],
       });
       res.status(201).json(bot.getStatus());
     } catch (err) {
@@ -511,7 +667,6 @@ export function createBotRouter(
     }
   });
 
-  // Update bot config (must be stopped first to apply connection changes)
   router.put("/:id", requirePermission("bot.manage"), requireBotAccess("id"), async (req, res) => {
     try {
       const bot = botManager.getBot(req.params.id);
@@ -519,10 +674,79 @@ export function createBotRouter(
         res.status(404).json({ error: "Bot not found" });
         return;
       }
-      const { name, serverAddress, serverPort, nickname, defaultChannel, channelId, channelPassword, serverPassword } = req.body;
-      // Update in database
+      const {
+        name,
+        serverAddress,
+        serverPort,
+        nickname,
+        defaultChannel,
+        channelId,
+        channelPassword,
+        serverPassword,
+        serverProtocol,
+        ts6ApiKey,
+        autoStart,
+        allowedGroups,
+        allowedUsers,
+      } = req.body ?? {};
+      if (name !== undefined && (typeof name !== "string" || !name.trim())) {
+        res.status(400).json({ error: "name must be a non-empty string" });
+        return;
+      }
+      if (serverAddress !== undefined && (typeof serverAddress !== "string" || !serverAddress.trim())) {
+        res.status(400).json({ error: "serverAddress must be a non-empty string" });
+        return;
+      }
+      if (nickname !== undefined && (typeof nickname !== "string" || !nickname.trim())) {
+        res.status(400).json({ error: "nickname must be a non-empty string" });
+        return;
+      }
+      const portCheck = validateServerPort(serverPort);
+      if (portCheck.error) {
+        res.status(400).json({ error: portCheck.error });
+        return;
+      }
+      const protoCheck = validateServerProtocol(serverProtocol);
+      if (protoCheck.error) {
+        res.status(400).json({ error: protoCheck.error });
+        return;
+      }
+      if (autoStart !== undefined && typeof autoStart !== "boolean") {
+        res.status(400).json({ error: "autoStart must be a boolean" });
+        return;
+      }
+      const groupsCheck = parseAllowedGroupsInput(allowedGroups);
+      if (groupsCheck.error) {
+        res.status(400).json({ error: groupsCheck.error });
+        return;
+      }
+      const usersCheck = parseAllowedUsersInput(allowedUsers);
+      if (usersCheck.error) {
+        res.status(400).json({ error: usersCheck.error });
+        return;
+      }
+      const parsedAddress =
+        typeof serverAddress === "string"
+          ? parseServerAddress(serverAddress, portCheck.value ?? 9987)
+          : null;
+      if (parsedAddress && !parsedAddress.host) {
+        res.status(400).json({ error: "serverAddress must be a valid hostname, IP, or server nickname" });
+        return;
+      }
       botManager.updateBot(req.params.id, {
-        name, serverAddress, serverPort, nickname, defaultChannel, channelId, channelPassword, serverPassword,
+        name: typeof name === "string" ? name.trim() : undefined,
+        serverAddress: parsedAddress ? parsedAddress.host : undefined,
+        serverPort: parsedAddress?.hasExplicitPort ? parsedAddress.port : portCheck.value,
+        nickname: typeof nickname === "string" ? nickname.trim() : undefined,
+        defaultChannel,
+        channelId,
+        channelPassword,
+        serverPassword,
+        serverProtocol: protoCheck.value,
+        ts6ApiKey: typeof ts6ApiKey === "string" ? ts6ApiKey : undefined,
+        autoStart,
+        allowedGroups: groupsCheck.value,
+        allowedUsers: usersCheck.value,
       });
       res.json({ success: true });
     } catch (err) {

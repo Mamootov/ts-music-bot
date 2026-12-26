@@ -1,15 +1,15 @@
-import express, { Router, type Request, type Response } from "express";
-import type { MusicProvider, Song, Album, SearchResult } from "../../music/provider.js";
+import express, { Router, type Response } from "express";
+import { SongUrlUnavailable, type MusicProvider, type Song, type Album, type SearchResult } from "../../music/provider.js";
 import { musicRequestError } from "../../music/request-error.js";
-import { YouTubeProvider } from "../../music/youtube.js";
 import { isSubsonicQuality, type SubsonicProvider } from "../../music/subsonic.js";
 import type { Logger } from "../../logger.js";
 import { isProviderEnabled, defaultPlatform, saveConfig, type BotConfig } from "../../data/config.js";
-import type { BotDatabase } from "../../data/database.js";
+import { getFfmpegStatus } from "../../audio/player.js";
+import type { YtDlpRunner } from "../../music/ytdlp.js";
+import { parsePlaylistRef, parseSongRef } from "../../bot/song-ref.js";
 import { requirePermission } from "../middleware/requirePermission.js";
 import { requireNotGuest } from "../middleware/requireNotGuest.js";
 import { authorize } from "../middleware/authorize.js";
-import { resolveProviderForRequest } from "./provider-scope.js";
 
 /**
  * Body cap for a local upload. express.raw buffers the whole body in memory,
@@ -20,24 +20,6 @@ import { resolveProviderForRequest } from "./provider-scope.js";
  */
 export const LOCAL_UPLOAD_LIMIT = "500mb";
 
-/**
- * Body parser for the local-upload route.
- *
- * `type` includes "video/*" (#149): the browser sends the File's own MIME
- * type, so an .mp4 arrives as video/mp4 and used to be rejected by this
- * filter before ever reaching the provider. Only the audio track is kept —
- * uploadAudio remuxes it out on the way in.
- *
- * express.raw hands an oversize body to the default error handler, which
- * answers with an HTML page carrying a stack trace and absolute server paths
- * (unless NODE_ENV=production, which this project never sets). Video makes
- * hitting the cap far more likely than audio did, so that one case is
- * translated into the same JSON shape the rest of this route returns. Any
- * other body-parser error is passed on untouched.
- *
- * Exported as a factory so tests can drive the identical path with a small
- * limit instead of allocating half a gigabyte.
- */
 export function createLocalUploadBody(limit: string): express.RequestHandler {
   const raw = express.raw({
     type: ["audio/*", "video/*", "application/octet-stream"],
@@ -51,7 +33,7 @@ export function createLocalUploadBody(limit: string): express.RequestHandler {
       }
       const e = err as { type?: string; status?: number };
       if (e?.type === "entity.too.large" || e?.status === 413) {
-        res.status(413).json({ error: `文件太大，单个文件上限 ${limit}` });
+        res.status(413).json({ error: `File too large. Maximum size is ${limit}.` });
         return;
       }
       next(err);
@@ -61,11 +43,15 @@ export function createLocalUploadBody(limit: string): express.RequestHandler {
 
 const localUploadBody = createLocalUploadBody(LOCAL_UPLOAD_LIMIT);
 
-const UNIFIED_SEARCH_TIMEOUT_MS = 5_000;
+const UNIFIED_SEARCH_TIMEOUT_MS = 8_000;
+const PROXIED_UNIFIED_SEARCH_TIMEOUT_MS = 18_000;
 const SEARCH_TIMEOUT = Symbol("search timeout");
 
-async function searchWithDeadline(search: () => Promise<SearchResult>): Promise<{
-  status: "success" | "timeout" | "error";
+async function searchWithDeadline(
+  search: () => Promise<SearchResult>,
+  timeoutMs: number,
+): Promise<{
+  status: "success" | "timeout" | "error" | "proxy_error";
   elapsedMs: number;
   result?: SearchResult;
 }> {
@@ -75,14 +61,20 @@ async function searchWithDeadline(search: () => Promise<SearchResult>): Promise<
   try {
     const result = await Promise.race([
       new Promise<typeof SEARCH_TIMEOUT>((resolve) => {
-        timer = setTimeout(() => resolve(SEARCH_TIMEOUT), UNIFIED_SEARCH_TIMEOUT_MS);
+        timer = setTimeout(() => resolve(SEARCH_TIMEOUT), timeoutMs);
       }),
       search(),
     ]);
     if (result === SEARCH_TIMEOUT) return { status: "timeout", elapsedMs: elapsedMs() };
     return { status: "success", elapsedMs: elapsedMs(), result };
   } catch (err) {
+    if (err instanceof SongUrlUnavailable && err.failure.code === "proxy_error") {
+      return { status: "proxy_error", elapsedMs: elapsedMs() };
+    }
     const code = (err as { code?: unknown } | null)?.code;
+    if (code === "proxy_error") {
+      return { status: "proxy_error", elapsedMs: elapsedMs() };
+    }
     const status = code === "ECONNABORTED" || code === "ETIMEDOUT" ? "timeout" : "error";
     return { status, elapsedMs: elapsedMs() };
   } finally {
@@ -90,73 +82,70 @@ async function searchWithDeadline(search: () => Promise<SearchResult>): Promise<
   }
 }
 
-export function createMusicRouter(
-  neteaseProvider: MusicProvider,
-  qqProvider: MusicProvider,
-  bilibiliProvider: MusicProvider,
-  logger: Logger,
-  localProvider?: MusicProvider,
-  config?: BotConfig,
-  kugouProvider?: MusicProvider,
-  spotifyProvider?: MusicProvider,
-  jellyfinProvider?: MusicProvider,
-  // When set (alongside config), a quality change is persisted to config.json so
-  // it survives a restart (#125). Omitted by unit-test routers → no persistence.
-  configPath?: string,
-  // Per-user music accounts (#164 follow-up): when config.perUserMusicAccounts
-  // is on, a request carrying a linked account reads through that account
-  // instead of the bot's shared login. Omitted by unit-test routers → shared.
-  database?: BotDatabase,
-  subsonicProvider?: MusicProvider & Pick<SubsonicProvider, "getCover" | "getLatestAlbums">,
-): Router {
+export interface MusicRouterOptions {
+  youtubeProvider: MusicProvider;
+  soundcloudProvider?: MusicProvider;
+  streamProvider?: MusicProvider;
+  localProvider?: MusicProvider;
+  jellyfinProvider?: MusicProvider;
+  subsonicProvider?: MusicProvider & Pick<SubsonicProvider, "getCover" | "getLatestAlbums">;
+  ytDlpRunner?: Pick<YtDlpRunner, "getStatus">;
+  unifiedSearchTimeoutMs?: number;
+  logger: Logger;
+  config?: BotConfig;
+  configPath?: string;
+}
+
+export function createMusicRouter(options: MusicRouterOptions): Router {
+  const {
+    youtubeProvider,
+    soundcloudProvider,
+    streamProvider,
+    localProvider,
+    jellyfinProvider,
+    subsonicProvider,
+    ytDlpRunner,
+    unifiedSearchTimeoutMs,
+    logger,
+    config,
+    configPath,
+  } = options;
+
   const router = Router();
-  const youtubeProvider: MusicProvider = new YouTubeProvider();
 
   function isLocalAudioEnabled(): boolean {
     return config?.localAudioEnabled !== false;
   }
 
-  function getProvider(platform?: string): MusicProvider {
-    if (platform === "bilibili") return bilibiliProvider;
-    if (platform === "youtube") return youtubeProvider;
-    if (platform === "local" && localProvider) return localProvider;
-    if (platform === "kugou" && kugouProvider) return kugouProvider;
-    if (platform === "spotify" && spotifyProvider) return spotifyProvider;
-    if (platform === "jellyfin" && jellyfinProvider) return jellyfinProvider;
-    if (platform === "subsonic" && subsonicProvider) return subsonicProvider;
-    return platform === "qq" ? qqProvider : neteaseProvider;
+  function getProvider(platform?: string): MusicProvider | undefined {
+    if (!platform || platform === "youtube") return youtubeProvider;
+    if (platform === "soundcloud") return soundcloudProvider;
+    if (platform === "stream") return streamProvider;
+    if (platform === "local") return localProvider;
+    if (platform === "jellyfin") return jellyfinProvider;
+    if (platform === "subsonic") return subsonicProvider;
+    return undefined;
   }
 
   /**
-   * Provider gating for user-supplied platform params. No platform → the
-   * configured default (see defaultPlatform(); netease in the default config).
-   * A disabled platform gets a friendly 400 and null back — the handler must
-   * return immediately. Without a config (unit-test routers), everything
-   * stays enabled.
+   * Provider gating for user-supplied platform params. No platform -> the
+   * configured default (youtube by default). A disabled platform gets a 400
+   * and null back. Without a config (unit-test routers), non-Subsonic
+   * configured providers stay enabled.
    */
-  function resolveProvider(
-    platform: unknown,
-    res: Response,
-    req?: Request,
-  ): MusicProvider | null {
+  function resolveProvider(platform: unknown, res: Response): MusicProvider | null {
     const requested = typeof platform === "string" && platform ? platform : undefined;
-    const target = requested ?? (config ? defaultPlatform(config) : "netease");
+    const target = requested ?? (config ? defaultPlatform(config) : "youtube");
     if (config ? !isProviderEnabled(config, target) : target === "subsonic") {
-      res.status(400).json({ error: `音源未启用：${target} (provider disabled)` });
+      res.status(400).json({ error: `Source "${target}" is disabled in settings.` });
       return null;
     }
-    if (target === "subsonic" && !subsonicProvider) {
-      res.status(501).json({ error: "Subsonic 音源未配置" });
+    const provider = getProvider(target);
+    if (!provider) {
+      res.status(501).json({ error: `Source "${target}" is not configured.` });
       return null;
     }
-    // Per-user accounts: with the feature on, a user who linked their own
-    // account reads search/playlists/lyrics/artists through THAT
-    // login instead of the bot's shared one, so members stop seeing the
-    // admin's library. Everyone else keeps the shared provider unchanged.
-    return resolveProviderForRequest(req, target, getProvider(target), {
-      database,
-      config,
-    });
+    return provider;
   }
 
   router.post(
@@ -164,7 +153,7 @@ export function createMusicRouter(
     authorize({ capability: "player.queue", guestFlag: "uploadLocalAudio" }),
     (_req, res, next) => {
       if (!isLocalAudioEnabled()) {
-        res.status(403).json({ error: "本地音频播放已关闭" });
+        res.status(403).json({ error: "Local audio playback is disabled in settings." });
         return;
       }
       next();
@@ -207,6 +196,115 @@ export function createMusicRouter(
     },
   );
 
+  router.get("/local/list", async (_req, res) => {
+    if (!isLocalAudioEnabled()) {
+      res.status(403).json({ error: "Local audio playback is disabled in settings." });
+      return;
+    }
+    if (!localProvider) {
+      res.json({ songs: [] });
+      return;
+    }
+    try {
+      const listable = localProvider as MusicProvider & { listSongs?: () => Song[] };
+      const songs =
+        typeof listable.listSongs === "function"
+          ? listable.listSongs()
+          : (await localProvider.search("", 200, 0)).songs;
+      res.json({ songs });
+    } catch (err) {
+      logger.warn({ err }, "Failed to list local audio files");
+      res.status(500).json({ error: "Failed to list local audio files" });
+    }
+  });
+
+  router.post("/resolve-url", async (req, res) => {
+    const rawUrl = typeof req.body?.url === "string" ? req.body.url.trim() : "";
+    if (!rawUrl) {
+      res.status(400).json({ error: "url is required" });
+      return;
+    }
+
+    const playlistRef = parsePlaylistRef(rawUrl);
+    const songRef = playlistRef ? null : parseSongRef(rawUrl);
+    if (!playlistRef && (!songRef || !songRef.platform)) {
+      res.status(400).json({
+        error: `Unsupported URL or no playable audio stream found: ${rawUrl}`,
+      });
+      return;
+    }
+
+    const targetPlatform = playlistRef?.platform ?? songRef!.platform!;
+    const provider = resolveProvider(targetPlatform, res);
+    if (!provider) return;
+
+    try {
+      if (playlistRef) {
+        const songs = await provider.getPlaylistSongs(playlistRef.id);
+        if (songs.length === 0) {
+          res.status(404).json({ error: `No playable tracks found in playlist: ${rawUrl}` });
+          return;
+        }
+        res.json({
+          platform: targetPlatform,
+          isPlaylist: true,
+          song: songs[0],
+          songs,
+        });
+        return;
+      }
+
+      const resolvable = provider as MusicProvider & {
+        resolveUrl?: (url: string) => Promise<{ songs: Song[]; isPlaylist: boolean }>;
+      };
+      if (targetPlatform === "stream" && typeof resolvable.resolveUrl === "function") {
+        const resolved = await resolvable.resolveUrl(songRef!.id);
+        if (!resolved.songs.length) {
+          res.status(400).json({
+            error: `Unsupported URL or no playable audio stream found: ${rawUrl}`,
+          });
+          return;
+        }
+        res.json({
+          platform: targetPlatform,
+          isPlaylist: resolved.isPlaylist,
+          song: resolved.songs[0],
+          songs: resolved.songs,
+        });
+        return;
+      }
+
+      const song = await provider.getSongDetail(songRef!.id);
+      if (!song) {
+        res.status(404).json({ error: `Track not found for URL: ${rawUrl}` });
+        return;
+      }
+      const normalized = { ...song, platform: provider.platform };
+      res.json({
+        platform: targetPlatform,
+        isPlaylist: false,
+        song: normalized,
+        songs: [normalized],
+      });
+    } catch (err) {
+      if (err instanceof SongUrlUnavailable) {
+        const status =
+          err.failure.code === "unsupported_url"
+            ? 400
+            : err.failure.code === "not_found"
+              ? 404
+              : err.failure.code === "ytdlp_missing" || err.failure.code === "ffmpeg_missing"
+                ? 503
+                : 502;
+        res.status(status).json({ error: err.failure.message, code: err.failure.code });
+        return;
+      }
+      const error = musicRequestError(err);
+      logger.warn({ err: error }, "URL resolution failed");
+      res.status(502).json({ error: error.message });
+    }
+  });
+
   router.get("/search", async (req, res) => {
     try {
       const { q, platform, limit, offset } = req.query;
@@ -218,15 +316,13 @@ export function createMusicRouter(
         res.json({ songs: [], playlists: [], albums: [] });
         return;
       }
-      const provider = resolveProvider(platform, res, req);
+      const provider = resolveProvider(platform, res);
       if (!provider) return;
-      // Server-side pagination: offset lets the web load past the first page.
-      // Clamp to >= 0 so a bad/negative value falls back to the first page.
       const parsedOffset = Math.max(0, parseInt(offset as string) || 0);
       const result = await provider.search(
         q as string,
         parseInt(limit as string) || 20,
-        parsedOffset
+        parsedOffset,
       );
       res.json(result);
     } catch (err) {
@@ -244,15 +340,12 @@ export function createMusicRouter(
         return;
       }
       const parsedLimit = parseInt(limit as string) || 20;
-      // Keep the merged order and result types of the original endpoint.
       const providers = {
+        youtube: youtubeProvider,
+        soundcloud: soundcloudProvider,
+        local: localProvider,
         jellyfin: jellyfinProvider,
         subsonic: subsonicProvider,
-        netease: neteaseProvider,
-        qq: qqProvider,
-        bilibili: bilibiliProvider,
-        local: localProvider,
-        kugou: kugouProvider,
       };
       const selected = typeof sources === "string" ? sources.split(",").map((name) => name.trim()) : undefined;
       if (sources !== undefined && (!selected || selected.some((name) => !Object.hasOwn(providers, name)))) {
@@ -260,13 +353,16 @@ export function createMusicRouter(
         return;
       }
       const enabled = (platform: string) => config ? isProviderEnabled(config, platform) : platform !== "subsonic";
+      const searchDeadlineMs =
+        unifiedSearchTimeoutMs ??
+        (config?.proxy?.enabled ? PROXIED_UNIFIED_SEARCH_TIMEOUT_MS : UNIFIED_SEARCH_TIMEOUT_MS);
       const results = await Promise.all(Object.entries(providers).map(async ([platform, provider]) => {
         if (!provider || !enabled(platform) || (selected && !selected.includes(platform))) return null;
-        const { result, status, elapsedMs } = await searchWithDeadline(() => {
-          const scoped = resolveProviderForRequest(req, platform, provider, { database, config });
-          return scoped.search(q, parsedLimit, 0, { reportFailures: true });
-        });
-        const supportsArtists = platform === "subsonic" || platform === "netease" || platform === "qq";
+        const { result, status, elapsedMs } = await searchWithDeadline(
+          () => provider.search(q, parsedLimit, 0, { reportFailures: true }),
+          searchDeadlineMs,
+        );
+        const supportsArtists = platform === "subsonic";
         const supportsCollections = supportsArtists || platform === "jellyfin";
         const songs = result?.songs ?? [];
         const albums = supportsCollections ? result?.albums ?? [] : [];
@@ -293,10 +389,10 @@ export function createMusicRouter(
   router.get("/song/:id", async (req, res) => {
     try {
       if (req.query.platform === "local" && !isLocalAudioEnabled()) {
-        res.status(403).json({ error: "本地音频播放已关闭" });
+        res.status(403).json({ error: "Local audio playback is disabled in settings." });
         return;
       }
-      const provider = resolveProvider(req.query.platform, res, req);
+      const provider = resolveProvider(req.query.platform, res);
       if (!provider) return;
       const song = await provider.getSongDetail(req.params.id);
       if (!song) {
@@ -311,7 +407,7 @@ export function createMusicRouter(
 
   router.get("/playlist/:id", async (req, res) => {
     try {
-      const provider = resolveProvider(req.query.platform, res, req);
+      const provider = resolveProvider(req.query.platform, res);
       if (!provider) return;
       const songs = await provider.getPlaylistSongs(req.params.id);
       res.json({ songs });
@@ -322,7 +418,7 @@ export function createMusicRouter(
 
   router.get("/recommend/playlists", async (req, res) => {
     try {
-      const provider = resolveProvider(req.query.platform, res, req);
+      const provider = resolveProvider(req.query.platform, res);
       if (!provider) return;
       const playlists = await provider.getRecommendPlaylists();
       res.json({ playlists });
@@ -333,7 +429,7 @@ export function createMusicRouter(
 
   router.get("/album/:id", async (req, res) => {
     try {
-      const provider = resolveProvider(req.query.platform, res, req);
+      const provider = resolveProvider(req.query.platform, res);
       if (!provider) return;
       const songs = await provider.getAlbumSongs(req.params.id);
       res.json({ songs });
@@ -344,7 +440,7 @@ export function createMusicRouter(
 
   router.get("/lyrics/:id", async (req, res) => {
     try {
-      const provider = resolveProvider(req.query.platform, res, req);
+      const provider = resolveProvider(req.query.platform, res);
       if (!provider) return;
       const lyrics = await provider.getLyrics(req.params.id);
       res.json({ lyrics });
@@ -355,15 +451,12 @@ export function createMusicRouter(
 
   router.get("/artist/:id", async (req, res) => {
     try {
-      const provider = resolveProvider(req.query.platform, res, req);
+      const provider = resolveProvider(req.query.platform, res);
       if (!provider) return;
       if (!provider.getArtistDetail) {
         res.status(501).json({ error: "Not supported by this provider" });
         return;
       }
-      // Each piece degrades independently: a source that cannot list albums (or
-      // a transient upstream failure) must not take the hero or the songs down
-      // with it, so every call falls back to an empty value.
       const [artist, songs, albums] = await Promise.all([
         provider.getArtistDetail(req.params.id).catch(() => null),
         provider.getArtistSongs
@@ -383,43 +476,9 @@ export function createMusicRouter(
     }
   });
 
-  router.get("/recommend/songs", requireNotGuest, async (req, res) => {
-    try {
-      const provider = resolveProvider(req.query.platform, res, req);
-      if (!provider) return;
-      if (!provider.getDailyRecommendSongs) {
-        res.status(501).json({ error: "Not supported by this provider" });
-        return;
-      }
-      const songs = await provider.getDailyRecommendSongs();
-      res.json({ songs });
-    } catch (err) {
-      const error = musicRequestError(err);
-      logger.error({ err: error }, "Get daily recommend songs failed");
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  router.get("/personal/fm", requireNotGuest, async (req, res) => {
-    try {
-      const provider = resolveProvider(req.query.platform, res, req);
-      if (!provider) return;
-      if (!provider.getPersonalFm) {
-        res.status(501).json({ error: "Not supported by this provider" });
-        return;
-      }
-      const songs = await provider.getPersonalFm();
-      res.json({ songs });
-    } catch (err) {
-      const error = musicRequestError(err);
-      logger.error({ err: error }, "Get personal FM failed");
-      res.status(500).json({ error: error.message });
-    }
-  });
-
   router.get("/user/playlists", requireNotGuest, async (req, res) => {
     try {
-      const provider = resolveProvider(req.query.platform, res, req);
+      const provider = resolveProvider(req.query.platform, res);
       if (!provider) return;
       if (!provider.getUserPlaylists) {
         res.status(501).json({ error: "Not supported by this provider" });
@@ -436,7 +495,7 @@ export function createMusicRouter(
 
   router.get("/playlist/:id/detail", async (req, res) => {
     try {
-      const provider = resolveProvider(req.query.platform, res, req);
+      const provider = resolveProvider(req.query.platform, res);
       if (!provider) return;
       if (!provider.getPlaylistDetail) {
         res.status(501).json({ error: "Not supported by this provider" });
@@ -455,71 +514,84 @@ export function createMusicRouter(
     }
   });
 
-  // B站热门视频
-  router.get("/bilibili/popular", async (req, res) => {
-    try {
-      const provider = bilibiliProvider as any;
-      if (provider.getPopularVideos) {
-        const limit = parseInt(req.query.limit as string) || 20;
-        const songs = await provider.getPopularVideos(limit);
-        res.json({ songs });
-      } else {
-        res.json({ songs: [] });
-      }
-    } catch (err) {
-      logger.error({ err }, "Get bilibili popular failed");
-      res.status(500).json({ error: (err as Error).message });
-    }
-  });
-
-  // B站分P列表查询
-  router.get("/bilibili/parts", async (req, res) => {
-    try {
-      const bvid = (req.query.bvid as string)?.trim();
-      if (!bvid) {
-        res.status(400).json({ error: "bvid is required" });
-        return;
-      }
-      const provider = bilibiliProvider as any;
-      if (typeof provider.getVideoParts === "function") {
-        const result = await provider.getVideoParts(bvid);
-        if (!result) {
-          res.status(404).json({ error: "Video not found" });
-          return;
-        }
-        res.json(result);
-      } else {
-        res.status(501).json({ error: "Not supported" });
-      }
-    } catch (err) {
-      logger.error({ err }, "Get bilibili parts failed");
-      res.status(500).json({ error: (err as Error).message });
-    }
-  });
-
-  // Enabled sources + default platform, for the web UI (source tabs, default
-  // search/playback source). Without a config (unit-test routers) everything
-  // reports enabled with the legacy netease default.
-  router.get("/providers", (_req, res) => {
+  router.get("/providers", async (_req, res) => {
     const ALL_PLATFORMS = [
+      "youtube",
+      "soundcloud",
+      "stream",
+      "local",
       "jellyfin",
       "subsonic",
-      "netease",
-      "qq",
-      "bilibili",
-      "youtube",
-      "kugou",
-      "spotify",
-      "local",
-    ];
+    ] as const;
+    const ffmpeg = getFfmpegStatus();
+    const ytdlp = ytDlpRunner ? await ytDlpRunner.getStatus() : undefined;
+    const ytAuth = ytdlp === undefined && typeof youtubeProvider.getAuthStatus === "function"
+      ? await youtubeProvider.getAuthStatus().catch(() => ({ loggedIn: true }))
+      : undefined;
+    const ytdlpReady = ytdlp ? ytdlp.available : ytAuth?.loggedIn !== false;
+    const ytdlpVersion = ytdlp?.version;
+
+    const providers = await Promise.all(
+      ALL_PLATFORMS.map(async (platform) => {
+        const enabled =
+          (platform !== "subsonic" || Boolean(subsonicProvider && config)) &&
+          (!config || isProviderEnabled(config, platform));
+        if (platform === "youtube" || platform === "soundcloud") {
+          const configured = platform === "youtube" ? true : Boolean(soundcloudProvider);
+          const available = configured && ytdlpReady;
+          const statusMessage = !configured
+            ? `${platform === "soundcloud" ? "SoundCloud" : "YouTube"} source is not configured`
+            : ytdlpReady
+              ? ytdlpVersion
+                ? `Ready (yt-dlp ${ytdlpVersion})`
+                : "Ready"
+              : ytdlp?.hint ?? "yt-dlp not found — run 'npm run setup:ytdlp' or place yt-dlp in bin/";
+          return { platform, enabled, available, statusMessage };
+        }
+        if (platform === "stream" || platform === "local") {
+          const configured = platform === "stream" ? Boolean(streamProvider) : Boolean(localProvider);
+          const available = (platform === "stream" ? configured : configured) && ffmpeg.available;
+          const statusMessage = !configured
+            ? `${platform === "stream" ? "Direct stream" : "Local audio"} source is not configured`
+            : ffmpeg.available
+              ? "Ready"
+              : ffmpeg.hint ?? "FFmpeg not found — install FFmpeg on PATH or place it in bin/";
+          return { platform, enabled, available, statusMessage };
+        }
+        const provider = platform === "jellyfin" ? jellyfinProvider : subsonicProvider;
+        if (!provider) {
+          return {
+            platform,
+            enabled,
+            available: false,
+            statusMessage: `${platform === "jellyfin" ? "Jellyfin" : "Subsonic"} is not configured`,
+          };
+        }
+        const auth = typeof provider.getAuthStatus === "function"
+          ? await provider.getAuthStatus().catch(() => ({ loggedIn: false }))
+          : { loggedIn: false };
+        return {
+          platform,
+          enabled,
+          available: Boolean(auth.loggedIn),
+          statusMessage: auth.loggedIn
+            ? "Connected"
+            : `${platform === "jellyfin" ? "Jellyfin" : "Subsonic"} server not configured`,
+        };
+      }),
+    );
+
+    const def = config ? defaultPlatform(config) : "youtube";
     res.json({
-      enabled: ALL_PLATFORMS.filter((p) => (p !== "subsonic" || (subsonicProvider && config)) && (!config || isProviderEnabled(config, p))),
-      default: config ? defaultPlatform(config) : "netease",
+      enabled: providers.filter((p) => p.enabled).map((p) => p.platform),
+      default: def,
+      defaultPlatform: def,
+      providers,
     });
   });
 
   router.get("/subsonic/latest-albums", async (req, res) => {
-    if (!resolveProvider("subsonic", res, req) || !subsonicProvider) return;
+    if (!resolveProvider("subsonic", res) || !subsonicProvider) return;
     const requested = typeof req.query.limit === "string" ? Number(req.query.limit) : NaN;
     const limit = Number.isSafeInteger(requested) && requested > 0 ? requested : undefined;
     try {
@@ -532,7 +604,7 @@ export function createMusicRouter(
   });
 
   router.get("/subsonic/cover", async (req, res) => {
-    if (!resolveProvider("subsonic", res, req) || !subsonicProvider) return;
+    if (!resolveProvider("subsonic", res) || !subsonicProvider) return;
     if (typeof req.query.id !== "string") {
       res.sendStatus(400);
       return;
@@ -549,10 +621,6 @@ export function createMusicRouter(
     }
   });
 
-  // ─── Jellyfin home-page data ───────────────────────────────────────────
-  // The concrete JellyfinProvider surface these endpoints consume; the router
-  // only knows the MusicProvider interface, so narrow structurally (same
-  // pattern as localProvider.uploadAudio above).
   type JellyfinHomeProvider = MusicProvider & {
     getLatestAlbums?: (limit?: number) => Promise<Album[]>;
     getMostPlayed?: (limit?: number) => Promise<Song[]>;
@@ -562,14 +630,13 @@ export function createMusicRouter(
   };
   const jellyfinHome = jellyfinProvider as JellyfinHomeProvider | undefined;
 
-  /** 501 when no provider is wired, 400 when the source is disabled. */
   function jellyfinOrReject(res: Response): JellyfinHomeProvider | null {
     if (!jellyfinHome) {
-      res.status(501).json({ error: "Jellyfin provider not configured" });
+      res.status(501).json({ error: "Jellyfin provider is not configured" });
       return null;
     }
     if (config && !isProviderEnabled(config, "jellyfin")) {
-      res.status(400).json({ error: "音源未启用：jellyfin (provider disabled)" });
+      res.status(400).json({ error: 'Source "jellyfin" is disabled in settings.' });
       return null;
     }
     return jellyfinHome;
@@ -599,8 +666,6 @@ export function createMusicRouter(
     }
   });
 
-  // Favorites are account-level data — guests don't get them (matches the
-  // requireNotGuest gate on /user/playlists).
   router.get("/jellyfin/favorites", requireNotGuest, async (req, res) => {
     try {
       const p = jellyfinOrReject(res);
@@ -637,34 +702,27 @@ export function createMusicRouter(
     }
   });
 
-  // Get current quality
   router.get("/quality", requireNotGuest, (_req, res) => {
     res.json({
-      netease: neteaseProvider.getQuality(),
-      qq: qqProvider.getQuality(),
-      bilibili: bilibiliProvider.getQuality(),
       local: localProvider?.getQuality() ?? "original",
-      kugou: kugouProvider?.getQuality() ?? "128",
-      spotify: spotifyProvider?.getQuality() ?? "320",
-      jellyfin: jellyfinProvider?.getQuality() ?? "direct",
+      jellyfin: jellyfinProvider?.getQuality() ?? config?.audioQuality.jellyfin ?? "direct",
       subsonic: subsonicProvider?.getQuality() ?? config?.audioQuality.subsonic ?? "direct",
     });
   });
 
-  // Set quality
   router.post("/quality", requirePermission("quality"), (req, res) => {
     const { quality, platform } = req.body;
     if (platform === "subsonic") {
       if (!config || !isProviderEnabled(config, platform)) {
-        res.status(400).json({ error: "Subsonic 音源未启用" });
+        res.status(400).json({ error: "Subsonic source is disabled in settings." });
         return;
       }
       if (!isSubsonicQuality(quality)) {
-        res.status(400).json({ error: "无效的 Subsonic 音质选项" });
+        res.status(400).json({ error: "Invalid Subsonic audio quality option." });
         return;
       }
       if (!subsonicProvider) {
-        res.status(501).json({ error: "Subsonic 音源未配置" });
+        res.status(501).json({ error: "Subsonic source is not configured." });
         return;
       }
     }
@@ -672,42 +730,15 @@ export function createMusicRouter(
       res.status(400).json({ error: "quality is required" });
       return;
     }
-    if (!platform || platform === "netease") {
-      neteaseProvider.setQuality(quality);
-    }
-    if (!platform || platform === "qq") {
-      qqProvider.setQuality(quality);
-    }
-    if (!platform || platform === "bilibili") {
-      bilibiliProvider.setQuality(quality);
-    }
-    if ((!platform || platform === "kugou") && kugouProvider) {
-      kugouProvider.setQuality(quality);
-    }
-    if ((!platform || platform === "spotify") && spotifyProvider) {
-      spotifyProvider.setQuality(quality);
-    }
-    // Safe in the platform-less broadcast: JellyfinProvider.setQuality ignores
-    // values outside its own tier list (direct/320/192/128).
     if ((!platform || platform === "jellyfin") && jellyfinProvider) {
       jellyfinProvider.setQuality(quality);
     }
-    // Online-source quality changes must not override a private server's
-    // direct-stream setting or opt it into transcoding.
     if (platform === "subsonic") {
       subsonicProvider?.setQuality(quality);
     }
 
-    // Persist the (post-apply) per-provider quality so it survives a restart
-    // (#125). Snapshotting each provider's getQuality() AFTER setQuality captures
-    // exactly what each one accepted (jellyfin ignores foreign tiers, kugou maps
-    // aliases), so replaying these on startup reproduces this state faithfully.
     if (config && configPath) {
       config.audioQuality = {
-        netease: neteaseProvider.getQuality(),
-        qq: qqProvider.getQuality(),
-        bilibili: bilibiliProvider.getQuality(),
-        kugou: kugouProvider?.getQuality() ?? config.audioQuality.kugou,
         jellyfin: jellyfinProvider?.getQuality() ?? config.audioQuality.jellyfin,
         subsonic: subsonicProvider?.getQuality() ?? config.audioQuality.subsonic,
       };

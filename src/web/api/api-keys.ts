@@ -42,7 +42,7 @@ export function createApiKeysRouter(apiKeys: ApiKeyStore, audit: AuditStore, log
     }
     const created = apiKeys.create(user.id, name);
     if (!created) {
-      res.status(409).json({ error: `每个用户最多创建 ${MAX_API_KEYS_PER_USER} 个 API Key` });
+      res.status(409).json({ error: `Each user may create at most ${MAX_API_KEYS_PER_USER} API keys` });
       return;
     }
     try {

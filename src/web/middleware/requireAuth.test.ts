@@ -88,7 +88,7 @@ describe("requireAuth middleware", () => {
 
   // A guest session is rejected (401) when guest mode is disabled.
   it("rejects a guest session when guest mode is disabled", () => {
-    const sessions: any = { validateAndTouch: () => ({ userId: "__guest__", username: "游客", role: "guest" }) };
+    const sessions: any = { validateAndTouch: () => ({ userId: "__guest__", username: "Guest", role: "guest" }) };
     const permissions: any = { getCapabilities: () => [], getBotAccess: () => [] };
     const getGuestConfig = () => ({ enabled: false, bots: "all" as const, permissions: {} as any });
     const mw = createRequireAuth(sessions, permissions, getGuestConfig);
@@ -101,7 +101,7 @@ describe("requireAuth middleware", () => {
   });
 
   it("attaches guest permissions when guest mode is enabled", () => {
-    const sessions: any = { validateAndTouch: () => ({ userId: "__guest__", username: "游客", role: "guest" }) };
+    const sessions: any = { validateAndTouch: () => ({ userId: "__guest__", username: "Guest", role: "guest" }) };
     const permissions: any = { getCapabilities: () => [], getBotAccess: () => [] };
     const perms = { addToQueue: true, uploadLocalAudio: false, playNext: false, playNow: false, skip: false, transport: false, removeClear: false, playMode: false, playCollection: false };
     const getGuestConfig = () => ({ enabled: true, bots: ["bot1"], permissions: perms });

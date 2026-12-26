@@ -2,6 +2,7 @@ import { Router } from "express";
 import { queueRequesterKey } from "../../audio/queue.js";
 import type { BotDatabase } from "../../data/database.js";
 import { SHARED_QUEUE_OWNER } from "../../data/database.js";
+import { GUEST_USERNAME } from "../../data/users.js";
 import { readRoomSettings } from "../../data/room-settings.js";
 import type { BotManager } from "../../bot/manager.js";
 import type { Logger } from "../../logger.js";
@@ -31,7 +32,7 @@ export function createSavedQueuesRouter(
   // Feature gate — inert (403) when savedQueuesEnabled is false.
   router.use((_req, res, next) => {
     if (!isEnabled()) {
-      res.status(403).json({ error: "此功能未启用" });
+      res.status(403).json({ error: "Saved queues are disabled in settings." });
       return;
     }
     next();
@@ -63,7 +64,7 @@ export function createSavedQueuesRouter(
     }
     const songs = bot.getQueueManager().list();
     if (songs.length === 0) {
-      res.status(400).json({ error: "队列为空，无法保存" });
+      res.status(400).json({ error: "Queue is empty; nothing to save." });
       return;
     }
     const ownerId = shared === true ? SHARED_QUEUE_OWNER : userId;
@@ -109,7 +110,7 @@ export function createSavedQueuesRouter(
       res.status(404).json({ error: "bot not found" });
       return;
     }
-    await bot.loadSavedQueue(sq.songs, loadMode, username || "游客",
+    await bot.loadSavedQueue(sq.songs, loadMode, username || GUEST_USERNAME,
       req.user!.role === "guest" ? queueRequesterKey("guest") : queueRequesterKey("web", userId));
     res.json({ ok: true, loaded: sq.songs.length, mode: loadMode });
   });

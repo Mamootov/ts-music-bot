@@ -63,7 +63,7 @@ describe("temporary DJ grants", () => {
       });
     }
     savedQueueId = db.saveQueue(member.id, "Test queue", [{
-      id: "test", name: "Test track", artist: "", album: "", platform: "netease", coverUrl: "", duration: 1,
+      id: "test", name: "Test track", artist: "", album: "", platform: "youtube", coverUrl: "", duration: 1,
     }]).id;
     execute = vi.fn(async () => "ok");
     loadQueue = vi.fn(async () => {});

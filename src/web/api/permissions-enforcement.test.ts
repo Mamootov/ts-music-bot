@@ -44,13 +44,11 @@ function makeBotManager() {
 
 function makeProvider() {
   return {
-    platform: "netease",
-    getQuality: () => "high",
+    platform: "youtube",
+    getQuality: () => "direct",
     setQuality: () => {},
-    getAuthStatus: async () => ({ loggedIn: false }),
-    getQrCode: async () => ({ key: "k", url: "u" }),
-    getCookie: () => "c",
-    setCookie: () => {},
+    getAuthStatus: async () => ({ loggedIn: true }),
+    testConnection: async () => ({ ok: true }),
     search: async () => ({ songs: [], albums: [], playlists: [] }),
   } as any;
 }
@@ -77,8 +75,8 @@ function makeApp(user: any) {
       { read: () => null, write: () => "x", remove: () => {} } as any,
     ),
   );
-  app.use("/api/auth", createAuthRouter(provider, provider, provider, logger));
-  app.use("/api/music", createMusicRouter(provider, provider, provider, logger));
+  app.use("/api/auth", createAuthRouter({ youtubeProvider: provider, jellyfinProvider: provider, logger }));
+  app.use("/api/music", createMusicRouter({ youtubeProvider: provider, jellyfinProvider: provider, logger }));
 
   return app;
 }
@@ -165,15 +163,15 @@ describe("permission enforcement on action routes", () => {
   });
 
   describe("platform.auth", () => {
-    it("403 for member WITHOUT platform.auth on POST /api/auth/cookie", async () => {
+    it("403 for member WITHOUT platform.auth on POST /api/auth/jellyfin/test", async () => {
       const app = makeApp(member([], "all"));
-      const res = await request(app).post("/api/auth/cookie").send({ cookie: "c" });
+      const res = await request(app).post("/api/auth/jellyfin/test").send({});
       expect(res.status).toBe(403);
     });
 
-    it("NOT 403 for member WITH platform.auth on POST /api/auth/cookie", async () => {
+    it("NOT 403 for member WITH platform.auth on POST /api/auth/jellyfin/test", async () => {
       const app = makeApp(member(["platform.auth"], "all"));
-      const res = await request(app).post("/api/auth/cookie").send({ cookie: "c" });
+      const res = await request(app).post("/api/auth/jellyfin/test").send({});
       expect(res.status).not.toBe(403);
     });
   });
@@ -204,8 +202,6 @@ describe("permission enforcement on action routes", () => {
   // with requireNotGuest; generic search/browse stays open.
   describe("operator personal-data reads are denied to guests", () => {
     const personalRoutes = [
-      "/api/music/recommend/songs",
-      "/api/music/personal/fm",
       "/api/music/user/playlists",
     ];
 
@@ -241,10 +237,9 @@ describe("permission enforcement on action routes", () => {
       expect(res.status).not.toBe(403);
     });
 
-    it("GET /api/auth/status and /api/auth/qrcode/status are 403 for guests", async () => {
+    it("GET /api/auth/status is 403 for guests", async () => {
       const app = makeApp(guest());
       expect((await request(app).get("/api/auth/status")).status).toBe(403);
-      expect((await request(app).get("/api/auth/qrcode/status?key=k")).status).toBe(403);
     });
   });
 
@@ -265,31 +260,21 @@ describe("permission enforcement on action routes", () => {
     it("bot.manage POST /api/bot/:id/start", async () => {
       expect((await request(app).post(`/api/bot/${ALLOWED_BOT}/start`)).status).not.toBe(403);
     });
-    it("platform.auth POST /api/auth/cookie", async () => {
-      expect((await request(app).post("/api/auth/cookie").send({ cookie: "c" })).status).not.toBe(403);
+    it("platform.auth POST /api/auth/jellyfin/test", async () => {
+      expect((await request(app).post("/api/auth/jellyfin/test").send({})).status).not.toBe(403);
     });
     it("quality POST /api/music/quality", async () => {
-      expect((await request(app).post("/api/music/quality").send({ quality: "high" })).status).not.toBe(403);
+      expect((await request(app).post("/api/music/quality").send({ quality: "direct" })).status).not.toBe(403);
     });
   });
 });
 
-// --------------------------------------------------------------------------
-// Guest enforcement on the player routes. Guests carry per-flag permissions
-// (req.user.guest) instead of capabilities; authorize() opens a route only
-// when its guestFlag is set AND enabled. Routes with no guestFlag are denied
-// to guests no matter which flags are on. We reuse makeApp() (it injects
-// req.user and mounts the real player router over the fake bot manager) and
-// assert purely on 403-vs-not-403 — a 200/500 from the fake bot both prove
-// the gate let the request through.
-// --------------------------------------------------------------------------
-
-const SONG = { id: "1", platform: "netease", name: "x", artist: "y" };
+const SONG = { id: "1", platform: "youtube", name: "x", artist: "y" };
 
 // Build a guest user with all flags off, then override the ones passed in.
 const guest = (perms: Partial<Record<string, boolean>> = {}) => ({
   id: "__guest__",
-  username: "游客",
+  username: "Guest",
   role: "guest" as const,
   capabilities: new Set<string>(),
   bots: "all" as const,
@@ -312,7 +297,7 @@ const mountGuest = (perms: Partial<Record<string, boolean>> = {}) => makeApp(gue
 describe("guest enforcement on player routes", () => {
   it("queue-only guests can still search and append a song without upload access", async () => {
     const app = mountGuest({ addToQueue: true });
-    await request(app).get("/api/music/search/all").query({ q: "demo", sources: "netease" }).expect(200);
+    await request(app).get("/api/music/search/all").query({ q: "demo", sources: "youtube" }).expect(200);
     await request(app).post(`/api/player/${ALLOWED_BOT}/add`).send({ query: "demo" }).expect(200);
     await request(app).post("/api/music/local/upload").type("audio/mpeg").send(Buffer.from("audio")).expect(403);
   });
@@ -365,13 +350,11 @@ describe("guest enforcement on player routes", () => {
     expect((await request(deny).post(`/api/player/${ALLOWED_BOT}/volume`).send({ volume: 50 })).status).toBe(403);
   });
 
-  it("playMode flag gates /mode, /fm", async () => {
+  it("playMode flag gates /mode", async () => {
     const allow = mountGuest({ playMode: true });
     const deny = mountGuest({ playMode: false });
     expect((await request(allow).post(`/api/player/${ALLOWED_BOT}/mode`).send({ mode: "seq" })).status).not.toBe(403);
-    expect((await request(allow).post(`/api/player/${ALLOWED_BOT}/fm`).send({})).status).not.toBe(403);
     expect((await request(deny).post(`/api/player/${ALLOWED_BOT}/mode`).send({ mode: "seq" })).status).toBe(403);
-    expect((await request(deny).post(`/api/player/${ALLOWED_BOT}/fm`).send({})).status).toBe(403);
   });
 
   it("removeClear flag gates /clear and DELETE /queue/:index", async () => {
@@ -461,12 +444,12 @@ describe("favorites are denied to guests", () => {
 
   it("403 for a guest on GET /api/favorites/check", async () => {
     const app = makeFavoritesApp(guest());
-    expect((await request(app).get("/api/favorites/check?platform=netease&playlistId=x")).status).toBe(403);
+    expect((await request(app).get("/api/favorites/check?platform=youtube&playlistId=x")).status).toBe(403);
   });
 
   it("403 for a guest on POST /api/favorites", async () => {
     const app = makeFavoritesApp(guest());
-    const res = await request(app).post("/api/favorites").send({ platform: "netease", playlistId: "x", name: "n" });
+    const res = await request(app).post("/api/favorites").send({ platform: "youtube", playlistId: "x", name: "n" });
     expect(res.status).toBe(403);
   });
 

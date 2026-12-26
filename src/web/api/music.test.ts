@@ -29,16 +29,14 @@ function fakeProvider(platform: MusicProvider["platform"]): MusicProvider {
 
 describe("music router GET /search offset pagination", () => {
   let app: express.Express;
-  let netease: MusicProvider;
+  let youtube: MusicProvider;
 
   beforeEach(() => {
-    netease = fakeProvider("netease");
-    const router = createMusicRouter(
-      netease,
-      fakeProvider("qq"),
-      fakeProvider("bilibili"),
-      pino({ level: "silent" })
-    );
+    youtube = fakeProvider("youtube");
+    const router = createMusicRouter({
+      youtubeProvider: youtube,
+      logger: pino({ level: "silent" }),
+    });
     app = express();
     app.use("/api/music", router);
   });
@@ -46,28 +44,28 @@ describe("music router GET /search offset pagination", () => {
   it("parses offset and passes it as the 3rd arg to provider.search", async () => {
     const res = await request(app).get("/api/music/search?q=hello&limit=20&offset=20");
     expect(res.status).toBe(200);
-    expect(netease.search).toHaveBeenCalledWith("hello", 20, 20);
+    expect(youtube.search).toHaveBeenCalledWith("hello", 20, 20);
   });
 
   it("defaults a missing offset to 0", async () => {
     const res = await request(app).get("/api/music/search?q=hello&limit=20");
     expect(res.status).toBe(200);
-    expect(netease.search).toHaveBeenCalledWith("hello", 20, 0);
+    expect(youtube.search).toHaveBeenCalledWith("hello", 20, 0);
   });
 
   it("clamps a negative offset to 0", async () => {
     const res = await request(app).get("/api/music/search?q=hello&limit=20&offset=-5");
     expect(res.status).toBe(200);
-    expect(netease.search).toHaveBeenCalledWith("hello", 20, 0);
+    expect(youtube.search).toHaveBeenCalledWith("hello", 20, 0);
   });
 
   it("keeps provider request credentials out of search errors", async () => {
     const logger = pino({ level: "silent" });
     const logError = vi.spyOn(logger, "error");
-    const privateCookie = "MUSIC_U=test-private-session";
-    vi.mocked(netease.search).mockRejectedValueOnce(new AxiosError(`Provider request failed: ${privateCookie}`));
+    const privateCookie = "TOKEN=test-private-session";
+    vi.mocked(youtube.search).mockRejectedValueOnce(new AxiosError(`Provider request failed: ${privateCookie}`));
     const route = express();
-    route.use("/api/music", createMusicRouter(netease, fakeProvider("qq"), fakeProvider("bilibili"), logger));
+    route.use("/api/music", createMusicRouter({ youtubeProvider: youtube, logger }));
     const res = await request(route).get("/api/music/search?q=test").expect(500);
     expect(res.text).not.toContain(privateCookie);
     expect(JSON.stringify(logError.mock.calls)).not.toContain(privateCookie);
@@ -88,34 +86,30 @@ describe("music router provider gating (enabledProviders) + jellyfin endpoints",
   }
 
   function mount(config: BotConfig) {
-    const netease = fakeProvider("netease");
+    const youtube = fakeProvider("youtube");
+    const soundcloud = fakeProvider("soundcloud");
     const jellyfin = jellyfinFake();
-    const router = createMusicRouter(
-      netease,
-      fakeProvider("qq"),
-      fakeProvider("bilibili"),
-      pino({ level: "silent" }),
-      undefined,
+    const router = createMusicRouter({
+      youtubeProvider: youtube,
+      soundcloudProvider: soundcloud,
+      jellyfinProvider: jellyfin,
+      logger: pino({ level: "silent" }),
       config,
-      fakeProvider("kugou"),
-      fakeProvider("spotify"),
-      jellyfin,
-    );
+    });
     const app = express();
     app.use("/api/music", router);
-    return { app, netease, jellyfin };
+    return { app, youtube, soundcloud, jellyfin };
   }
 
-  it("routes a platform-less /search to the default platform (netease)", async () => {
-    const { app, netease, jellyfin } = mount(getDefaultConfig());
+  it("routes a platform-less /search to the default platform (youtube)", async () => {
+    const { app, youtube, jellyfin } = mount(getDefaultConfig());
     const res = await request(app).get("/api/music/search?q=hello");
     expect(res.status).toBe(200);
-    expect(netease.search).toHaveBeenCalledWith("hello", 20, 0);
+    expect(youtube.search).toHaveBeenCalledWith("hello", 20, 0);
     expect(jellyfin.search).not.toHaveBeenCalled();
   });
 
   it("rejects a disabled platform with 400 without calling its provider", async () => {
-    // Default config leaves jellyfin (opt-in) disabled.
     const { app, jellyfin } = mount(getDefaultConfig());
     const res = await request(app).get("/api/music/search?q=hello&platform=jellyfin");
     expect(res.status).toBe(400);
@@ -135,33 +129,33 @@ describe("music router provider gating (enabledProviders) + jellyfin endpoints",
     const { app } = mount(getDefaultConfig());
     const res = await request(app).get("/api/music/providers");
     expect(res.status).toBe(200);
-    expect(res.body.default).toBe("netease");
-    expect(res.body.enabled).toContain("netease");
-    expect(res.body.enabled).toContain("local"); // localAudioEnabled defaults on
-    expect(res.body.enabled).not.toContain("jellyfin"); // opt-in, off by default
-    expect(res.body.enabled).not.toContain("spotify"); // spotify.enabled defaults off
+    expect(res.body.default).toBe("youtube");
+    expect(res.body.enabled).toContain("youtube");
+    expect(res.body.enabled).toContain("soundcloud");
+    expect(res.body.enabled).toContain("stream");
+    expect(res.body.enabled).toContain("local");
+    expect(res.body.enabled).not.toContain("jellyfin");
   });
 
   it("GET /providers reports a configured defaultPlatform override (#126)", async () => {
     const config = getDefaultConfig();
-    config.defaultPlatform = "qq"; // operator prefers QQ over the priority order
+    config.defaultPlatform = "soundcloud";
     const { app } = mount(config);
     const res = await request(app).get("/api/music/providers");
     expect(res.status).toBe(200);
-    expect(res.body.default).toBe("qq");
+    expect(res.body.default).toBe("soundcloud");
   });
 
   it("routes a platform-less /search to the configured defaultPlatform (#126)", async () => {
     const config = getDefaultConfig();
-    config.defaultPlatform = "bilibili";
-    const { app, netease } = mount(config);
+    config.defaultPlatform = "soundcloud";
+    const { app, youtube, soundcloud } = mount(config);
     const res = await request(app).get("/api/music/search?q=hello");
     expect(res.status).toBe(200);
-    // Default is now bilibili, so the netease provider must NOT be hit.
-    expect(netease.search).not.toHaveBeenCalled();
+    expect(youtube.search).not.toHaveBeenCalled();
+    expect(soundcloud.search).toHaveBeenCalledWith("hello", 20, 0);
   });
 
-  /** Default config plus the opt-in jellyfin source enabled. */
   function configWithJellyfin() {
     const config = getDefaultConfig();
     config.enabledProviders = [...config.enabledProviders, "jellyfin"];
@@ -193,7 +187,7 @@ describe("music router provider gating (enabledProviders) + jellyfin endpoints",
 
 it("exposes Subsonic search, artists, covers and recent albums only when enabled", async () => {
   const config = getDefaultConfig();
-  const artist = { id: "artist/一", name: "Artist", platform: "subsonic", avatarUrl: "" };
+  const artist = { id: "artist/1", name: "Artist", platform: "subsonic", avatarUrl: "" };
   const song = { id: "track-1", platform: "subsonic", coverUrl: "/api/music/subsonic/cover?id=track-1" };
   const album = { id: "album/1", name: "Album", artist: "Artist", songCount: 1, platform: "subsonic", coverUrl: song.coverUrl };
   const latestAlbums = "/api/music/subsonic/latest-albums";
@@ -206,10 +200,12 @@ it("exposes Subsonic search, artists, covers and recent albums only when enabled
   });
   vi.mocked(subsonic.search).mockResolvedValue({ ...empty, songs: [song], artists: [artist] } as SearchResult);
   const app = express();
-  app.use("/api/music", createMusicRouter(
-    fakeProvider("netease"), fakeProvider("qq"), fakeProvider("bilibili"), pino({ level: "silent" }),
-    undefined, config, undefined, undefined, undefined, undefined, undefined, subsonic,
-  ));
+  app.use("/api/music", createMusicRouter({
+    youtubeProvider: fakeProvider("youtube"),
+    subsonicProvider: subsonic,
+    logger: pino({ level: "silent" }),
+    config,
+  }));
 
   const disabled = await request(app).get("/api/music/providers").expect(200);
   expect(disabled.body.enabled).not.toContain("subsonic");
@@ -225,7 +221,22 @@ it("exposes Subsonic search, artists, covers and recent albums only when enabled
   expect(subsonic.getLatestAlbums).not.toHaveBeenCalled();
 
   config.enabledProviders = ["subsonic"];
-  await request(app).get("/api/music/providers").expect(200, { enabled: ["subsonic", "local"], default: "subsonic" });
+  const enabledRes = await request(app).get("/api/music/providers").expect(200);
+  expect(enabledRes.body).toMatchObject({
+    enabled: ["local", "subsonic"],
+    default: "subsonic",
+    defaultPlatform: "subsonic",
+  });
+  expect(enabledRes.body.providers).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        platform: "subsonic",
+        enabled: true,
+        available: expect.any(Boolean),
+        statusMessage: expect.any(String),
+      }),
+    ]),
+  );
   const search = await request(app).get("/api/music/search/all?q=hello").expect(200);
   expect(search.body).toMatchObject({ songs: [song], albums: [], playlists: [], artists: [artist] });
   expect(search.body.sources).toEqual([{
@@ -249,24 +260,9 @@ describe("music router POST /quality — persistence (#125)", () => {
   let botDb: BotDatabase;
   let app: express.Express;
   let cookie: string;
-  let providers: Record<string, MusicProvider>;
+  let jellyfin: MusicProvider;
   let subsonic: SubsonicProvider;
 
-  /** A provider whose in-memory quality is settable and readable, like the real
-   *  ones. */
-  function qualityProvider(platform: MusicProvider["platform"], initial: string): MusicProvider {
-    let q = initial;
-    return {
-      platform,
-      search: vi.fn().mockResolvedValue(empty),
-      getQuality: vi.fn(() => q),
-      setQuality: vi.fn((v: string) => { q = v; }),
-    } as unknown as MusicProvider;
-  }
-
-  /** Jellyfin only accepts its own tiers (mirrors the real provider), so a
-   *  broadcast of a foreign value is ignored — proving the snapshot captures each
-   *  provider's ACTUAL post-apply state, not just the request value. */
   function jellyfinQualityProvider(): MusicProvider {
     let q = "direct";
     const tiers = new Set(["direct", "320", "192", "128"]);
@@ -289,14 +285,7 @@ describe("music router POST /quality — persistence (#125)", () => {
     configPath = join(tmpDir, "config.json");
     config = getDefaultConfig();
     subsonic = new SubsonicProvider(config.subsonic);
-
-    providers = {
-      netease: qualityProvider("netease", "exhigh"),
-      qq: qualityProvider("qq", "exhigh"),
-      bilibili: qualityProvider("bilibili", "high"),
-      kugou: qualityProvider("kugou", "128"),
-      jellyfin: jellyfinQualityProvider(),
-    };
+    jellyfin = jellyfinQualityProvider();
 
     app = express();
     app.use(express.json());
@@ -304,11 +293,14 @@ describe("music router POST /quality — persistence (#125)", () => {
     app.use("/api", createRequireAuth(sessions, createPermissionStore(botDb.db), () => getDefaultConfig().guestMode));
     app.use(
       "/api/music",
-      createMusicRouter(
-        providers.netease, providers.qq, providers.bilibili, pino({ level: "silent" }),
-        undefined, config, providers.kugou, undefined, providers.jellyfin, configPath,
-        undefined, subsonic,
-      ),
+      createMusicRouter({
+        youtubeProvider: fakeProvider("youtube"),
+        jellyfinProvider: jellyfin,
+        subsonicProvider: subsonic,
+        logger: pino({ level: "silent" }),
+        config,
+        configPath,
+      }),
     );
   });
 
@@ -317,19 +309,17 @@ describe("music router POST /quality — persistence (#125)", () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("persists a platform-specific quality change to config.json", async () => {
+  it("persists a Jellyfin quality change to config.json", async () => {
     const res = await request(app)
       .post("/api/music/quality")
       .set("Cookie", cookie)
-      .send({ platform: "netease", quality: "lossless" });
+      .send({ platform: "jellyfin", quality: "320" });
     expect(res.status).toBe(200);
-    expect(providers.netease.setQuality).toHaveBeenCalledWith("lossless");
-    // in-memory config mutated
-    expect(config.audioQuality.netease).toBe("lossless");
-    // written to disk + reload reflects it (survives a restart)
+    expect(jellyfin.setQuality).toHaveBeenCalledWith("320");
+    expect(config.audioQuality.jellyfin).toBe("320");
     const onDisk = JSON.parse(readFileSync(configPath, "utf-8"));
-    expect(onDisk.audioQuality.netease).toBe("lossless");
-    expect(loadConfig(configPath).audioQuality.netease).toBe("lossless");
+    expect(onDisk.audioQuality.jellyfin).toBe("320");
+    expect(loadConfig(configPath).audioQuality.jellyfin).toBe("320");
   });
 
   it("rejects an invalid Subsonic quality without applying or persisting it", async () => {
@@ -339,8 +329,8 @@ describe("music router POST /quality — persistence (#125)", () => {
       .post("/api/music/quality")
       .set("Cookie", cookie)
       .send({ platform: "subsonic", quality: "128" })
-      .expect(400, { error: "无效的 Subsonic 音质选项" });
-    for (const provider of Object.values(providers)) expect(provider.setQuality).not.toHaveBeenCalled();
+      .expect(400);
+    expect(jellyfin.setQuality).not.toHaveBeenCalled();
     expect(config.audioQuality).toEqual(previous);
     expect(existsSync(configPath)).toBe(false);
   });
@@ -356,49 +346,22 @@ describe("music router POST /quality — persistence (#125)", () => {
     expect(loadConfig(configPath).audioQuality.subsonic).toBe("higher");
     const response = await request(app).get("/api/music/quality").set("Cookie", cookie).expect(200);
     expect(response.body.subsonic).toBe("higher");
-    for (const provider of Object.values(providers)) expect(provider.setQuality).not.toHaveBeenCalled();
+    expect(jellyfin.setQuality).not.toHaveBeenCalled();
   });
 
-  it("snapshots each provider's post-apply quality on a broadcast change", async () => {
-    const res = await request(app)
-      .post("/api/music/quality")
-      .set("Cookie", cookie)
-      .send({ quality: "320" });
-    expect(res.status).toBe(200);
-    // Broadcast reached every provider…
-    expect(providers.netease.setQuality).toHaveBeenCalledWith("320");
-    expect(providers.jellyfin.setQuality).toHaveBeenCalledWith("320");
-    // …and the snapshot reflects what each one actually accepted. Jellyfin's
-    // "320" is a valid tier here, so it takes; a foreign value would be ignored.
-    expect(config.audioQuality).toEqual({
-      netease: "320",
-      qq: "320",
-      bilibili: "320",
-      kugou: "320",
-      jellyfin: "320",
-      subsonic: "direct",
-    });
-  });
-
-  it("preserves private library quality when changing online source quality", async () => {
+  it("preserves private library quality when changing unsupported broadcast quality", async () => {
     config.enabledProviders.push("subsonic");
     const res = await request(app)
       .post("/api/music/quality")
       .set("Cookie", cookie)
       .send({ quality: "lossless" });
     expect(res.status).toBe(200);
-    // jellyfin rejects the NetEase-style value → stays at its default tier.
     expect(config.audioQuality.jellyfin).toBe("direct");
-    expect(config.audioQuality.netease).toBe("lossless");
     expect(config.audioQuality.subsonic).toBe("direct");
     expect(subsonic.getQuality()).toBe("direct");
   });
 });
 
-// #149: video containers must survive the transport layer. Before this the
-// express.raw type filter only matched audio/*, video/webm and
-// application/octet-stream, so a browser-sent video/mp4 body was never parsed
-// and the handler answered 400 "raw audio body is required".
 describe("music router POST /local/upload — content types and size cap (#149)", () => {
   let app: express.Express;
   let config: BotConfig;
@@ -414,7 +377,7 @@ describe("music router POST /local/upload — content types and size cap (#149)"
     cookie = `${SESSION_COOKIE_NAME}=${sessions.createSession(admin.id).token}`;
 
     uploadAudio = vi.fn(async (input: { originalName: string }) => ({
-      id: "local-1", name: input.originalName, artist: "本地上传", album: "本地音乐",
+      id: "local-1", name: input.originalName, artist: "Local Upload", album: "Local Audio",
       duration: 1, coverUrl: "", platform: "local",
     }));
     const local = { platform: "local", search: vi.fn().mockResolvedValue(empty), uploadAudio } as unknown as MusicProvider;
@@ -424,10 +387,12 @@ describe("music router POST /local/upload — content types and size cap (#149)"
     app.use(express.json());
     app.use(cookieParser());
     app.use("/api", createRequireAuth(sessions, createPermissionStore(botDb.db), () => config.guestMode));
-    app.use("/api/music", createMusicRouter(
-      fakeProvider("netease"), fakeProvider("qq"), fakeProvider("bilibili"),
-      pino({ level: "silent" }), local, config,
-    ));
+    app.use("/api/music", createMusicRouter({
+      youtubeProvider: fakeProvider("youtube"),
+      localProvider: local,
+      logger: pino({ level: "silent" }),
+      config,
+    }));
   });
 
   afterEach(() => botDb.close());
@@ -454,7 +419,6 @@ describe("music router POST /local/upload — content types and size cap (#149)"
     expect(uploadAudio).toHaveBeenCalledTimes(status === 200 ? 2 : 0);
 
     if (!uploadLocalAudio) {
-      // The raw parser rejects unknown encodings with 415 if it runs before authorization.
       await post("audio/mpeg", Buffer.from("audio")).set("Content-Encoding", "invalid").expect(403);
     }
   });
@@ -482,7 +446,6 @@ describe("music router POST /local/upload — content types and size cap (#149)"
   });
 
   it("accepts the video MIME types browsers actually send", async () => {
-    // These are what Chrome/Firefox put on a File for .mp4/.mov/.avi/.mkv.
     for (const ct of ["video/mp4", "video/quicktime", "video/x-msvideo", "video/x-matroska", "video/webm"]) {
       uploadAudio.mockClear();
       const res = await post(ct, Buffer.from("fake video bytes"));
@@ -501,18 +464,18 @@ describe("music router POST /local/upload — content types and size cap (#149)"
     }
   });
 
-  it("passes the decoded filename and the content type through to the provider", async () => {
-    await post("video/mp4", Buffer.from("bytes"), "我的 视频.mp4");
+  it("passes the decoded UTF-8 filename and content type through to the provider", async () => {
+    await post("video/mp4", Buffer.from("bytes"), "آهنگ من.mp4");
     expect(uploadAudio).toHaveBeenCalledWith(
-      expect.objectContaining({ originalName: "我的 视频.mp4", mimeType: "video/mp4" }),
+      expect.objectContaining({ originalName: "آهنگ من.mp4", mimeType: "video/mp4" }),
     );
   });
 
   it("surfaces a provider rejection as a 400 with its message", async () => {
-    uploadAudio.mockRejectedValueOnce(new Error("这个视频里没有音轨，无法播放"));
+    uploadAudio.mockRejectedValueOnce(new Error("This video contains no audio track."));
     const res = await post("video/mp4", Buffer.from("bytes"));
     expect(res.status).toBe(400);
-    expect(res.body.error).toBe("这个视频里没有音轨，无法播放");
+    expect(res.body.error).toBe("This video contains no audio track.");
   });
 
   it("requires authentication", async () => {
@@ -524,8 +487,6 @@ describe("music router POST /local/upload — content types and size cap (#149)"
   });
 
   it("rejects an oversize body as JSON, not an HTML stack trace", async () => {
-    // Same middleware the route mounts, built with a small limit so the test
-    // does not have to allocate half a gigabyte to reach the cap.
     const tiny = express();
     const reached = vi.fn();
     tiny.post("/u", createLocalUploadBody("1kb"), (_req, res) => { reached(); res.json({ ok: true }); });
@@ -537,8 +498,7 @@ describe("music router POST /local/upload — content types and size cap (#149)"
 
     expect(res.status).toBe(413);
     expect(res.headers["content-type"]).toMatch(/application\/json/);
-    expect(res.body.error).toContain("文件太大");
-    // The HTML default handler leaked absolute server paths and a stack.
+    expect(res.body.error).toContain("File too large");
     expect(res.text).not.toMatch(/node_modules|<\/pre>|at read/);
     expect(reached).not.toHaveBeenCalled();
   });
@@ -566,11 +526,12 @@ describe("music router POST /local/upload — content types and size cap (#149)"
     const app2 = express();
     app2.use(cookieParser());
     app2.use("/api", createRequireAuth(sessions, createPermissionStore(botDb.db), () => getDefaultConfig().guestMode));
-    app2.use("/api/music", createMusicRouter(
-      fakeProvider("netease"), fakeProvider("qq"), fakeProvider("bilibili"),
-      pino({ level: "silent" }),
-      { platform: "local", search: vi.fn(), uploadAudio } as unknown as MusicProvider, off,
-    ));
+    app2.use("/api/music", createMusicRouter({
+      youtubeProvider: fakeProvider("youtube"),
+      localProvider: { platform: "local", search: vi.fn(), uploadAudio } as unknown as MusicProvider,
+      logger: pino({ level: "silent" }),
+      config: off,
+    }));
     const res = await request(app2)
       .post("/api/music/local/upload")
       .set("Cookie", c2)
@@ -581,139 +542,70 @@ describe("music router POST /local/upload — content types and size cap (#149)"
   });
 });
 
-describe("music router GET /bilibili/parts", () => {
-  it("returns 400 when bvid is missing", async () => {
-    const router = createMusicRouter(
-      fakeProvider("netease"),
-      fakeProvider("qq"),
-      fakeProvider("bilibili"),
-      pino({ level: "silent" })
-    );
-    const app = express();
-    app.use("/api/music", router);
-
-    const res = await request(app).get("/api/music/bilibili/parts");
-    expect(res.status).toBe(400);
-    expect(res.body.error).toBe("bvid is required");
-  });
-
-  it("returns parts from bilibili provider when available", async () => {
-    const mockBilibili = {
-      platform: "bilibili" as const,
-      search: vi.fn(),
-      getVideoParts: vi.fn().mockResolvedValue({
-        bvid: "BV1test",
-        title: "多P视频测试",
-        parts: [
-          { part: 1, cid: 101, title: "P1", duration: 100 },
-          { part: 2, cid: 102, title: "P2", duration: 200 },
-        ],
-      }),
-    };
-    const router = createMusicRouter(
-      fakeProvider("netease"),
-      fakeProvider("qq"),
-      mockBilibili as unknown as MusicProvider,
-      pino({ level: "silent" })
-    );
-    const app = express();
-    app.use("/api/music", router);
-
-    const res = await request(app).get("/api/music/bilibili/parts?bvid=BV1test");
-    expect(res.status).toBe(200);
-    expect(res.body.bvid).toBe("BV1test");
-    expect(res.body.parts).toHaveLength(2);
-    expect(mockBilibili.getVideoParts).toHaveBeenCalledWith("BV1test");
-  });
-
-  it("returns 404 when getVideoParts returns null", async () => {
-    const mockBilibili = {
-      platform: "bilibili" as const,
-      search: vi.fn(),
-      getVideoParts: vi.fn().mockResolvedValue(null),
-    };
-    const router = createMusicRouter(
-      fakeProvider("netease"),
-      fakeProvider("qq"),
-      mockBilibili as unknown as MusicProvider,
-      pino({ level: "silent" })
-    );
-    const app = express();
-    app.use("/api/music", router);
-
-    const res = await request(app).get("/api/music/bilibili/parts?bvid=BV1notfound");
-    expect(res.status).toBe(404);
-  });
-});
-
 describe("music router GET /artist/:id", () => {
   function artistProvider(overrides: Record<string, unknown> = {}): MusicProvider {
     return {
-      platform: "netease",
+      platform: "jellyfin",
       search: vi.fn().mockResolvedValue(empty),
       getArtistDetail: vi.fn().mockResolvedValue({
         id: "6452",
         name: "Adele",
         avatarUrl: "http://p/1.jpg",
-        platform: "netease",
+        platform: "jellyfin",
         description: "English singer",
       }),
       getArtistSongs: vi.fn().mockResolvedValue([
-        { id: "1", name: "Hello", artist: "Adele", album: "25", duration: 295, coverUrl: "c", platform: "netease" },
+        { id: "1", name: "Hello", artist: "Adele", album: "25", duration: 295, coverUrl: "c", platform: "jellyfin" },
       ]),
       getArtistAlbums: vi.fn().mockResolvedValue([
-        { id: "a1", name: "25", artist: "Adele", coverUrl: "c", songCount: 11, platform: "netease" },
+        { id: "a1", name: "25", artist: "Adele", coverUrl: "c", songCount: 11, platform: "jellyfin" },
       ]),
       ...overrides,
     } as unknown as MusicProvider;
   }
 
-  function mount(netease: MusicProvider, qq: MusicProvider = fakeProvider("qq")) {
+  function mount(jellyfin: MusicProvider, youtube: MusicProvider = fakeProvider("youtube")) {
     const app = express();
-    app.use("/api/music", createMusicRouter(netease, qq, fakeProvider("bilibili"), pino({ level: "silent" })));
+    app.use("/api/music", createMusicRouter({
+      youtubeProvider: youtube,
+      jellyfinProvider: jellyfin,
+      logger: pino({ level: "silent" }),
+    }));
     return app;
   }
 
-  it("returns artist detail, hot songs and albums for the requested platform", async () => {
-    const netease = artistProvider();
-    const res = await request(mount(netease)).get("/api/music/artist/6452?platform=netease");
+  it("returns artist detail, songs and albums for the requested platform", async () => {
+    const jellyfin = artistProvider();
+    const res = await request(mount(jellyfin)).get("/api/music/artist/6452?platform=jellyfin");
 
     expect(res.status).toBe(200);
     expect(res.body.artist).toMatchObject({ id: "6452", name: "Adele", description: "English singer" });
     expect(res.body.songs).toHaveLength(1);
     expect(res.body.albums).toHaveLength(1);
-    expect(netease.getArtistDetail).toHaveBeenCalledWith("6452");
-    expect(netease.getArtistSongs).toHaveBeenCalledWith("6452");
-    expect(netease.getArtistAlbums).toHaveBeenCalledWith("6452");
-  });
-
-  it("routes to the QQ provider when platform=qq", async () => {
-    const qq = artistProvider({ platform: "qq" });
-    const res = await request(mount(fakeProvider("netease"), qq)).get("/api/music/artist/abc?platform=qq");
-
-    expect(res.status).toBe(200);
-    expect(qq.getArtistDetail).toHaveBeenCalledWith("abc");
+    expect(jellyfin.getArtistDetail).toHaveBeenCalledWith("6452");
+    expect(jellyfin.getArtistSongs).toHaveBeenCalledWith("6452");
+    expect(jellyfin.getArtistAlbums).toHaveBeenCalledWith("6452");
   });
 
   it("404s when the provider has no such artist", async () => {
-    const netease = artistProvider({ getArtistDetail: vi.fn().mockResolvedValue(null) });
-    const res = await request(mount(netease)).get("/api/music/artist/999");
+    const jellyfin = artistProvider({ getArtistDetail: vi.fn().mockResolvedValue(null) });
+    const res = await request(mount(jellyfin)).get("/api/music/artist/999?platform=jellyfin");
     expect(res.status).toBe(404);
     expect(res.body.error).toBe("Artist not found");
   });
 
   it("501s when the provider does not support artists at all", async () => {
-    const res = await request(mount(fakeProvider("netease"))).get("/api/music/artist/1");
+    const res = await request(mount(fakeProvider("jellyfin"))).get("/api/music/artist/1?platform=jellyfin");
     expect(res.status).toBe(501);
     expect(res.body.error).toBe("Not supported by this provider");
   });
 
   it("degrades each leg independently — a failing songs/albums call still returns the hero", async () => {
-    const netease = artistProvider({
+    const jellyfin = artistProvider({
       getArtistSongs: vi.fn().mockRejectedValue(new Error("boom")),
       getArtistAlbums: vi.fn().mockRejectedValue(new Error("boom")),
     });
-    const res = await request(mount(netease)).get("/api/music/artist/6452");
+    const res = await request(mount(jellyfin)).get("/api/music/artist/6452?platform=jellyfin");
 
     expect(res.status).toBe(200);
     expect(res.body.artist.name).toBe("Adele");
@@ -722,8 +614,8 @@ describe("music router GET /artist/:id", () => {
   });
 
   it("tolerates a provider that only implements getArtistDetail", async () => {
-    const netease = artistProvider({ getArtistSongs: undefined, getArtistAlbums: undefined });
-    const res = await request(mount(netease)).get("/api/music/artist/6452");
+    const jellyfin = artistProvider({ getArtistSongs: undefined, getArtistAlbums: undefined });
+    const res = await request(mount(jellyfin)).get("/api/music/artist/6452?platform=jellyfin");
 
     expect(res.status).toBe(200);
     expect(res.body.songs).toEqual([]);
@@ -731,89 +623,196 @@ describe("music router GET /artist/:id", () => {
   });
 });
 
-describe("music router GET /search/all artist aggregation", () => {
-  function searchProvider(platform: MusicProvider["platform"], artists: unknown[]): MusicProvider {
-    return {
-      platform,
-      search: vi.fn().mockResolvedValue({ ...empty, artists }),
-    } as unknown as MusicProvider;
-  }
-
-  it("merges artists from netease and qq and ignores sources without artists", async () => {
-    const app = express();
-    app.use(
-      "/api/music",
-      createMusicRouter(
-        searchProvider("netease", [{ id: "1", name: "N", avatarUrl: "", platform: "netease" }]),
-        searchProvider("qq", [{ id: "2", name: "Q", avatarUrl: "", platform: "qq" }]),
-        fakeProvider("bilibili"),
-        pino({ level: "silent" })
-      )
-    );
-
-    const res = await request(app).get("/api/music/search/all?q=adele");
-    expect(res.status).toBe(200);
-    expect(res.body.artists).toEqual([
-      { id: "1", name: "N", avatarUrl: "", platform: "netease" },
-      { id: "2", name: "Q", avatarUrl: "", platform: "qq" },
-    ]);
-  });
-});
-
 describe("music router GET /search/all source outcomes", () => {
   function mount({ localAudioEnabled = false } = {}) {
-    const netease = fakeProvider("netease");
-    const qq = fakeProvider("qq");
-    const bilibili = fakeProvider("bilibili");
+    const youtube = fakeProvider("youtube");
+    const soundcloud = fakeProvider("soundcloud");
+    const jellyfin = fakeProvider("jellyfin");
     const local = fakeProvider("local");
     const config = getDefaultConfig();
-    config.enabledProviders = ["netease", "qq"];
+    config.enabledProviders = ["youtube", "soundcloud"];
     config.localAudioEnabled = localAudioEnabled;
     const app = express();
-    app.use("/api/music", createMusicRouter(netease, qq, bilibili, pino({ level: "silent" }), local, config));
-    return { app, netease, qq, bilibili, local };
+    app.use("/api/music", createMusicRouter({
+      youtubeProvider: youtube,
+      soundcloudProvider: soundcloud,
+      jellyfinProvider: jellyfin,
+      localProvider: local,
+      logger: pino({ level: "silent" }),
+      config,
+    }));
+    return { app, youtube, soundcloud, jellyfin, local };
   }
 
-  it("returns the legacy arrays and distinguishes an empty result from a failed source", async () => {
-    const { app, qq, bilibili, local } = mount();
-    const secret = "provider-private-cookie";
-    vi.mocked(qq.search).mockRejectedValueOnce(new Error(secret));
+  it("returns merged arrays and distinguishes an empty result from a failed source", async () => {
+    const { app, soundcloud, jellyfin, local } = mount();
+    const secret = "provider-private-token";
+    vi.mocked(soundcloud.search).mockRejectedValueOnce(new Error(secret));
     const res = await request(app).get("/api/music/search/all?q=hello").expect(200);
     const counts = { songs: 0, albums: 0, playlists: 0, artists: 0 };
     expect(res.body).toEqual({
       ...empty, artists: [], sources: [
-        { platform: "netease", status: "success", elapsedMs: expect.any(Number), counts },
-        { platform: "qq", status: "error", elapsedMs: expect.any(Number), counts },
+        { platform: "youtube", status: "success", elapsedMs: expect.any(Number), counts },
+        { platform: "soundcloud", status: "error", elapsedMs: expect.any(Number), counts },
       ],
     });
     expect(res.text).not.toContain(secret);
-    expect(bilibili.search).not.toHaveBeenCalled();
+    expect(jellyfin.search).not.toHaveBeenCalled();
     expect(local.search).not.toHaveBeenCalled();
   });
 
   it("runs only the specified enabled sources on retry", async () => {
-    const { app, netease, qq, bilibili, local } = mount({ localAudioEnabled: true });
-    const res = await request(app).get("/api/music/search/all?q=hello&sources=qq,bilibili,qq").expect(200);
-    expect(res.body.sources.map((source: { platform: string }) => source.platform)).toEqual(["qq"]);
-    expect(qq.search).toHaveBeenCalledTimes(1);
-    expect(netease.search).not.toHaveBeenCalled();
-    expect(bilibili.search).not.toHaveBeenCalled();
+    const { app, youtube, soundcloud, jellyfin, local } = mount({ localAudioEnabled: true });
+    const res = await request(app).get("/api/music/search/all?q=hello&sources=soundcloud,jellyfin,soundcloud").expect(200);
+    expect(res.body.sources.map((source: { platform: string }) => source.platform)).toEqual(["soundcloud"]);
+    expect(soundcloud.search).toHaveBeenCalledTimes(1);
+    expect(youtube.search).not.toHaveBeenCalled();
+    expect(jellyfin.search).not.toHaveBeenCalled();
     expect(local.search).not.toHaveBeenCalled();
     await request(app).get("/api/music/search/all?q=hello&sources=spotify").expect(400);
-    expect(qq.search).toHaveBeenCalledTimes(1);
+    expect(soundcloud.search).toHaveBeenCalledTimes(1);
   });
 
   it("returns settled results when another provider exceeds its deadline", async () => {
-    const { app, netease, qq } = mount();
-    const song = { id: "1", name: "Song", artist: "Artist", album: "", coverUrl: "", duration: 42, platform: "netease" } as const;
-    vi.mocked(netease.search).mockResolvedValueOnce({ ...empty, songs: [song] });
-    vi.mocked(qq.search).mockReturnValueOnce(new Promise(() => {}));
+    const { app, youtube, soundcloud } = mount();
+    const song = { id: "1", name: "Song", artist: "Artist", album: "", coverUrl: "", duration: 42, platform: "youtube" } as const;
+    vi.mocked(youtube.search).mockResolvedValueOnce({ ...empty, songs: [song] });
+    vi.mocked(soundcloud.search).mockReturnValueOnce(new Promise(() => {}));
     const res = await request(app).get("/api/music/search/all?q=hello").expect(200);
     expect(res.body.songs).toEqual([song]);
     expect(res.body.sources).toMatchObject([
-      { platform: "netease", status: "success", counts: { songs: 1 } },
-      { platform: "qq", status: "timeout", counts: { songs: 0 } },
+      { platform: "youtube", status: "success", counts: { songs: 1 } },
+      { platform: "soundcloud", status: "timeout", counts: { songs: 0 } },
     ]);
     expect(res.body.sources[1].elapsedMs).toBeGreaterThan(res.body.sources[0].elapsedMs);
   }, 10_000);
+
+  it("reports proxy_error status in unified search when a provider fails due to proxy_error (T054)", async () => {
+    const { app, soundcloud } = mount();
+    const { SongUrlUnavailable } = await import("../../music/provider.js");
+    vi.mocked(soundcloud.search).mockRejectedValueOnce(
+      new SongUrlUnavailable({
+        platform: "soundcloud",
+        songId: "",
+        code: "proxy_error",
+        message: "Proxy connection failed (socks5://127.0.0.1:1080).",
+      }),
+    );
+    const res = await request(app).get("/api/music/search/all?q=hello").expect(200);
+    expect(res.body.sources).toMatchObject([
+      { platform: "youtube", status: "success" },
+      { platform: "soundcloud", status: "proxy_error" },
+    ]);
+  });
+});
+
+describe("music router POST /resolve-url and GET /local/list (T054)", () => {
+  it("resolves YouTube, SoundCloud track/set, and direct stream URLs, and rejects non-HTTP schemes", async () => {
+    const config = getDefaultConfig();
+    const ytSong = { id: "dQw4w9WgXcQ", name: "Rick", artist: "Rick Astley", album: "YouTube", duration: 213, coverUrl: "", platform: "youtube" as const };
+    const scSong = { id: "https://soundcloud.com/a/b", name: "SC Track", artist: "Artist", album: "SoundCloud", duration: 180, coverUrl: "", platform: "soundcloud" as const };
+    const radioSong = { id: "https://ice1.somafm.com/live.mp3", name: "Live Radio", artist: "somafm", album: "Stream", duration: 0, coverUrl: "", platform: "stream" as const };
+    const localSongs = [{ id: "loc-1", name: "Uploaded.mp3", artist: "Local", album: "Local", duration: 95, coverUrl: "", platform: "local" as const }];
+
+    const youtubeProvider = {
+      ...fakeProvider("youtube"),
+      getSongDetail: vi.fn().mockResolvedValue(ytSong),
+      getPlaylistSongs: vi.fn().mockResolvedValue([ytSong]),
+    } as unknown as MusicProvider;
+    const soundcloudProvider = {
+      ...fakeProvider("soundcloud"),
+      getSongDetail: vi.fn().mockResolvedValue(scSong),
+      getPlaylistSongs: vi.fn().mockResolvedValue([scSong]),
+    } as unknown as MusicProvider;
+    const streamProvider = {
+      ...fakeProvider("stream"),
+      getSongDetail: vi.fn().mockResolvedValue(radioSong),
+    } as unknown as MusicProvider;
+    const localProvider = {
+      ...fakeProvider("local"),
+      listSongs: vi.fn().mockReturnValue(localSongs),
+    } as unknown as MusicProvider;
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      "/api/music",
+      createMusicRouter({
+        youtubeProvider,
+        soundcloudProvider,
+        streamProvider,
+        localProvider,
+        logger: pino({ level: "silent" }),
+        config,
+      }),
+    );
+
+    const ytRes = await request(app)
+      .post("/api/music/resolve-url")
+      .send({ url: "https://youtu.be/dQw4w9WgXcQ" })
+      .expect(200);
+    expect(ytRes.body).toMatchObject({ platform: "youtube", isPlaylist: false, song: ytSong, songs: [ytSong] });
+
+    const scSetRes = await request(app)
+      .post("/api/music/resolve-url")
+      .send({ url: "https://soundcloud.com/a/sets/mix" })
+      .expect(200);
+    expect(scSetRes.body).toMatchObject({ platform: "soundcloud", isPlaylist: true, songs: [scSong] });
+
+    const streamRes = await request(app)
+      .post("/api/music/resolve-url")
+      .send({ url: "https://ice1.somafm.com/live.mp3" })
+      .expect(200);
+    expect(streamRes.body).toMatchObject({ platform: "stream", isPlaylist: false, song: radioSong });
+
+    const badRes = await request(app)
+      .post("/api/music/resolve-url")
+      .send({ url: "file:///etc/passwd" })
+      .expect(400);
+    expect(badRes.body.error).toContain("Unsupported URL");
+
+    const localList = await request(app).get("/api/music/local/list").expect(200);
+    expect(localList.body).toEqual({ songs: localSongs });
+  });
+
+  it("POST /api/player/:botId/play-url plays/enqueues HTTP(S) URLs and rejects invalid schemes or disabled sources (T054)", async () => {
+    const { createPlayerRouter } = await import("./player.js");
+    const executeCommand = vi.fn(async () => "Now playing: Live Radio - somafm");
+    const fakeBot = {
+      id: "bot-1",
+      executeCommand,
+      isLocalAudioEnabled: () => true,
+    };
+    const fakeManager = {
+      getBot: (id: string) => (id === "bot-1" ? fakeBot : undefined),
+    };
+    const config = getDefaultConfig();
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.user = { id: "1", username: "admin", role: "admin", bots: "all", capabilities: new Set() } as any;
+      next();
+    });
+    app.use("/api/player", createPlayerRouter(fakeManager as any, pino({ level: "silent" }), undefined, config));
+
+    const playRes = await request(app)
+      .post("/api/player/bot-1/play-url")
+      .send({ url: "https://ice1.somafm.com/live.mp3" })
+      .expect(200);
+    expect(playRes.body).toEqual({ ok: true, message: "Now playing: Live Radio - somafm" });
+    expect(executeCommand).toHaveBeenCalledTimes(1);
+
+    const badRes = await request(app)
+      .post("/api/player/bot-1/play-url")
+      .send({ url: "ftp://files.example.com/song.mp3" })
+      .expect(400);
+    expect(badRes.body.error).toContain("Unsupported URL");
+
+    // Disabled stream source returns 403
+    config.enabledProviders = ["youtube"];
+    await request(app)
+      .post("/api/player/bot-1/play-url")
+      .send({ url: "https://ice1.somafm.com/live.mp3" })
+      .expect(403);
+  });
 });

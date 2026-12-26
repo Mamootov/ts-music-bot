@@ -14,7 +14,7 @@ describe("play history deletion", () => {
   beforeEach(() => {
     db = createDatabase(":memory:");
     for (const botId of ["first", "second"]) {
-      db.addPlayHistory({ botId, songId: "song", songName: "Example", artist: "", album: "", coverUrl: "", platform: "netease" });
+      db.addPlayHistory({ botId, songId: "song", songName: "Example", artist: "", album: "", coverUrl: "", platform: "youtube" });
     }
     firstId = db.getPlayHistory("first", 1)[0].id;
     secondId = db.getPlayHistory("second", 1)[0].id;

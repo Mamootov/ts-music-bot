@@ -262,135 +262,6 @@ describe("bot router /settings", () => {
     expect(config.adminGroups).toEqual([6]);
   });
 
-  it("GET /settings includes a masked spotify block (hasClientSecret, never a raw secret)", async () => {
-    config.spotify.enabled = true;
-    config.spotify.backend = "librespot";
-    config.spotify.clientId = "cid-1";
-    config.spotify.deviceName = "MyDevice";
-    config.spotify.bitrate = 160;
-    config.spotify.clientSecret = "supersecret";
-
-    const withSecret = await request(app).get("/api/bot/settings").set("Cookie", cookie);
-    expect(withSecret.status).toBe(200);
-    expect(withSecret.body.spotify).toEqual({
-      enabled: true,
-      backend: "librespot",
-      clientId: "cid-1",
-      deviceName: "MyDevice",
-      bitrate: 160,
-      hasClientSecret: true,
-    });
-    // The raw secret is never serialized to the client.
-    expect(withSecret.body.spotify).not.toHaveProperty("clientSecret");
-
-    config.spotify.clientSecret = "";
-    const noSecret = await request(app).get("/api/bot/settings").set("Cookie", cookie);
-    expect(noSecret.body.spotify.hasClientSecret).toBe(false);
-    expect(noSecret.body.spotify).not.toHaveProperty("clientSecret");
-  });
-
-  it("POST /settings updates the spotify block, echoes the masked view, and persists", async () => {
-    const res = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ spotify: { enabled: true, backend: "librespot", clientId: "cid", deviceName: "Dev", bitrate: 160 } });
-    expect(res.status).toBe(200);
-    expect(config.spotify.enabled).toBe(true);
-    expect(config.spotify.backend).toBe("librespot");
-    expect(config.spotify.clientId).toBe("cid");
-    expect(config.spotify.deviceName).toBe("Dev");
-    expect(config.spotify.bitrate).toBe(160);
-
-    expect(res.body.spotify).toEqual({
-      enabled: true,
-      backend: "librespot",
-      clientId: "cid",
-      deviceName: "Dev",
-      bitrate: 160,
-      hasClientSecret: false,
-    });
-    expect(res.body.spotify).not.toHaveProperty("clientSecret");
-
-    // saveConfig persisted the block to disk.
-    expect(existsSync(configPath)).toBe(true);
-    const persisted = JSON.parse(readFileSync(configPath, "utf-8"));
-    expect(persisted.spotify.clientId).toBe("cid");
-    expect(persisted.spotify.backend).toBe("librespot");
-  });
-
-  it("POST /settings ignores an invalid spotify backend/bitrate (partial-merge, no 400)", async () => {
-    config.spotify.backend = "auto";
-    config.spotify.bitrate = 320;
-    const res = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ spotify: { backend: "bogus", bitrate: 999 } });
-    expect(res.status).toBe(200);
-    expect(config.spotify.backend).toBe("auto");
-    expect(config.spotify.bitrate).toBe(320);
-  });
-
-  it("POST /settings sets a non-empty clientSecret but a blank one never wipes it", async () => {
-    const set = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ spotify: { clientSecret: "newsecret" } });
-    expect(set.status).toBe(200);
-    expect(config.spotify.clientSecret).toBe("newsecret");
-    expect(set.body.spotify.hasClientSecret).toBe(true);
-    expect(set.body.spotify).not.toHaveProperty("clientSecret");
-
-    const blank = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ spotify: { clientSecret: "" } });
-    expect(blank.status).toBe(200);
-    expect(config.spotify.clientSecret).toBe("newsecret");
-    expect(blank.body.spotify.hasClientSecret).toBe(true);
-  });
-
-  it("POST /settings ignores a blank/whitespace deviceName but stores a trimmed non-empty one", async () => {
-    config.spotify.deviceName = "OldDevice";
-
-    // Empty string leaves the prior deviceName untouched.
-    const empty = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ spotify: { deviceName: "" } });
-    expect(empty.status).toBe(200);
-    expect(config.spotify.deviceName).toBe("OldDevice");
-    expect(empty.body.spotify.deviceName).toBe("OldDevice");
-
-    // Whitespace-only is likewise ignored (trim().length === 0).
-    const ws = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ spotify: { deviceName: "   " } });
-    expect(ws.status).toBe(200);
-    expect(config.spotify.deviceName).toBe("OldDevice");
-
-    // A non-empty value is stored TRIMMED.
-    const set = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ spotify: { deviceName: "  Dev  " } });
-    expect(set.status).toBe(200);
-    expect(config.spotify.deviceName).toBe("Dev");
-    expect(set.body.spotify.deviceName).toBe("Dev");
-  });
-
-  it("POST /settings that omits spotify leaves config.spotify untouched (no regression)", async () => {
-    config.spotify.clientId = "keep-me";
-    config.spotify.clientSecret = "keep-secret";
-    const before = { ...config.spotify };
-    const res = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ autoPauseOnEmpty: false });
-    expect(res.status).toBe(200);
-    expect(config.spotify).toEqual(before);
-  });
-
   it("GET /settings echoes savedQueuesEnabled + playKeepsQueue (default false)", async () => {
     const res = await request(app).get("/api/bot/settings").set("Cookie", cookie);
     expect(res.status).toBe(200);
@@ -421,175 +292,6 @@ describe("bot router /settings", () => {
       .send({ savedQueuesEnabled: "nope" });
     expect(res.status).toBe(200);
     expect(config.savedQueuesEnabled).toBe(false); // unchanged from default
-  });
-});
-
-// Whole-branch I2: saving a Client ID in Settings must re-configure the single
-// live SpotifyOAuth so the operator can Connect without a process restart.
-describe("bot router /settings applies spotify creds to the live OAuth (I2)", () => {
-  let botDb: BotDatabase;
-  let app: express.Express;
-  let cookie: string;
-  let config: BotConfig;
-  let configPath: string;
-  let tmpDir: string;
-  let configureCalls: Array<[string | undefined, string | undefined]>;
-
-  beforeEach(async () => {
-    botDb = createDatabase(":memory:");
-    const users = createUserStore(botDb.db);
-    const sessions = createSessionStore(botDb.db);
-    const alice = await users.createUser("alice", "pw-alice", "admin");
-    cookie = `${SESSION_COOKIE_NAME}=${sessions.createSession(alice.id).token}`;
-
-    tmpDir = mkdtempSync(join(tmpdir(), "botsettings-oauth-"));
-    configPath = join(tmpDir, "config.json");
-    config = getDefaultConfig(); // webPort defaults to 3000
-
-    const fakeManager = { getAllBots: () => [] } as unknown as BotManager;
-    const avatarStore = createAvatarStore(tmpDir);
-
-    // Fake OAuth recording every configure(clientId, redirectUri) call.
-    configureCalls = [];
-    const fakeOAuth = {
-      configure(clientId?: string, redirectUri?: string) {
-        configureCalls.push([clientId, redirectUri]);
-      },
-    };
-
-    app = express();
-    app.use(express.json());
-    app.use(cookieParser());
-    app.use("/api", createRequireAuth(sessions, createPermissionStore(botDb.db), () => getDefaultConfig().guestMode));
-    app.use(
-      "/api/bot",
-      createBotRouter(fakeManager, config, configPath, pino({ level: "silent" }), botDb, avatarStore, undefined, fakeOAuth),
-    );
-  });
-
-  afterEach(() => {
-    botDb.close();
-    rmSync(tmpDir, { recursive: true, force: true });
-  });
-
-  it("configures the live OAuth once with the derived callback redirectUri when a Client ID is saved", async () => {
-    const res = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ spotify: { clientId: "cid", enabled: true } });
-    expect(res.status).toBe(200);
-    expect(configureCalls).toEqual([
-      ["cid", `http://127.0.0.1:${config.webPort}/api/spotify/callback`],
-    ]);
-  });
-
-  it("does NOT touch the OAuth when the request has no spotify block", async () => {
-    const res = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ autoPauseOnEmpty: false });
-    expect(res.status).toBe(200);
-    expect(configureCalls).toEqual([]);
-  });
-
-  it("configures with ('', undefined) when a spotify block clears the Client ID (disables OAuth)", async () => {
-    const res = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ spotify: { clientId: "" } });
-    expect(res.status).toBe(200);
-    expect(configureCalls).toEqual([["", undefined]]);
-  });
-});
-
-// R2-4: saving Spotify creds in Settings must also refresh the Web API SEARCH
-// provider (spotifyProvider.setCreds), not only the OAuth playback path. Without
-// this, a fresh install (enabled defaults false) keeps empty search creds until a
-// full process restart even after an admin enters Client ID + Secret.
-describe("bot router /settings refreshes the Web API search provider creds (R2-4)", () => {
-  let botDb: BotDatabase;
-  let app: express.Express;
-  let cookie: string;
-  let config: BotConfig;
-  let configPath: string;
-  let tmpDir: string;
-  let setCredsCalls: Array<[string, string]>;
-  let configureCalls: Array<[string | undefined, string | undefined]>;
-
-  beforeEach(async () => {
-    botDb = createDatabase(":memory:");
-    const users = createUserStore(botDb.db);
-    const sessions = createSessionStore(botDb.db);
-    const alice = await users.createUser("alice", "pw-alice", "admin");
-    cookie = `${SESSION_COOKIE_NAME}=${sessions.createSession(alice.id).token}`;
-
-    tmpDir = mkdtempSync(join(tmpdir(), "botsettings-provider-"));
-    configPath = join(tmpDir, "config.json");
-    config = getDefaultConfig();
-
-    const fakeManager = { getAllBots: () => [] } as unknown as BotManager;
-    const avatarStore = createAvatarStore(tmpDir);
-
-    // Fake search provider recording every setCreds(clientId, clientSecret) call.
-    setCredsCalls = [];
-    const fakeProvider = {
-      setCreds(clientId: string, clientSecret: string) {
-        setCredsCalls.push([clientId, clientSecret]);
-      },
-    };
-    // Fake OAuth so we can assert the playback path is still wired alongside.
-    configureCalls = [];
-    const fakeOAuth = {
-      configure(clientId?: string, redirectUri?: string) {
-        configureCalls.push([clientId, redirectUri]);
-      },
-    };
-
-    app = express();
-    app.use(express.json());
-    app.use(cookieParser());
-    app.use("/api", createRequireAuth(sessions, createPermissionStore(botDb.db), () => getDefaultConfig().guestMode));
-    app.use(
-      "/api/bot",
-      createBotRouter(fakeManager, config, configPath, pino({ level: "silent" }), botDb, avatarStore, undefined, fakeOAuth, fakeProvider),
-    );
-  });
-
-  afterEach(() => {
-    botDb.close();
-    rmSync(tmpDir, { recursive: true, force: true });
-  });
-
-  it("calls setCreds once with (clientId, clientSecret) when a spotify block is saved (and OAuth is still configured)", async () => {
-    const res = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ spotify: { clientId: "cid", clientSecret: "sec", enabled: true } });
-    expect(res.status).toBe(200);
-    expect(setCredsCalls).toEqual([["cid", "sec"]]);
-    // The OAuth playback path is still wired on the same save.
-    expect(configureCalls.length).toBe(1);
-  });
-
-  it("does NOT call setCreds when the request has no spotify block", async () => {
-    const res = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ autoPauseOnEmpty: false });
-    expect(res.status).toBe(200);
-    expect(setCredsCalls).toEqual([]);
-  });
-
-  it("calls setCreds with the PRESERVED stored secret when the spotify block omits/blanks clientSecret", async () => {
-    config.spotify.clientId = "cid0";
-    config.spotify.clientSecret = "stored-secret";
-    const res = await request(app)
-      .post("/api/bot/settings")
-      .set("Cookie", cookie)
-      .send({ spotify: { clientId: "cid0", clientSecret: "", enabled: true } });
-    expect(res.status).toBe(200);
-    // Post-merge values: masked/blank secret must keep the stored one, never "".
-    expect(setCredsCalls).toEqual([["cid0", "stored-secret"]]);
   });
 });
 
@@ -676,9 +378,8 @@ describe("bot router /settings guest-mode gating + persistence", () => {
       guestMode: { bots: ["bot1"], permissions: { uploadLocalAudio: true, addToQueue: false } },
       idleTimeoutMinutes: 12,
       voiceDucking: { enabled: true },
-      spotify: { deviceName: "New device" },
       jellyfin: { serverUrl: "https://library.example" },
-      enabledProviders: ["qq"],
+      enabledProviders: ["youtube"],
     }).expect(500);
 
     expect(config).toEqual(before);
@@ -691,12 +392,11 @@ describe("bot router /settings guest-mode gating + persistence", () => {
 
   it("persists and applies an admin's guestMode changes alongside ordinary settings", async () => {
     const adminApp = mountBot(() => ({ role: "admin" }));
-    const { guestMode, spotify, voiceDucking, jellyfin } = config;
+    const { guestMode, voiceDucking, jellyfin } = config;
     const permissions = guestMode.permissions;
     const res = await request(adminApp).post("/api/bot/settings").send({
       idleTimeoutMinutes: 12,
       guestMode: { enabled: true, bots: ["bot1"], permissions: { playNext: true, uploadLocalAudio: true } },
-      spotify: { deviceName: "New device" },
       voiceDucking: { enabled: true },
       jellyfin: { serverUrl: "https://library.example" },
     });
@@ -704,11 +404,9 @@ describe("bot router /settings guest-mode gating + persistence", () => {
     expect(res.body.guestMode.enabled).toBe(true);
     expect(res.body.guestMode.bots).toEqual(["bot1"]);
     expect(res.body.guestMode.permissions.playNext).toBe(true);
-    expect(res.body.guestMode.permissions.addToQueue).toBe(true); // untouched default
-    // Existing consumers, including each bot's Spotify controller, retain these objects.
+    expect(res.body.guestMode.permissions.addToQueue).toBe(true);
     expect(guestMode.enabled).toBe(true);
     expect(permissions.uploadLocalAudio).toBe(true);
-    expect(spotify.deviceName).toBe("New device");
     expect(voiceDucking.enabled).toBe(true);
     expect(jellyfin.serverUrl).toBe("https://library.example");
     expect(config.guestMode).toEqual(res.body.guestMode);
@@ -735,15 +433,13 @@ describe("bot router /settings guest-mode gating + persistence", () => {
     expect(loadConfig(configPath).guestMode.permissions.uploadLocalAudio).toBe(false);
   });
 
-  it("POST /settings spotify write is 403 for a member lacking bot.manage", async () => {
+  it("POST /settings is 403 for a member lacking bot.manage", async () => {
     const memberApp = mountBot(() => ({ role: "member", capabilities: new Set([]) }));
     const res = await request(memberApp)
       .post("/api/bot/settings")
-      .send({ spotify: { enabled: true, clientId: "cid" } });
+      .send({ idleTimeoutMinutes: 10 });
     expect(res.status).toBe(403);
-    // Gate rejected before any mutation.
-    expect(config.spotify.enabled).toBe(false);
-    expect(config.spotify.clientId).toBe("");
+    expect(config.idleTimeoutMinutes).toBe(0);
   });
 });
 
@@ -781,21 +477,13 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
       "/api/bot",
       createBotRouter(
         fakeManager, config, configPath, pino({ level: "silent" }), botDb, avatarStore,
-        undefined, undefined, undefined,
+        undefined,
         { configure: (cfg: JellyfinConfig) => configureCalls.push({ ...cfg }) },
         { configure: (cfg: SubsonicConfig) => subsonicConfigureCalls.push({ ...cfg }) },
       ),
     );
     return app;
   }
-
-  it("reserves the music-account policy toggle for administrators", async () => {
-    const member = mountBot({ role: "member", capabilities: new Set(["bot.manage"]) });
-    await request(member).post("/api/bot/settings").send({ perUserMusicAccounts: true }).expect(403);
-    expect(config.perUserMusicAccounts).toBe(false);
-    await request(mountBot()).post("/api/bot/settings").send({ perUserMusicAccounts: true }).expect(200);
-    expect(config.perUserMusicAccounts).toBe(true);
-  });
 
   it("hides private Subsonic connection details from callers without bot.manage", async () => {
     config.subsonic = { serverUrl: "https://music.example", username: "private", password: "secret" };
@@ -809,7 +497,7 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
   it("invalidates active Subsonic playback even for an enabledProviders-only change", async () => {
     config.subsonic = { serverUrl: "https://music.example", username: "private", password: "secret" };
     config.enabledProviders.push("subsonic");
-    await request(mountBot()).post("/api/bot/settings").send({ enabledProviders: ["qq"] }).expect(200);
+    await request(mountBot()).post("/api/bot/settings").send({ enabledProviders: ["youtube"] }).expect(200);
     expect(invalidateSubsonicPlayback).toHaveBeenCalledTimes(1);
     expect(config.subsonic.password).toBe("secret");
   });
@@ -859,8 +547,7 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
       hasPassword: true,
       hasApiKey: false,
     });
-    // Default: online sources on, jellyfin opt-in (not listed).
-    expect(res.body.enabledProviders).toEqual(["netease", "qq", "bilibili", "youtube", "kugou"]);
+    expect(res.body.enabledProviders).toEqual(["youtube", "soundcloud", "stream"]);
   });
 
   it("POST /settings merges jellyfin, keeps stored secrets on blank, hot-configures", async () => {
@@ -870,32 +557,26 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
       jellyfin: { serverUrl: "https://jf.example.com///", username: "bob", password: "" },
     });
     expect(res.status).toBe(200);
-    // Trailing slashes normalized; blank password kept the stored one.
     expect(config.jellyfin.serverUrl).toBe("https://jf.example.com");
     expect(config.jellyfin.username).toBe("bob");
     expect(config.jellyfin.password).toBe("stored-pw");
     expect(res.body.jellyfin.hasPassword).toBe(true);
-    // Live provider re-configured with the post-merge values.
     expect(configureCalls).toHaveLength(1);
     expect(configureCalls[0].serverUrl).toBe("https://jf.example.com");
     expect(configureCalls[0].password).toBe("stored-pw");
-    // Persisted to disk.
     const onDisk = JSON.parse(readFileSync(configPath, "utf-8"));
     expect(onDisk.jellyfin.username).toBe("bob");
   });
 
   it("POST /settings filters enabledProviders to known providers", async () => {
     const res = await request(mountBot()).post("/api/bot/settings").send({
-      enabledProviders: ["jellyfin", "netease", "bogus", 42],
+      enabledProviders: ["jellyfin", "youtube", "bogus", 42],
     });
     expect(res.status).toBe(200);
-    expect(res.body.enabledProviders).toEqual(["jellyfin", "netease"]);
-    expect(config.enabledProviders).toEqual(["jellyfin", "netease"]);
-    // No jellyfin block in the request → no reconfigure call.
+    expect(res.body.enabledProviders).toEqual(["jellyfin", "youtube"]);
+    expect(config.enabledProviders).toEqual(["jellyfin", "youtube"]);
     expect(configureCalls).toHaveLength(0);
   });
-
-  // --- #126: operator-chosen default source ---
 
   it("GET /settings exposes defaultPlatform (null by default)", async () => {
     const res = await request(mountBot()).get("/api/bot/settings");
@@ -905,29 +586,27 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
 
   it("POST /settings sets an enabled defaultPlatform and persists it", async () => {
     const res = await request(mountBot()).post("/api/bot/settings").send({
-      defaultPlatform: "bilibili",
+      defaultPlatform: "soundcloud",
     });
     expect(res.status).toBe(200);
-    expect(res.body.defaultPlatform).toBe("bilibili");
-    expect(config.defaultPlatform).toBe("bilibili");
+    expect(res.body.defaultPlatform).toBe("soundcloud");
+    expect(config.defaultPlatform).toBe("soundcloud");
     const onDisk = JSON.parse(readFileSync(configPath, "utf-8"));
-    expect(onDisk.defaultPlatform).toBe("bilibili");
+    expect(onDisk.defaultPlatform).toBe("soundcloud");
   });
 
   it("POST /settings ignores an unknown or disabled defaultPlatform", async () => {
     const app = mountBot();
-    // jellyfin is opt-in and not enabled in the default config → rejected.
     await request(app).post("/api/bot/settings").send({ defaultPlatform: "jellyfin" });
     expect(config.defaultPlatform).toBeNull();
-    // Unknown value → rejected.
     await request(app).post("/api/bot/settings").send({ defaultPlatform: "bogus" });
     expect(config.defaultPlatform).toBeNull();
   });
 
   it("POST /settings clears defaultPlatform with null", async () => {
     const app = mountBot();
-    await request(app).post("/api/bot/settings").send({ defaultPlatform: "qq" });
-    expect(config.defaultPlatform).toBe("qq");
+    await request(app).post("/api/bot/settings").send({ defaultPlatform: "soundcloud" });
+    expect(config.defaultPlatform).toBe("soundcloud");
     const res = await request(app).post("/api/bot/settings").send({ defaultPlatform: null });
     expect(res.body.defaultPlatform).toBeNull();
     expect(config.defaultPlatform).toBeNull();
@@ -935,13 +614,366 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
 
   it("POST /settings drops a default whose source gets disabled in the same request", async () => {
     const app = mountBot();
-    await request(app).post("/api/bot/settings").send({ defaultPlatform: "qq" });
-    expect(config.defaultPlatform).toBe("qq");
-    // Disabling qq via enabledProviders clears the now-invalid default.
+    await request(app).post("/api/bot/settings").send({ defaultPlatform: "soundcloud" });
+    expect(config.defaultPlatform).toBe("soundcloud");
     const res = await request(app).post("/api/bot/settings").send({
-      enabledProviders: ["netease", "bilibili"],
+      enabledProviders: ["youtube", "stream"],
     });
     expect(res.body.defaultPlatform).toBeNull();
     expect(config.defaultPlatform).toBeNull();
+  });
+});
+
+describe("bot router CRUD & allow-list validation (T034)", () => {
+  let botDb: BotDatabase;
+  let tmpDir: string;
+  let configPath: string;
+  let config: BotConfig;
+  let cookie: string;
+  let savedConfig: Record<string, unknown> | null;
+  let createdPayloads: unknown[];
+  let updatedPayloads: Array<{ id: string; patch: unknown }>;
+  let app: express.Express;
+
+  beforeEach(async () => {
+    botDb = createDatabase(":memory:");
+    const users = createUserStore(botDb.db);
+    const sessions = createSessionStore(botDb.db);
+    const admin = await users.createUser("admin", "pw-admin", "admin");
+    cookie = `${SESSION_COOKIE_NAME}=${sessions.createSession(admin.id).token}`;
+    tmpDir = mkdtempSync(join(tmpdir(), "botcrud-"));
+    configPath = join(tmpDir, "config.json");
+    config = getDefaultConfig();
+    createdPayloads = [];
+    updatedPayloads = [];
+    savedConfig = {
+      id: "bot-1",
+      name: "Main",
+      serverAddress: "ts.example.com",
+      serverPort: 9987,
+      nickname: "MusicBot",
+      defaultChannel: "",
+      channelId: "",
+      channelPassword: "",
+      serverPassword: "",
+      serverProtocol: "ts6",
+      ts6ApiKey: "super-secret-api-key",
+      identity: "private-identity-blob",
+      autoStart: false,
+      allowedGroups: [6, 12],
+      allowedUsers: ["uid-alice="],
+    };
+
+    const fakeManager = {
+      getAllBots: () => [],
+      getBot: (id: string) =>
+        id === "bot-1"
+          ? { getStatus: () => ({ id: "bot-1", name: "Main", connected: true }) }
+          : undefined,
+      getBotConfig: (id: string) => (id === "bot-1" ? savedConfig : null),
+      createBot: vi.fn(async (params: unknown) => {
+        createdPayloads.push(params);
+        return { getStatus: () => ({ id: "bot-new", ...(params as object) }) };
+      }),
+      updateBot: vi.fn((id: string, patch: unknown) => {
+        updatedPayloads.push({ id, patch });
+      }),
+    } as unknown as BotManager;
+
+    app = express();
+    app.use(express.json());
+    app.use(cookieParser());
+    app.use("/api", createRequireAuth(sessions, createPermissionStore(botDb.db), () => config.guestMode));
+    app.use(
+      "/api/bot",
+      createBotRouter(fakeManager, config, configPath, pino({ level: "silent" }), botDb, createAvatarStore(tmpDir)),
+    );
+  });
+
+  afterEach(() => {
+    botDb.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("POST /api/bot creates a bot with defaults and normalized allow-lists", async () => {
+    const res = await request(app)
+      .post("/api/bot")
+      .set("Cookie", cookie)
+      .send({
+        name: " Main Bot ",
+        serverAddress: " ts.example.com ",
+        nickname: " Music ",
+        serverProtocol: "ts6",
+        ts6ApiKey: "secret-key",
+        autoStart: true,
+        allowedGroups: [6, 12, 6],
+        allowedUsers: [" uid-alice= ", "uid-bob=", "uid-alice=", "   "],
+      });
+
+    expect(res.status).toBe(201);
+    expect(createdPayloads).toEqual([
+      expect.objectContaining({
+        name: "Main Bot",
+        serverAddress: "ts.example.com",
+        serverPort: 9987,
+        nickname: "Music",
+        serverProtocol: "ts6",
+        ts6ApiKey: "secret-key",
+        autoStart: true,
+        allowedGroups: [6, 12],
+        allowedUsers: ["uid-alice=", "uid-bob="],
+      }),
+    ]);
+  });
+
+  it("POST /api/bot rejects invalid serverPort, serverProtocol, autoStart, and allow-lists", async () => {
+    const base = { name: "Bot", serverAddress: "127.0.0.1", nickname: "Bot" };
+    for (const bad of [
+      { ...base, name: "   " },
+      { ...base, serverPort: 0 },
+      { ...base, serverPort: 70000 },
+      { ...base, serverPort: 9987.5 },
+      { ...base, serverProtocol: "ts4" },
+      { ...base, autoStart: "true" },
+      { ...base, allowedGroups: [-1] },
+      { ...base, allowedGroups: "6" },
+      { ...base, allowedUsers: [123] },
+    ]) {
+      const res = await request(app).post("/api/bot").set("Cookie", cookie).send(bad);
+      expect(res.status).toBe(400);
+      expect(typeof res.body.error).toBe("string");
+    }
+    expect(createdPayloads).toHaveLength(0);
+  });
+
+  it("GET /api/bot/:id/config strips ts6ApiKey and identity while exposing allow-lists and hasTs6ApiKey", async () => {
+    const res = await request(app).get("/api/bot/bot-1/config").set("Cookie", cookie);
+    expect(res.status).toBe(200);
+    expect(res.body.ts6ApiKey).toBeUndefined();
+    expect(res.body.identity).toBeUndefined();
+    expect(res.body.hasTs6ApiKey).toBe(true);
+    expect(res.body.allowedGroups).toEqual([6, 12]);
+    expect(res.body.allowedUsers).toEqual(["uid-alice="]);
+  });
+
+  it("PUT /api/bot/:id validates and forwards live allow-list updates via botManager.updateBot", async () => {
+    const invalid = await request(app)
+      .put("/api/bot/bot-1")
+      .set("Cookie", cookie)
+      .send({ allowedGroups: [-2] });
+    expect(invalid.status).toBe(400);
+
+    const res = await request(app)
+      .put("/api/bot/bot-1")
+      .set("Cookie", cookie)
+      .send({
+        serverPort: 10001,
+        serverProtocol: "ts3",
+        allowedGroups: [6, 9],
+        allowedUsers: [" uid-new= "],
+      });
+    expect(res.status).toBe(200);
+    expect(updatedPayloads).toEqual([
+      {
+        id: "bot-1",
+        patch: expect.objectContaining({
+          serverPort: 10001,
+          serverProtocol: "ts3",
+          allowedGroups: [6, 9],
+          allowedUsers: ["uid-new="],
+        }),
+      },
+    ]);
+  });
+
+  it("POST /api/bot/settings validates webHost/webPort and returns restartRequired when changed", async () => {
+    const badHost = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({ webHost: "   " });
+    expect(badHost.status).toBe(400);
+
+    const badPort = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({ webPort: 70000 });
+    expect(badPort.status).toBe(400);
+
+    const unchanged = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({ webHost: "127.0.0.1", webPort: 19300 });
+    expect(unchanged.status).toBe(200);
+    expect(unchanged.body.restartRequired).toBeUndefined();
+
+    const changed = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({ webHost: "127.0.0.2", webPort: 19400 });
+    expect(changed.status).toBe(200);
+    expect(changed.body.webHost).toBe("127.0.0.2");
+    expect(changed.body.webPort).toBe(19400);
+    expect(changed.body.restartRequired).toBe(true);
+  });
+
+  it("POST /api/bot/settings validates proxy, masks password, preserves password on unchanged host+port+username, and clears on change or clearPassword", async () => {
+    const missingHost = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({ proxy: { enabled: true, protocol: "socks5", host: "", port: 1080 } });
+    expect(missingHost.status).toBe(400);
+
+    const badProto = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({ proxy: { enabled: false, protocol: "ftp", host: "127.0.0.1", port: 1080 } });
+    expect(badProto.status).toBe(400);
+
+    const saved = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({
+        proxy: {
+          enabled: true,
+          protocol: "socks5",
+          host: "127.0.0.1",
+          port: 1080,
+          username: "alice",
+          password: "secret-proxy-password",
+        },
+      });
+    expect(saved.status).toBe(200);
+    expect(saved.body.proxy).toEqual({
+      enabled: true,
+      protocol: "socks5",
+      host: "127.0.0.1",
+      port: 1080,
+      username: "alice",
+      hasPassword: true,
+    });
+    expect(saved.body.proxy.password).toBeUndefined();
+    expect(config.proxy.password).toBe("secret-proxy-password");
+
+    // Same host+port+username with blank password preserves stored password
+    const preserved = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({
+        proxy: { enabled: true, protocol: "http", host: "127.0.0.1", port: 1080, username: "alice", password: "" },
+      });
+    expect(preserved.status).toBe(200);
+    expect(preserved.body.proxy.hasPassword).toBe(true);
+    expect(config.proxy.password).toBe("secret-proxy-password");
+
+    // clearPassword: true removes stored password
+    const cleared = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({ proxy: { clearPassword: true } });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.proxy.hasPassword).toBe(false);
+    expect(config.proxy.password).toBe("");
+
+    // Changing host clears stored password unless new password provided
+    config.proxy.password = "temp-secret";
+    const hostChanged = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({ proxy: { host: "10.0.0.2" } });
+    expect(hostChanged.status).toBe(200);
+    expect(hostChanged.body.proxy.hasPassword).toBe(false);
+    expect(config.proxy.password).toBe("");
+  });
+
+  it("live-reconfigures ProxyRuntime on POST /api/bot/settings and exposes non-mutating POST /api/bot/settings/proxy/test (T047)", async () => {
+    const reconfigure = vi.fn(async () => {});
+    const testConnectivity = vi.fn(async () => ({ ok: true, latencyMs: 42 }));
+    const fakeProxyRuntime = { reconfigure, testConnectivity };
+
+    const proxyApp = express();
+    proxyApp.use(express.json());
+    proxyApp.use(cookieParser());
+    const sessions = createSessionStore(botDb.db);
+    const permissions = createPermissionStore(botDb.db);
+    const users = createUserStore(botDb.db);
+    const member = await users.createUser("member-proxy", "pw-member-1", "member");
+    const memberCookie = `${SESSION_COOKIE_NAME}=${sessions.createSession(member.id).token}`;
+    proxyApp.use("/api", createRequireAuth(sessions, permissions, () => config.guestMode));
+    proxyApp.use(
+      "/api/bot",
+      createBotRouter(
+        { getAllBots: () => [], getBot: () => undefined } as unknown as BotManager,
+        config,
+        configPath,
+        pino({ level: "silent" }),
+        botDb,
+        createAvatarStore(tmpDir),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        fakeProxyRuntime as any,
+      ),
+    );
+
+    // Non-manager gets 403 on proxy test
+    const forbidden = await request(proxyApp)
+      .post("/api/bot/settings/proxy/test")
+      .set("Cookie", memberCookie)
+      .send({ protocol: "http", host: "127.0.0.1", port: 7890 });
+    expect(forbidden.status).toBe(403);
+
+    // Updating proxy settings triggers live proxyRuntime.reconfigure without restart
+    const updateRes = await request(proxyApp)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({
+        proxy: {
+          enabled: true,
+          protocol: "socks5",
+          host: "127.0.0.1",
+          port: 1080,
+          username: "alice",
+          password: "saved-password",
+        },
+      });
+    expect(updateRes.status).toBe(200);
+    expect(reconfigure).toHaveBeenCalledTimes(1);
+    expect(reconfigure).toHaveBeenCalledWith({
+      enabled: true,
+      protocol: "socks5",
+      host: "127.0.0.1",
+      port: 1080,
+      username: "alice",
+      password: "saved-password",
+    });
+
+    // POST /api/bot/settings/proxy/test tests candidate without mutating saved config
+    const testRes = await request(proxyApp)
+      .post("/api/bot/settings/proxy/test")
+      .set("Cookie", cookie)
+      .send({
+        protocol: "http",
+        host: "127.0.0.1",
+        port: 9090,
+        username: "bob",
+        password: "candidate-password",
+      });
+    expect(testRes.status).toBe(200);
+    expect(testRes.body).toEqual({ ok: true, latencyMs: 42 });
+    expect(testConnectivity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enabled: true,
+        protocol: "http",
+        host: "127.0.0.1",
+        port: 9090,
+        username: "bob",
+        password: "candidate-password",
+      }),
+    );
+    // Saved config remains untouched!
+    expect(config.proxy.protocol).toBe("socks5");
+    expect(config.proxy.port).toBe(1080);
+    expect(config.proxy.password).toBe("saved-password");
   });
 });

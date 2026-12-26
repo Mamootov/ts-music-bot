@@ -5,14 +5,14 @@ import type { Logger } from "../../logger.js";
 export function createFavoritesRouter(database: BotDatabase, logger: Logger): Router {
   const router = Router();
 
-  // GET /api/favorites — 获取当前用户的所有收藏
+  // GET /api/favorites — list all favorites for the current user
   router.get("/", (req, res) => {
     const userId = req.user!.id;
     const favorites = database.getFavorites(userId);
     res.json({ favorites });
   });
 
-  // POST /api/favorites — 添加收藏
+  // POST /api/favorites — add a favorite playlist
   router.post("/", (req, res) => {
     const userId = req.user!.id;
     const { platform, playlistId, name, coverUrl, songCount } = req.body ?? {};
@@ -41,7 +41,7 @@ export function createFavoritesRouter(database: BotDatabase, logger: Logger): Ro
     }
   });
 
-  // DELETE /api/favorites/:id — 取消收藏（只允许删除自己的）
+  // DELETE /api/favorites/:id — remove a favorite owned by the current user
   router.delete("/:id", (req, res) => {
     const userId = req.user!.id;
     const favId = parseInt(req.params.id, 10);
@@ -60,7 +60,7 @@ export function createFavoritesRouter(database: BotDatabase, logger: Logger): Ro
     res.json({ success: true });
   });
 
-  // GET /api/favorites/check?platform=netease&playlistId=xxx — 检查是否已收藏
+  // GET /api/favorites/check?platform=youtube&playlistId=xxx — check favorite status
   router.get("/check", (req, res) => {
     const userId = req.user!.id;
     const { platform, playlistId } = req.query;
