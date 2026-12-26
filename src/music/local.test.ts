@@ -25,8 +25,8 @@ function makeRecord(id: string, bytes = 16) {
   return {
     id,
     name: id,
-    artist: "本地上传",
-    album: "本地音乐",
+    artist: "Local Upload",
+    album: "Local Audio",
     duration: 0,
     coverUrl: "",
     platform: "local" as const,
@@ -192,14 +192,14 @@ describe("LocalMusicProvider upload validation", () => {
         originalName: "clip.m4v",
         mimeType: "video/x-m4v",
       }),
-    ).rejects.toThrow(/音轨/);
+    ).rejects.toThrow(/audio track/i);
   });
 
   it("the error message names both audio and video formats", async () => {
     const p = new LocalMusicProvider(dir);
     await expect(
       p.uploadAudio({ buffer: Buffer.from("x"), originalName: "a.exe" }),
-    ).rejects.toThrow(/视频/);
+    ).rejects.toThrow(/video/i);
   });
 });
 
@@ -457,7 +457,7 @@ describe("LocalMusicProvider video upload, end to end (#149)", () => {
     ]);
     await expect(
       p.uploadAudio({ buffer: silent, originalName: "silent.mp4", mimeType: "video/mp4" }),
-    ).rejects.toThrow(/音轨/);
+    ).rejects.toThrow(/audio track/i);
     // The rejected upload must not leave its bytes behind.
     expect(readdirSync(dir).filter((f) => f.endsWith(".mp4"))).toEqual([]);
   }, 60000);

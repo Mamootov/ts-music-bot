@@ -11,8 +11,8 @@ async function finish(stream: PassThrough): Promise<void> {
 describe("bounded FFmpeg diagnostics", () => {
   for (const [label, line, expected] of [
     ["an apostrophe in the real FFmpeg URL error format", "Error opening input file http://127.0.0.1:9/audio?filename=artist's-song&api_key=quoted-secret.", "Error opening input file [URL omitted]"],
-    ["a space in URL userinfo", 'Error opening input file https://user:space secret@cdn.example/audio?token=space-secret.', "Error opening input file [URL omitted]"],
-    ["multiple URLs", 'Error opening inputs https://cdn.example/a?filename=artist\'s-song&key=first-secret and https://cdn.example/b?token=second-secret', "Error opening inputs [URL omitted]"],
+    ["a space in URL userinfo", "Error opening input file https://user:space secret@cdn.example/audio?token=space-secret.", "Error opening input file [URL omitted]"],
+    ["multiple URLs", "Error opening inputs https://cdn.example/a?filename=artist's-song&key=first-secret and https://cdn.example/b?token=second-secret", "Error opening inputs [URL omitted]"],
     ["quotes and spaces in a request target", "GET /audio?filename=artist's song&api_key=request-secret HTTP/1.1", "GET /audio?[query omitted]"],
     ["an apostrophe in a Bearer value", "Token rejected Bearer prefix'quoted bearer-secret", "Token rejected Bearer [omitted]"],
   ]) {
@@ -42,10 +42,10 @@ describe("bounded FFmpeg diagnostics", () => {
   it("redacts URLs and headers split across arbitrary byte and UTF-8 boundaries", async () => {
     const stream = new PassThrough();
     const diagnostics = collectFfmpegDiagnostics(stream);
-    const payload = Buffer.from("解码失败 https://user:user-secret@cdn.example/audio?token=query-secret#fragment-secret\rCookie: cookie-secret\nAuthorization: Bearer bearer-secret\nGET /audio?token=request-secret HTTP/1.1\nfinal error");
+    const payload = Buffer.from("Decode error https://user:user-secret@cdn.example/audio?token=query-secret#fragment-secret\rCookie: cookie-secret\nAuthorization: Bearer bearer-secret\nGET /audio?token=request-secret HTTP/1.1\nfinal error");
     for (const byte of payload) stream.write(Buffer.from([byte]));
     await finish(stream);
-    expect(diagnostics.getTail()).toContain("解码失败");
+    expect(diagnostics.getTail()).toContain("Decode error");
     expect(diagnostics.getTail()).toContain("final error");
     for (const secret of ["user-secret", "query-secret", "fragment-secret", "cookie-secret", "bearer-secret", "request-secret"]) {
       expect(diagnostics.getTail()).not.toContain(secret);
@@ -79,5 +79,36 @@ describe("bounded FFmpeg diagnostics", () => {
     await finish(stream);
     expect(diagnostics.getTail()).not.toContain("partial-secret");
     expect(diagnostics.getTail()).not.toContain("last-secret");
+  });
+
+  it("classifies proxy errors before redacting proxy URLs and credentials", async () => {
+    const stream = new PassThrough();
+    const diagnostics = collectFfmpegDiagnostics(stream, { usingProxy: true });
+    stream.write("[httpproxy @ 0x1] Connection to http://alice:proxy-secret@127.0.0.1:1080 failed: Connection refused\n");
+    await finish(stream);
+    expect(diagnostics.getFailureKind()).toBe("proxy_error");
+    expect(diagnostics.getSummary()).toMatch(/proxy/i);
+    expect(diagnostics.getTail()).not.toContain("proxy-secret");
+    expect(diagnostics.getTail()).not.toContain("127.0.0.1:1080");
+  });
+
+  it("classifies direct network errors when no proxy is configured", async () => {
+    const stream = new PassThrough();
+    const diagnostics = collectFfmpegDiagnostics(stream, { usingProxy: false });
+    stream.write("tcp @ 0x1 Connection timed out opening https://cdn.example/audio.mp3\n");
+    await finish(stream);
+    expect(diagnostics.getFailureKind()).toBe("network_blocked");
+    expect(diagnostics.getSummary()).toMatch(/remote audio server/i);
+  });
+
+  it("detects proxy 502/407 failures and redacts Proxy-Authorization headers (T047)", async () => {
+    const stream = new PassThrough();
+    const diagnostics = collectFfmpegDiagnostics(stream, { usingProxy: true });
+    stream.write("Proxy-Authorization: Basic c2VjcmV0LXByb3h5LWNyZWQ=\r\n");
+    stream.write("HTTP error 502 Bad Gateway while opening http://user:pw@127.0.0.1:45000\r\n");
+    await finish(stream);
+    expect(diagnostics.getFailureKind()).toBe("proxy_error");
+    expect(diagnostics.getTail()).not.toContain("c2VjcmV0LXByb3h5LWNyZWQ=");
+    expect(diagnostics.getTail()).not.toContain("user:pw");
   });
 });

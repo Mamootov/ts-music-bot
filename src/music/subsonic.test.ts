@@ -142,7 +142,7 @@ describe("SubsonicProvider", () => {
   it("authenticates with a fresh salt and exposes safe connection errors", async () => {
     await expect(provider.testConnection()).resolves.toEqual({ ok: true, serverName: "test-server", version: "1.0.0" });
     await expect(provider.testConnection({ serverUrl, username: "listener", password: "wrong" }))
-      .resolves.toEqual({ ok: false, error: "Subsonic 用户名或密码错误" });
+      .resolves.toEqual({ ok: false, error: "Invalid Subsonic username or password" });
     expect(urls[0].searchParams.get("s")).not.toBe(urls[1].searchParams.get("s"));
     expect(urls.every((url) => !url.searchParams.has("p"))).toBe(true);
     expect(subsonicRestUrl("https://host/prefix")?.href).toBe("https://host/prefix/rest/");
@@ -151,7 +151,7 @@ describe("SubsonicProvider", () => {
 
   it.each([301, 302] as const)("rejects HTTP %i from API calls and never follows a cover redirect to a loopback host", async (status) => {
     redirectStatus = status;
-    const message = `Subsonic 请求失败（HTTP ${status}）`;
+    const message = `Subsonic request failed (HTTP ${status})`;
 
     await expect(provider.testConnection()).resolves.toEqual({ ok: false, error: message });
     await expect(provider.getCover("tr-123")).resolves.toBeNull();
@@ -266,7 +266,7 @@ describe("SubsonicProvider", () => {
     expect(result.artists).not.toHaveLength(0);
     expect(result.playlists).toEqual([]);
     expect(debug).toHaveBeenCalledExactlyOnceWith(
-      { endpoint: "getPlaylists", reason: "Subsonic 账户无权执行此操作" },
+      { endpoint: "getPlaylists", reason: "Subsonic account is not authorized for this action" },
       "Subsonic playlist search degraded",
     );
     expect(urls.find((url) => url.pathname.endsWith("/search3.view"))?.searchParams.get("query")).toBe("歌手");
@@ -304,7 +304,7 @@ describe("SubsonicProvider", () => {
     expect(urls.filter(({ pathname }) => pathname.endsWith("/getPlaylists.view"))).toHaveLength(1);
 
     provider.configure({ serverUrl, username: "listener", password: "incorrect" });
-    await expect(provider.search("同步")).rejects.toThrow("Subsonic 用户名或密码错误");
+    await expect(provider.search("同步")).rejects.toThrow("Invalid Subsonic username or password");
     await vi.waitFor(() => expect(urls.filter(({ pathname }) => pathname.endsWith("/getPlaylists.view"))).toHaveLength(2));
   });
 

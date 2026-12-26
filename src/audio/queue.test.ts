@@ -7,7 +7,7 @@ function makeSong(id: string, name: string = id): QueuedSong {
     name,
     artist: "Artist",
     album: "Album",
-    platform: "netease",
+    platform: "youtube",
     url: `https://example.com/${id}.mp3`,
     coverUrl: `https://example.com/${id}.jpg`,
     duration: 240,
@@ -59,9 +59,9 @@ describe("optional fair queue", () => {
     const queue = new PlayQueue();
     queue.setFair(true);
     const guestKey = queueRequesterKey("guest");
-    queue.addMany(["g1", "g2", "g3"].map(id => withQueueRequester(makeSong(id), "游客", guestKey)));
+    queue.addMany(["g1", "g2", "g3"].map(id => withQueueRequester(makeSong(id), "Guest", guestKey)));
     queue.play();
-    queue.add(withQueueRequester(makeSong("u1"), "游客", queueRequesterKey("web", "admin-a")));
+    queue.add(withQueueRequester(makeSong("u1"), "Guest", queueRequesterKey("web", "admin-a")));
     expect(ids(queue)).toEqual(["g1", "u1", "g2", "g3"]);
   });
 });

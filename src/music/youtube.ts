@@ -1,109 +1,31 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
-import type {
-  MusicProvider,
-  Song,
-  SongWithUrl,
-  SongUrlResult,
-  Playlist,
-  Album,
-  SearchResult,
-  LyricLine,
-  QrCodeResult,
-  AuthStatus,
+import {
+  SongUrlUnavailable,
+  type MusicProvider,
+  type Song,
+  type SongUrlResult,
+  type Playlist,
+  type SearchResult,
+  type LyricLine,
+  type QrCodeResult,
+  type AuthStatus,
 } from "./provider.js";
-
-const execFileAsync = promisify(execFile);
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-
-/** Resolve the yt-dlp binary path. Checks the project bin/ dir first, then PATH. */
-function findYtDlp(): string {
-  const exe = process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp";
-  const candidates = [
-    join(__dirname, "..", "..", "bin", exe),
-    join(__dirname, "..", "..", "bin", "yt-dlp"),
-    exe,
-  ];
-  for (const c of candidates) {
-    // Absolute/relative paths: only return if the file exists.
-    // Bare names: return and let execFile resolve via PATH.
-    const isBinPath = c.includes(join("bin", "yt-dlp"));
-    if (!isBinPath || existsSync(c)) return c;
-  }
-  return exe;
-}
-
-/**
- * Availability check for yt-dlp. Runs `yt-dlp --version` and caches only
- * the positive result — if the binary is missing, subsequent calls retry
- * so the user can install yt-dlp while the server is running and pick it
- * up without a restart. Used by getAuthStatus() so the UI can reflect
- * whether YouTube is actually usable.
- */
-let cachedAvailable = false;
-let pendingCheck: Promise<boolean> | null = null;
-async function checkYtDlpAvailable(): Promise<boolean> {
-  if (cachedAvailable) return true;
-  if (pendingCheck) return pendingCheck;
-  pendingCheck = (async () => {
-    try {
-      await execFileAsync(findYtDlp(), ["--version"], {
-        timeout: 5_000,
-        maxBuffer: 1024,
-      });
-      cachedAvailable = true;
-      return true;
-    } catch {
-      return false;
-    } finally {
-      pendingCheck = null;
-    }
-  })();
-  return pendingCheck;
-}
-
-/** Force re-detection on the next call (for tests). */
-export function resetYtDlpAvailabilityCache(): void {
-  cachedAvailable = false;
-  pendingCheck = null;
-}
-
-async function runYtDlp(args: string[], timeoutMs = 30_000): Promise<string> {
-  const binary = findYtDlp();
-  const env = { ...process.env };
-  if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY) {
-    // yt-dlp respects these env vars natively
-  }
-  const { stdout } = await execFileAsync(binary, args, {
-    timeout: timeoutMs,
-    env,
-    maxBuffer: 10 * 1024 * 1024,
-  });
-  return stdout;
-}
+import { YtDlpRunner } from "./ytdlp.js";
 
 interface YtDlpEntry {
-  id: string;
-  title: string;
+  id?: string;
+  title?: string;
   uploader?: string;
   channel?: string;
+  artist?: string;
   duration?: number;
   thumbnail?: string;
-  webpage_url?: string;
-  url?: string;
-  entries?: YtDlpEntry[];
-  _type?: string;
 }
 
 function entryToSong(entry: YtDlpEntry): Song {
   return {
     id: entry.id ?? "",
     name: entry.title ?? "Unknown",
-    artist: entry.uploader ?? entry.channel ?? "YouTube",
+    artist: entry.artist ?? entry.uploader ?? entry.channel ?? "YouTube",
     album: "YouTube",
     duration: Math.round(entry.duration ?? 0),
     coverUrl: entry.thumbnail ?? "",
@@ -114,49 +36,54 @@ function entryToSong(entry: YtDlpEntry): Song {
 export class YouTubeProvider implements MusicProvider {
   readonly platform = "youtube" as const;
   private quality = "bestaudio";
+  private readonly ytdlp: YtDlpRunner;
+
+  constructor(ytdlp?: YtDlpRunner) {
+    this.ytdlp = ytdlp ?? new YtDlpRunner();
+  }
 
   async search(query: string, limit = 5, offset = 0): Promise<SearchResult> {
-    try {
-      // yt-dlp's `ytsearchN` has no offset cursor — it always returns the first
-      // N results. Best-effort paginate by fetching offset+limit and slicing
-      // locally. (offset 0 → identical to before.)
-      const total = offset + limit;
-      const raw = await runYtDlp([
+    const total = Math.max(1, offset + limit);
+    const raw = await this.ytdlp.run(
+      [
         `ytsearch${total}:${query}`,
         "--dump-json",
         "--flat-playlist",
         "--no-warnings",
         "--quiet",
-      ]);
-      const lines = raw.trim().split("\n").filter(Boolean);
-      const songs: Song[] = lines
-        .slice(offset, offset + limit)
-        .map((line) => {
-          const entry = JSON.parse(line) as YtDlpEntry;
-          return entryToSong(entry);
-        });
-      return { songs, playlists: [], albums: [] };
-    } catch {
-      return { songs: [], playlists: [], albums: [] };
-    }
+      ],
+      { platform: "youtube", source: "YouTube" },
+    );
+    const lines = raw.trim().split(/\r?\n/).filter(Boolean);
+    const songs: Song[] = lines
+      .slice(offset, offset + limit)
+      .map((line) => entryToSong(JSON.parse(line) as YtDlpEntry));
+    return { songs, playlists: [], albums: [] };
   }
 
   async getSongUrl(songId: string): Promise<SongUrlResult | null> {
-    try {
-      const url = `https://www.youtube.com/watch?v=${songId}`;
-      const raw = await runYtDlp([
+    const url = songId.startsWith("http")
+      ? songId
+      : `https://www.youtube.com/watch?v=${songId}`;
+    const raw = await this.ytdlp.run(
+      [
         url,
         "--get-url",
         "-f",
         "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
         "--no-warnings",
         "--quiet",
-      ], 45_000);
-      const audioUrl = raw.trim().split("\n")[0];
-      return audioUrl ? { url: audioUrl } : null;
-    } catch {
-      return null;
-    }
+      ],
+      {
+        timeoutMs: 45_000,
+        platform: "youtube",
+        source: "YouTube",
+        songId,
+        targetUrl: url,
+      },
+    );
+    const audioUrl = raw.trim().split(/\r?\n/)[0]?.trim();
+    return audioUrl ? { url: audioUrl } : null;
   }
 
   setQuality(quality: string): void {
@@ -168,33 +95,39 @@ export class YouTubeProvider implements MusicProvider {
   }
 
   async getSongDetail(songId: string): Promise<Song | null> {
-    try {
-      const url = `https://www.youtube.com/watch?v=${songId}`;
-      const raw = await runYtDlp([url, "--dump-json", "--no-warnings", "--quiet"]);
-      const entry = JSON.parse(raw.trim()) as YtDlpEntry;
-      return entryToSong(entry);
-    } catch {
-      return null;
-    }
+    const url = songId.startsWith("http")
+      ? songId
+      : `https://www.youtube.com/watch?v=${songId}`;
+    const raw = await this.ytdlp.run(
+      [url, "--dump-json", "--no-warnings", "--quiet"],
+      {
+        platform: "youtube",
+        source: "YouTube",
+        songId,
+        targetUrl: url,
+      },
+    );
+    const firstLine = raw.trim().split(/\r?\n/).find(Boolean);
+    if (!firstLine) return null;
+    return entryToSong(JSON.parse(firstLine) as YtDlpEntry);
   }
 
   async getPlaylistSongs(playlistId: string): Promise<Song[]> {
-    try {
-      const url = playlistId.startsWith("http")
-        ? playlistId
-        : `https://www.youtube.com/playlist?list=${playlistId}`;
-      const raw = await runYtDlp([
-        url,
-        "--dump-json",
-        "--flat-playlist",
-        "--no-warnings",
-        "--quiet",
-      ], 60_000);
-      const lines = raw.trim().split("\n").filter(Boolean);
-      return lines.map((line) => entryToSong(JSON.parse(line) as YtDlpEntry));
-    } catch {
-      return [];
-    }
+    const url = playlistId.startsWith("http")
+      ? playlistId
+      : `https://www.youtube.com/playlist?list=${playlistId}`;
+    const raw = await this.ytdlp.run(
+      [url, "--dump-json", "--flat-playlist", "--no-warnings", "--quiet"],
+      {
+        timeoutMs: 60_000,
+        platform: "youtube",
+        source: "YouTube",
+        songId: playlistId,
+        targetUrl: url,
+      },
+    );
+    const lines = raw.trim().split(/\r?\n/).filter(Boolean);
+    return lines.map((line) => entryToSong(JSON.parse(line) as YtDlpEntry));
   }
 
   async getRecommendPlaylists(): Promise<Playlist[]> {
@@ -214,26 +147,31 @@ export class YouTubeProvider implements MusicProvider {
   }
 
   async checkQrCodeStatus(
-    _key: string
+    _key: string,
   ): Promise<"waiting" | "scanned" | "confirmed" | "expired"> {
     return "expired";
   }
 
   setCookie(_cookie: string): void {}
-  getCookie(): string { return ""; }
+  getCookie(): string {
+    return "";
+  }
 
   async getAuthStatus(): Promise<AuthStatus> {
-    // YouTube has no login concept via yt-dlp, so "loggedIn" here means
-    // "yt-dlp binary is reachable and responds to --version". The UI can
-    // use this flag to grey out YouTube when the optional dependency is
-    // missing, instead of silently returning empty search results.
-    const available = await checkYtDlpAvailable();
-    if (available) {
-      return { loggedIn: true, nickname: "YouTube (yt-dlp)" };
+    const status = await this.ytdlp.getStatus();
+    if (status.available) {
+      return {
+        loggedIn: true,
+        nickname: status.version ? `YouTube (yt-dlp ${status.version})` : "YouTube (yt-dlp)",
+        statusMessage: status.version ? `yt-dlp ${status.version}` : "Ready",
+      };
     }
     return {
       loggedIn: false,
       nickname: "YouTube (yt-dlp not installed)",
+      statusMessage: status.hint,
     };
   }
 }
+
+export { SongUrlUnavailable };

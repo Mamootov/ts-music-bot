@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import crypto from "node:crypto";
+import { getFfmpegCommand } from "../audio/player.js";
 import type {
   Album,
   AuthStatus,
@@ -15,9 +15,6 @@ import type {
   Song,
   SongUrlResult,
 } from "./provider.js";
-
-const require = createRequire(import.meta.url);
-const ffmpegPath: string | null = require("ffmpeg-static");
 
 const AUDIO_EXTENSIONS = new Set([
   ".mp3",
@@ -118,7 +115,7 @@ function safeFileName(name: string): string {
 }
 
 function titleFromFileName(name: string): string {
-  return safeFileName(name).replace(/\.[^.]+$/, "") || "本地音频";
+  return safeFileName(name).replace(/\.[^.]+$/, "") || "Local Audio";
 }
 
 export interface MediaProbe {
@@ -171,7 +168,7 @@ export function parseMediaProbe(stderr: string): Omit<MediaProbe, "probed"> {
 
 async function probeMedia(filePath: string): Promise<MediaProbe> {
   return new Promise((resolve) => {
-    const ffmpeg = spawn(ffmpegPath || "ffmpeg", ["-hide_banner", "-i", filePath], {
+    const ffmpeg = spawn(getFfmpegCommand(), ["-hide_banner", "-i", filePath], {
       stdio: ["ignore", "ignore", "pipe"],
     });
     let stderr = "";
@@ -217,7 +214,7 @@ async function probeMedia(filePath: string): Promise<MediaProbe> {
 async function extractAudioTrack(source: string, target: string): Promise<boolean> {
   const ok = await new Promise<boolean>((resolve) => {
     const ffmpeg = spawn(
-      ffmpegPath || "ffmpeg",
+      getFfmpegCommand(),
       ["-hide_banner", "-loglevel", "error", "-y", "-i", source,
        "-vn", "-sn", "-dn", "-map", "0:a:0", "-c:a", "copy", target],
       { stdio: ["ignore", "ignore", "ignore"] },
@@ -316,12 +313,12 @@ export class LocalMusicProvider implements MusicProvider {
     // persist an arbitrary-extension blob on disk.
     if (!isSupportedUploadExt(ext)) {
       throw new Error(
-        "只支持常见音频文件（mp3、flac、wav、m4a、ogg、opus、aac、webm 等）" +
-        "和视频文件（mp4、mov、avi、mkv、flv、wmv 等，仅取其中的音轨播放）",
+        "Only supported audio files (mp3, flac, wav, m4a, ogg, opus, aac, webm, etc.) " +
+        "and video files (mp4, mov, avi, mkv, flv, wmv, etc. — audio track only) are allowed.",
       );
     }
     if (!input.buffer || input.buffer.length === 0) {
-      throw new Error("上传文件为空");
+      throw new Error("Uploaded file is empty.");
     }
 
     const id = crypto.randomUUID();
@@ -344,7 +341,7 @@ export class LocalMusicProvider implements MusicProvider {
     // change must not start rejecting them.
     if (isVideo && probe.probed && probe.recognized && !probe.hasAudio) {
       rmSync(filePath, { force: true });
-      throw new Error("这个视频里没有音轨，无法播放");
+      throw new Error("This video contains no audio track and cannot be played.");
     }
 
     let size = input.buffer.length;
@@ -388,8 +385,8 @@ export class LocalMusicProvider implements MusicProvider {
     const song: LocalSongRecord = {
       id,
       name: titleFromFileName(originalName),
-      artist: "本地上传",
-      album: "本地音乐",
+      artist: "Local Upload",
+      album: "Local Audio",
       duration: probe.durationSeconds,
       coverUrl: "",
       platform: "local",
@@ -541,7 +538,7 @@ export class LocalMusicProvider implements MusicProvider {
   }
 
   setQuality(_quality: string): void {
-    // 本地文件按原始音质播放。
+    // Local files always play at original quality.
   }
 
   getQuality(): string {
@@ -581,7 +578,22 @@ export class LocalMusicProvider implements MusicProvider {
   }
 
   async getAuthStatus(): Promise<AuthStatus> {
-    return { loggedIn: true, nickname: "本地音乐" };
+    return { loggedIn: true, nickname: "Local Audio" };
+  }
+
+  /** Return all currently stored local audio files as normalized Song objects. */
+  listSongs(): Song[] {
+    return this.records
+      .filter((r) => existsSync(r.filePath))
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        artist: r.artist,
+        album: r.album,
+        duration: r.duration,
+        coverUrl: r.coverUrl,
+        platform: "local" as const,
+      }));
   }
 
   async getPlaylistDetail(_playlistId: string): Promise<PlaylistDetail | null> {

@@ -42,15 +42,15 @@ const PKG_VERSION = (() => {
   }
 })();
 
-// Jellyfin quality tiers replace the NetEase labels for this source. "direct"
+// Jellyfin quality tiers are specific to this source. "direct"
 // (default) streams the original file — the bot re-encodes to Opus anyway, so
 // this is max quality. The transcode tiers exist for remote/low-bandwidth
 // Jellyfin servers.
 export const JELLYFIN_QUALITY_LEVELS = [
-  { value: "direct", label: "原始直传 Direct", bitrate: 0 },
-  { value: "320", label: "320kbps 转码", bitrate: 320 },
-  { value: "192", label: "192kbps 转码", bitrate: 192 },
-  { value: "128", label: "128kbps 转码", bitrate: 128 },
+  { value: "direct", label: "Direct (Original)", bitrate: 0 },
+  { value: "320", label: "320 kbps Transcode", bitrate: 320 },
+  { value: "192", label: "192 kbps Transcode", bitrate: 192 },
+  { value: "128", label: "128 kbps Transcode", bitrate: 128 },
 ] as const;
 
 /** Subset of Jellyfin's BaseItemDto that this provider consumes. */
@@ -165,15 +165,15 @@ export function describeJellyfinError(err: unknown): string {
   const e = err as AxiosError;
   if (e?.response) {
     const s = e.response.status;
-    if (s === 401) return "认证失败：用户名/密码或 API Key 不正确 (401 Unauthorized)";
-    if (s === 403) return "该账号没有访问权限 (403 Forbidden)";
-    if (s === 404) return "接口不存在——请确认地址指向 Jellyfin 根路径 (404 Not Found)";
-    return `Jellyfin 返回 HTTP ${s}`;
+    if (s === 401) return "Authentication failed: invalid username/password or API key (401 Unauthorized)";
+    if (s === 403) return "This account does not have access permission (403 Forbidden)";
+    if (s === 404) return "Endpoint not found — verify the URL points to the Jellyfin root path (404 Not Found)";
+    return `Jellyfin returned HTTP ${s}`;
   }
   const code = (e as { code?: string })?.code;
-  if (code === "ECONNREFUSED") return "无法连接 Jellyfin 服务器 (connection refused)";
-  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "无法解析服务器地址 (DNS lookup failed)";
-  if (code === "ETIMEDOUT" || code === "ECONNABORTED") return "连接 Jellyfin 超时 (timeout)";
+  if (code === "ECONNREFUSED") return "Unable to connect to Jellyfin server (connection refused)";
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "Could not resolve Jellyfin server address (DNS lookup failed)";
+  if (code === "ETIMEDOUT" || code === "ECONNABORTED") return "Connection to Jellyfin timed out";
   return (err as Error)?.message ?? String(err);
 }
 
@@ -249,7 +249,7 @@ export class JellyfinProvider implements MusicProvider {
 
   setQuality(quality: string): void {
     // Ignore foreign values: the legacy platform-less POST /api/music/quality
-    // broadcasts NetEase levels to every provider, which must not clobber the
+    // broadcasts quality levels to every provider, which must not clobber the
     // jellyfin default ("direct").
     if (JELLYFIN_QUALITY_LEVELS.some((l) => l.value === quality)) {
       this.quality = quality;
@@ -294,7 +294,7 @@ export class JellyfinProvider implements MusicProvider {
     const token = res.data?.AccessToken as string | undefined;
     const userId = res.data?.User?.Id as string | undefined;
     if (!token || !userId) {
-      throw new Error("Jellyfin 登录响应缺少 AccessToken/User.Id");
+      throw new Error("Jellyfin login response missing AccessToken or User.Id");
     }
     this.token = token;
     this.userId = userId;
@@ -304,11 +304,11 @@ export class JellyfinProvider implements MusicProvider {
 
   private async ensureAuth(): Promise<void> {
     if (!this.cfg.serverUrl) {
-      throw new Error("Jellyfin 未配置服务器地址 (server URL not configured)");
+      throw new Error("Jellyfin server URL is not configured");
     }
     if (this.cfg.authMode === "apikey") {
       if (!this.cfg.apiKey || !this.cfg.userId) {
-        throw new Error("Jellyfin API Key 模式需要 apiKey 和 userId");
+        throw new Error("Jellyfin API Key mode requires both apiKey and userId");
       }
       this.token = this.cfg.apiKey;
       this.userId = this.cfg.userId;
@@ -317,7 +317,7 @@ export class JellyfinProvider implements MusicProvider {
     }
     if (this.token && this.userId) return;
     if (!this.cfg.username) {
-      throw new Error("Jellyfin 未配置用户名/密码 (username not configured)");
+      throw new Error("Jellyfin username is not configured");
     }
     if (!this.loginPromise) {
       this.loginPromise = this.login().finally(() => {

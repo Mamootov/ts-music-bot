@@ -6,11 +6,29 @@ import { isIP } from "node:net";
 import axios from "axios";
 import { subsonicRestUrl, type SubsonicConfig } from "../data/config.js";
 import type { Logger } from "../logger.js";
-import { parseLyrics } from "./netease.js";
 import {
   SongUrlUnavailable, type Album, type Artist, type ArtistDetail, type AuthStatus, type LyricLine,
   type MusicProvider, type Playlist, type SearchResult, type Song,
 } from "./provider.js";
+
+function parseLrcLyrics(raw: string): LyricLine[] {
+  const lines: LyricLine[] = [];
+  const timeTag = /\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+  for (const row of raw.split(/\r?\n/)) {
+    const matches = [...row.matchAll(timeTag)];
+    if (!matches.length) continue;
+    const text = row.replace(timeTag, "").trim();
+    if (!text) continue;
+    for (const m of matches) {
+      const minutes = Number(m[1]);
+      const seconds = Number(m[2]);
+      const frac = m[3] ? Number(m[3].padEnd(3, "0")) / 1000 : 0;
+      const time = minutes * 60 + seconds + frac;
+      if (Number.isFinite(time)) lines.push({ time, text });
+    }
+  }
+  return lines.sort((a, b) => a.time - b.time);
+}
 
 interface SubsonicSong {
   id: string;
@@ -106,10 +124,10 @@ class SubsonicError extends Error {
 
 function requestError(err: unknown): SubsonicError {
   if (axios.isAxiosError(err)) {
-    if (err.response) return new SubsonicError(`Subsonic 请求失败（HTTP ${err.response.status}）`);
-    if (err.code === "ECONNABORTED" || err.code === "ETIMEDOUT") return new SubsonicError("连接 Subsonic 超时");
+    if (err.response) return new SubsonicError(`Subsonic request failed (HTTP ${err.response.status})`);
+    if (err.code === "ECONNABORTED" || err.code === "ETIMEDOUT") return new SubsonicError("Connection to Subsonic timed out");
   }
-  return new SubsonicError("无法连接 Subsonic，请检查服务地址和网络");
+  return new SubsonicError("Unable to connect to Subsonic; check server URL and network");
 }
 
 function isCoverId(id: string): boolean {
@@ -172,7 +190,7 @@ const coverSocket = {
   lookup: async (hostname: string): Promise<[{ address: string; family: 4 | 6 }[]]> => {
     const records = await lookup(hostname, { all: true });
     if (!records.length || records.some(({ address }) => isForbiddenAddress(address))) {
-      throw new SubsonicError("不允许从该地址获取 Subsonic 封面");
+      throw new SubsonicError("Disallowed address for Subsonic cover art");
     }
     return [records.map(({ address, family }) => ({ address, family: family as 4 | 6 }))];
   },
@@ -244,7 +262,7 @@ export class SubsonicProvider implements MusicProvider {
   private url(method: string, params: Record<string, string | number>, config = this.config): URL {
     const rest = subsonicRestUrl(config.serverUrl);
     if (!rest || !config.username || !config.password) {
-      throw new SubsonicError("请填写有效的 Subsonic 服务器地址、用户名和密码");
+      throw new SubsonicError("Please provide a valid Subsonic server URL, username, and password");
     }
     // The full URL contains replayable credentials (s and t). Never log it.
     const url = new URL(`${method}.view`, rest);
@@ -266,12 +284,12 @@ export class SubsonicProvider implements MusicProvider {
     }
     const result = data?.["subsonic-response"];
     if (result?.status === "ok") return result;
-    if (result?.status !== "failed") throw new SubsonicError("服务器未返回有效的 Subsonic JSON 响应");
+    if (result?.status !== "failed") throw new SubsonicError("Server did not return a valid Subsonic JSON response");
     const code = result.error?.code;
-    if (code === 40) throw new SubsonicError("Subsonic 用户名或密码错误", code);
-    if (code === 50) throw new SubsonicError("Subsonic 账户无权执行此操作", code);
-    if (code === 70) throw new SubsonicError("Subsonic 中找不到该项目", code);
-    throw new SubsonicError(`Subsonic 请求失败${Number.isInteger(code) ? `（错误码 ${code}）` : ""}`, code);
+    if (code === 40) throw new SubsonicError("Invalid Subsonic username or password", code);
+    if (code === 50) throw new SubsonicError("Subsonic account is not authorized for this action", code);
+    if (code === 70) throw new SubsonicError("Item not found in Subsonic", code);
+    throw new SubsonicError(`Subsonic request failed${Number.isInteger(code) ? ` (error code ${code})` : ""}`, code);
   }
 
   async testConnection(config = this.config): Promise<{ ok: boolean; serverName?: string; version?: string; error?: string }> {
@@ -279,7 +297,7 @@ export class SubsonicProvider implements MusicProvider {
       const result = await this.request<{ type?: string; serverVersion?: string; version?: string }>("ping", {}, config);
       return { ok: true, serverName: result.type, version: result.serverVersion ?? result.version };
     } catch (err) {
-      return { ok: false, error: err instanceof SubsonicError ? err.message : "Subsonic 连接失败" };
+      return { ok: false, error: err instanceof SubsonicError ? err.message : "Subsonic connection failed" };
     }
   }
 
@@ -317,8 +335,8 @@ export class SubsonicProvider implements MusicProvider {
       return { url: url.href, quality: selectedQuality, httpHeaders: HTTP_HEADERS };
     } catch (err) {
       throw new SongUrlUnavailable({
-        platform: this.platform, songId: id, code: "upstream_request_failed",
-        message: err instanceof SubsonicError ? err.message : "无法生成 Subsonic 播放地址",
+        platform: this.platform, songId: id, code: "network_blocked",
+        message: err instanceof SubsonicError ? err.message : "Failed to build Subsonic stream URL",
       });
     }
   }
@@ -491,7 +509,7 @@ export class SubsonicProvider implements MusicProvider {
     }).catch((err: unknown) => {
       this.logger?.debug({
         endpoint: "getPlaylists",
-        reason: err instanceof SubsonicError ? err.message : "Subsonic 歌单读取失败",
+        reason: err instanceof SubsonicError ? err.message : "Failed to load Subsonic playlists",
       }, "Subsonic playlist search degraded");
       cache.expiresAt = Date.now() + PLAYLIST_SEARCH_RETRY_MS;
       return cache.items ?? [];
@@ -541,7 +559,7 @@ export class SubsonicProvider implements MusicProvider {
         "getLyrics", { ...(song.artist ? { artist: song.artist } : {}), title: song.title }, config,
       );
       const text = lyrics?.value ?? "";
-      const timed = parseLyrics(text);
+      const timed = parseLrcLyrics(text);
       return timed.length ? timed : this.plainLyrics(text);
     } catch {
       return [];
@@ -618,7 +636,7 @@ export class SubsonicProvider implements MusicProvider {
     return probe;
   }
 
-  async getQrCode(): Promise<never> { throw new Error("请在设置中配置 Subsonic 连接"); }
+  async getQrCode(): Promise<never> { throw new Error("Configure Subsonic connection in Settings"); }
   async checkQrCodeStatus(): Promise<"expired"> { return "expired"; }
   setCookie(): void {}
   getCookie(): string { return ""; }

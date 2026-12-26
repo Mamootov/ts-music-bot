@@ -144,7 +144,7 @@ describe("Jellyfin mapping helpers", () => {
 
   it("describes common connection errors in a friendly way", () => {
     expect(describeJellyfinError({ response: { status: 401 } })).toContain("401");
-    expect(describeJellyfinError({ code: "ECONNREFUSED" })).toContain("无法连接");
+    expect(describeJellyfinError({ code: "ECONNREFUSED" })).toMatch(/unable to connect/i);
     expect(describeJellyfinError(new Error("boom"))).toBe("boom");
   });
 });

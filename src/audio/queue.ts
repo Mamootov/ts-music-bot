@@ -301,7 +301,7 @@ export class PlayQueue {
       }
       case PlayMode.Random:
       case PlayMode.RandomLoop: {
-        // 优先回到前进栈记录的位置（prev 退回的歌，或 !pn 插入的歌）。
+        // Prefer returning to the forward stack (tracks popped by prev or inserted by !pn).
         // Keep popping past entries that no longer point anywhere useful,
         // the way prev() walks past stale history entries. Without the loop a
         // prev() that pushed the current index would swallow the pending !pn
@@ -320,9 +320,9 @@ export class PlayQueue {
         }
 
         // Shuffle bag: pick uniformly from the songs not yet played this
-        // cycle, so every song plays once before any repeats (NetEase/QQ
-        // style). Songs added mid-cycle aren't in playedIndices, so they're
-        // naturally eligible within the current cycle.
+        // cycle, so every song plays once before any repeats. Songs added
+        // mid-cycle aren't in playedIndices, so they're naturally eligible
+        // within the current cycle.
         const unplayed: number[] = [];
         for (let i = 0; i < this.songs.length; i++) {
           if (!this.playedIndices.has(i)) unplayed.push(i);
@@ -330,8 +330,8 @@ export class PlayQueue {
 
         if (unplayed.length === 0) {
           // Cycle complete.
-          if (this.mode === PlayMode.Random) return null; // 随机：播完即停
-          // 随机循环：reshuffle and keep going forever.
+          if (this.mode === PlayMode.Random) return null; // Random: stop once cycle completes
+          // RandomLoop: reshuffle and keep going forever.
           if (this.songs.length === 1) {
             this.pushHistory(this.currentIndex);
             this.currentIndex = 0;
@@ -362,7 +362,7 @@ export class PlayQueue {
     if (this.songs.length === 0) return null;
     this.mutation++;
 
-    // 记录当前位置到前进栈，供 next 优先返回
+    // Record current position on forward stack so next() can return here first.
     if (this.currentIndex >= 0 && this.forwardStack.length < PlayQueue.HISTORY_LIMIT) {
       this.forwardStack.push(this.currentIndex);
     }
