@@ -4,6 +4,7 @@ import {
   TS3Client,
   type TS3ClientOptions,
   type TS3PluginCommand,
+  type TS3PokeEvent,
   type TS3TextMessage,
   type TS3VoiceActivity,
   type TS3VoiceSendFailure,
@@ -13,30 +14,34 @@ import { AudioPlayer } from "../audio/player.js";
 import { DEFAULT_ROOM_SETTINGS, readRoomSettings, type RoomSettings } from "../data/room-settings.js";
 import { ListeningSession } from "./listening.js";
 import { blocksProviderForAdvance, resolveUrlWithRetry } from "./url-retry.js";
-import { RISK_CONTROL_CODE, RiskControlError, toPlayFailure } from "../music/provider.js";
+import { SongUrlUnavailable, toPlayFailure } from "../music/provider.js";
 import { PlayQueue, PlayMode, queueRequesterKey, withQueueRequester, type QueuedSong } from "../audio/queue.js";
 import type { MusicProvider, Platform, PlayFailure, Song, SongUrlResult } from "../music/provider.js";
-import { musicRequestError } from "../music/request-error.js";
 import {
   parseCommand,
+  parsePokeCommand,
   canRunCommand,
+  isPokeAllowed,
   type ParsedCommand,
 } from "./commands.js";
 import {
   parseSongRef,
   parseSelectionIndex,
   parsePlaylistRef,
-  findShareShortLink,
-  resolveShareLink,
 } from "./song-ref.js";
 import { splitTextIntoChunks } from "./text-chunk.js";
 import type { Logger } from "../logger.js";
-import { SHARED_QUEUE_OWNER, type BotDatabase, type ProfileConfig, type StoredSong } from "../data/database.js";
+import {
+  SHARED_QUEUE_OWNER,
+  normalizeAllowedGroups,
+  normalizeAllowedUsers,
+  type BotDatabase,
+  type StoredSong,
+} from "../data/database.js";
 import {
   isProviderEnabled,
   defaultPlatform,
   type BotConfig,
-  type SpotifyConfig,
   type VoiceDuckingConfig,
 } from "../data/config.js";
 import type { JellyfinPlaybackReporter } from "../music/jellyfin.js";
@@ -48,20 +53,56 @@ import {
   occupancyFromClientList,
   shouldResumeOnReturn,
 } from "./auto-pause.js";
-import { isSpotifyUri } from "../music/spotify/webapi.js";
-import path from "node:path";
-import { SpotifyController } from "../music/spotify/controller.js";
-import type { SpotifyTrackEndedEvent } from "../music/spotify/backend.js";
-import type { SpotifyOAuth } from "../music/spotify/spotify-oauth.js";
 import { VoiceDuckingController } from "./voice-ducking.js";
 import {
   ManagedVoiceClientRegistry,
   type ManagedVoiceClientOwnerToken,
   type ManagedVoiceClientScope,
 } from "./managed-voice-clients.js";
+import { formatProxyErrorMessage, type ProxyRuntime } from "../net/proxy.js";
 
 /** Reply sent when a non-admin invokes an admin-only chat command. */
-export const COMMAND_DENIED_MESSAGE = "⛔ 需要管理员权限（该命令仅限管理员服务器组）";
+export const COMMAND_DENIED_MESSAGE = "Access denied. This command requires an allowed server group.";
+/** Reply sent when an unauthorized off-channel user sends a private message command. */
+export const PM_DENIED_MESSAGE =
+  "Access denied. Private commands require being in the bot's channel or an allow-list entry.";
+/** Reply sent privately when an unauthorized user pokes the bot. */
+export const POKE_DENIED_MESSAGE =
+  "Access denied. Poke commands require an allowed server group or user allow-list entry.";
+/** Reply sent privately when an authorized user sends an empty or unrecognized poke. */
+export const POKE_USAGE_HINT =
+  "Usage: poke me with a command like 'play <song or URL>', 'skip', 'pause', or 'help' (the ! prefix is optional).";
+/** Appended to failed poke replies when the incoming poke approached TeamSpeak's ~100-char limit. */
+export const POKE_TRUNCATION_NOTE =
+  "Note: TeamSpeak limits poke length (~100 chars). Use channel or private chat for long URLs.";
+
+const POKE_FAILURE_PREFIXES = [
+  "No song found",
+  "No results found",
+  "Cannot play:",
+  "Could not ",
+  "Unsupported URL",
+  "Failed to ",
+  "Invalid ",
+  "Error:",
+  "Playlist ",
+  "No songs ",
+];
+
+function isPokeFailureReply(reply: string): boolean {
+  return POKE_FAILURE_PREFIXES.some((prefix) => reply.startsWith(prefix));
+}
+
+function formatDurationClock(seconds: number): string {
+  const safe = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
 
 async function startTrackForCommand(bot: BotInstance, song: QueuedSong | null): Promise<string | undefined> {
   if (!song) return "No track to play";
@@ -89,7 +130,6 @@ interface ResolvedPlayback {
   song: QueuedSong;
   url: string;
   quality?: string;
-  isTrial: boolean;
   scrobble?: {
     report: (submission: boolean) => Promise<void>;
     listenedMs: number;
@@ -98,53 +138,14 @@ interface ResolvedPlayback {
   };
 }
 
-/** Fallback message when Spotify audio can't be served (backend unavailable
- *  OR a per-track playTrack failure against a dead/failed sidecar). */
-const SPOTIFY_UNAVAILABLE_MESSAGE =
-  "⚠️ Spotify 播放尚未启用（需要 librespot 音频后端，将在后续版本支持）。";
-
-/** FNV-1a deterministic string hash (unsigned 32-bit). Stable across restarts
- *  and processes, unlike a random/insertion-order value — used to derive
- *  per-bot go-librespot ports. */
-function stableHash(s: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-/**
- * STABLE per-bot go-librespot ports derived from the bot id, kept fixed across
- * restarts. The two ranges (37xx / 87xx) are disjoint so a single bot's API and
- * callback ports never clash with each other.
- *
- * NOTE: the hash (`% 1000`) only REDUCES collisions between bots — it does NOT
- * guarantee uniqueness. Two Spotify-enabled bots whose ids collide mod 1000
- * (birthday-bound: likely well below 1000 bots) get IDENTICAL ports; the second
- * bot's go-librespot sidecar then fails to bind 127.0.0.1:<apiPort>, start()
- * throws, and that bot's Spotify stays permanently unavailable. Proper fix (out
- * of scope here): assign each Spotify-enabled bot a unique free port —
- * manager-coordinated allocation or bind-retry on EADDRINUSE — instead of a
- * pure hash.
- */
-export function spotifyPortsForBotId(id: string): { apiPort: number; callbackPort: number } {
-  const off = stableHash(id) % 1000;
-  return { apiPort: 3700 + off, callbackPort: 8700 + off };
-}
-
 export interface BotInstanceOptions {
   id: string;
   name: string;
   tsOptions: TS3ClientOptions;
-  neteaseProvider: MusicProvider;
-  qqProvider: MusicProvider;
-  bilibiliProvider: MusicProvider;
   youtubeProvider: MusicProvider;
+  soundcloudProvider?: MusicProvider;
+  streamProvider?: MusicProvider;
   localProvider?: MusicProvider;
-  kugouProvider?: MusicProvider;
-  spotifyProvider?: MusicProvider;
   jellyfinProvider?: MusicProvider;
   subsonicProvider?: SubsonicProvider;
   database: BotDatabase;
@@ -153,22 +154,12 @@ export interface BotInstanceOptions {
   avatarStore: AvatarStore;
   /** Shared across one manager so its bots do not trigger one another. */
   managedVoiceClients?: ManagedVoiceClientRegistry;
-  /** Base dir (under DATA_DIR) for per-bot go-librespot work/config trees. */
-  spotifyDataDir?: string;
-  /** Process-wide shared Spotify OAuth (single account); injected into the
-   *  SpotifyController so web-login authorization is visible to playback (C3.1). */
-  spotifyOAuth?: SpotifyOAuth;
-  /** Test seam: build a fake controller instead of a real go-librespot one. */
-  spotifyControllerFactory?: (o: {
-    config: SpotifyConfig;
-    workDir: string;
-    configDir: string;
-    logger: Logger;
-    instanceId: string;
-    apiPort: number;
-    callbackPort: number;
-    oauth?: SpotifyOAuth;
-  }) => SpotifyController;
+  /** TeamSpeak Server Group IDs allowed to control this bot via poke. */
+  allowedGroups?: number[];
+  /** TeamSpeak client UIDs allowed to control this bot via poke. */
+  allowedUsers?: string[];
+  /** Centralized HTTP/SOCKS5 proxy runtime for outbound FFmpeg & media fetches. */
+  proxyRuntime?: ProxyRuntime;
 }
 
 export interface BotStatus {
@@ -182,7 +173,7 @@ export interface BotStatus {
   volume: number;
   playMode: PlayMode;
   elapsed: number; // ground truth elapsed seconds from frame count
-  /** 当前曲实际播放时长（秒）。试听片段=试听秒数；完整曲=duration。缺失时前端回退 currentSong.duration。 */
+  /** Effective playback duration (seconds). Falls back to currentSong.duration when absent. */
   effectiveDuration?: number;
 }
 
@@ -216,18 +207,16 @@ export class BotInstance extends EventEmitter {
   private registeredVoiceClientOwner: ManagedVoiceClientOwnerToken | null = null;
   private registeredVoiceClientScope: ManagedVoiceClientScope | null = null;
   private registeredVoiceClientUid: string | null = null;
-  private spotifyController: SpotifyController;
   private queue: PlayQueue;
-  private neteaseProvider: MusicProvider;
-  private qqProvider: MusicProvider;
-  private bilibiliProvider: MusicProvider;
   private youtubeProvider: MusicProvider;
-  private localProvider: MusicProvider;
-  private kugouProvider: MusicProvider;
-  private spotifyProvider: MusicProvider;
-  private jellyfinProvider: MusicProvider;
+  private soundcloudProvider?: MusicProvider;
+  private streamProvider?: MusicProvider;
+  private localProvider?: MusicProvider;
+  private jellyfinProvider?: MusicProvider;
   private subsonicProvider?: SubsonicProvider;
   private subsonicSession?: symbol;
+  private allowedGroups: number[];
+  private allowedUsers: string[];
   private database: BotDatabase;
   private config: BotConfig;
   private roomSettings: RoomSettings = { ...DEFAULT_ROOM_SETTINGS };
@@ -253,6 +242,7 @@ export class BotInstance extends EventEmitter {
   }
   private logger: Logger;
   private avatarStore: AvatarStore;
+  private proxyRuntime?: ProxyRuntime;
   private connected = false;
   /** Fences async work and timers from earlier TeamSpeak connections. */
   private lifecycleGeneration = 0;
@@ -263,21 +253,13 @@ export class BotInstance extends EventEmitter {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private channelUserCount = 0;
   private autoPaused = false;
-  /** True while the audible track is served by the Spotify sidecar (external
-   *  PCM mode) — drives fence/handoff decisions in resolveAndPlay + cmdStop. */
-  private currentSourceIsSpotify = false;
   private profileManager: BotProfileManager;
-  private isFmMode = false;
-  private fmProvider: MusicProvider | null = null;
-  private resolveFmProvider?: () => MusicProvider;
-  private fmRequesterName: string | undefined;
-  private fmRequesterKey: string | undefined;
   private autoplayRequest?: { listeners?: Set<number> };
   private autoplayCursor?: { queueId: number; updatedAt: string; index: number };
   /** Results of the most recent !search, for "#N" selection (issue #90). */
   private lastSearchResults: Song[] = [];
   private playbackRequest?: symbol;
-  /** 当前曲实际播放时长（试听片段秒数或完整 duration）；resolveAndPlay 赋值。 */
+  /** Effective playback duration for the current track; assigned in resolveAndPlay. */
   private effectiveDuration: number | undefined;
   /** Format metadata belongs to the selected queue entry and its current URL. */
   private currentStream?: ResolvedPlayback;
@@ -303,19 +285,19 @@ export class BotInstance extends EventEmitter {
     super();
     this.id = options.id;
     this.name = options.name;
-    this.neteaseProvider = options.neteaseProvider;
-    this.qqProvider = options.qqProvider;
-    this.bilibiliProvider = options.bilibiliProvider;
     this.youtubeProvider = options.youtubeProvider;
-    this.localProvider = options.localProvider ?? options.neteaseProvider;
-    this.kugouProvider = options.kugouProvider ?? options.neteaseProvider;
-    this.spotifyProvider = options.spotifyProvider ?? options.neteaseProvider;
-    this.jellyfinProvider = options.jellyfinProvider ?? options.neteaseProvider;
+    this.soundcloudProvider = options.soundcloudProvider;
+    this.streamProvider = options.streamProvider;
+    this.localProvider = options.localProvider;
+    this.jellyfinProvider = options.jellyfinProvider;
     this.subsonicProvider = options.subsonicProvider;
+    this.allowedGroups = normalizeAllowedGroups(options.allowedGroups);
+    this.allowedUsers = normalizeAllowedUsers(options.allowedUsers);
     this.database = options.database;
     this.config = options.config;
     this.logger = options.logger.child({ botId: this.id });
     this.avatarStore = options.avatarStore;
+    this.proxyRuntime = options.proxyRuntime;
 
     this.tsClient = new TS3Client(options.tsOptions, this.logger);
     this.openProtocol = new OpenProtocolManager({
@@ -355,41 +337,11 @@ export class BotInstance extends EventEmitter {
     }
 
     // Structural typing (like localProvider.sweepUnreferenced): only the real
-    // JellyfinProvider exposes createPlaybackReporter, so the netease fallback
-    // provider simply leaves reporting off.
-    const jfReportable = this.jellyfinProvider as MusicProvider & {
+    // JellyfinProvider exposes createPlaybackReporter.
+    const jfReportable = this.jellyfinProvider as (MusicProvider & {
       createPlaybackReporter?: () => JellyfinPlaybackReporter;
-    };
-    this.jellyfinReporter = jfReportable.createPlaybackReporter?.() ?? null;
-
-    // One long-lived Spotify sidecar controller per bot. Construction is
-    // cheap and side-effect-free — nothing spawns until ensureStarted().
-    const spotifyBase =
-      options.spotifyDataDir ?? path.join(process.cwd(), "data", "spotify");
-    const spotifyWorkDir = path.join(spotifyBase, this.id, "work");
-    const spotifyConfigDir = path.join(spotifyBase, this.id, "config");
-    // Stable per-bot ports for the go-librespot control API / OAuth callback.
-    // These only reduce (not eliminate) cross-bot collisions: two bot ids that
-    // hash to the same % 1000 bucket share ports and the second sidecar fails to
-    // bind — see spotifyPortsForBotId() for the recommended per-bot free-port fix.
-    const { apiPort: spotifyApiPort, callbackPort: spotifyCallbackPort } =
-      spotifyPortsForBotId(this.id);
-    const buildController =
-      options.spotifyControllerFactory ??
-      ((o) => new SpotifyController({ ...o }));
-    this.spotifyController = buildController({
-      config: this.config.spotify,
-      workDir: spotifyWorkDir,
-      configDir: spotifyConfigDir,
-      logger: this.logger,
-      // Per-bot id → unique Spotify Connect device name ("<base>-<id>"), so two
-      // bots under the one shared account never register the same name and
-      // misroute Connect commands (corner-case R2-5).
-      instanceId: this.id,
-      apiPort: spotifyApiPort,
-      callbackPort: spotifyCallbackPort,
-      oauth: options.spotifyOAuth,
-    });
+    }) | undefined;
+    this.jellyfinReporter = jfReportable?.createPlaybackReporter?.() ?? null;
 
     const profileConfig = this.database.getProfileConfig(this.id);
     this.profileManager = new BotProfileManager(
@@ -454,6 +406,15 @@ export class BotInstance extends EventEmitter {
       const endedSession = this.player.getPlaybackSessionId();
       const endedRequest = this.playbackRequest;
       const playback = this.currentStream;
+      const failureKind = this.player.getLastFailureKind?.() ?? null;
+      if (reason !== "clean-eof" && failureKind === "proxy_error") {
+        const proxyMsg = formatProxyErrorMessage(this.proxyRuntime?.getConfig() ?? this.config.proxy);
+        if (endedSong) this.listening?.sourceResult(endedSong.platform, "proxy_error");
+        this.listening?.finish("failed");
+        this.logger.warn({ songId: endedSong?.id, reason: proxyMsg }, "FFmpeg playback aborted due to proxy error");
+        this.emit("stateChange");
+        return;
+      }
       const checkAutoplay = reason === "clean-eof" && this.roomAutoplayQueueId() !== null;
       const elapsed = checkAutoplay ? this.player.getElapsed() : 0;
       const duration = this.effectiveDuration ?? endedSong?.duration ?? 0;
@@ -502,23 +463,19 @@ export class BotInstance extends EventEmitter {
         this.logger.error({ err: err2 }, "playNext failed after player error");
       });
     });
+  }
 
-    // Spotify advances exclusively via the sidecar's WebSocket "trackEnded"
-    // (the continuous go-librespot→ffmpeg pipe never EOFs per track, so the
-    // player's own underrun "trackEnd" is suppressed in external mode). Guard
-    // on the current song being spotify so a stray event can't double-advance
-    // a URL track; playNext()'s isAdvancing guard covers any residual race.
-    this.spotifyController.on("trackEnded", (event: SpotifyTrackEndedEvent) => {
-      const song = this.queue.current();
-      if (song?.platform !== "spotify") return;
-      this.listening?.finish(event.reason === "ended" ? "finished" : "failed");
-      this.logger.debug("Spotify track ended, advancing queue");
-      const naturalEnd = event.reason === "ended" && event.uri === song.url &&
-        this.player.getState() === "playing" && this.roomAutoplayQueueId() !== null;
-      (naturalEnd ? this.playNext(3, undefined, true) : this.playNext()).catch((err) => {
-        this.logger.error({ err }, "playNext failed after spotify trackEnded");
-      });
-    });
+  updateAllowLists(allowedGroups: number[], allowedUsers: string[]): void {
+    this.allowedGroups = normalizeAllowedGroups(allowedGroups);
+    this.allowedUsers = normalizeAllowedUsers(allowedUsers);
+  }
+
+  getAllowedGroups(): number[] {
+    return [...this.allowedGroups];
+  }
+
+  getAllowedUsers(): string[] {
+    return [...this.allowedUsers];
   }
 
   isLocalAudioEnabled(): boolean {
@@ -538,10 +495,10 @@ export class BotInstance extends EventEmitter {
   }
 
   private sweepLocalAudio(reason: string): void {
-    const provider = this.localProvider as MusicProvider & {
+    const provider = this.localProvider as (MusicProvider & {
       sweepUnreferenced?: () => string[];
-    };
-    if (typeof provider.sweepUnreferenced !== "function") return;
+    }) | undefined;
+    if (!provider || typeof provider.sweepUnreferenced !== "function") return;
     try {
       const deleted = provider.sweepUnreferenced();
       if (deleted.length) {
@@ -569,13 +526,19 @@ export class BotInstance extends EventEmitter {
         "Voice transmission failed; playback paused. Restore the connection before resuming",
       );
       // Preserve the queue and seek position. Use the normal pause path so
-      // Spotify also pauses and occupancy cannot resume a broken transport.
+      // occupancy cannot resume a broken transport.
       this.cmdPause();
     });
 
     this.tsClient.on("textMessage", (msg: TS3TextMessage) => {
       this.handleTextMessage(msg).catch((err) => {
         this.logger.error({ err }, "Unhandled error in text message handler");
+      });
+    });
+
+    this.tsClient.on("poked", (ev: TS3PokeEvent) => {
+      this.handlePoke(ev).catch((err) => {
+        this.logger.error({ err }, "Unhandled error in poke handler");
       });
     });
 
@@ -607,8 +570,6 @@ export class BotInstance extends EventEmitter {
         clearTimeout(this.snapshotTimer);
         this.snapshotTimer = null;
       }
-      this.spotifyController.stop();
-      this.currentSourceIsSpotify = false;
       this.player.stop();
       this.jellyfinReporter?.onStop();
       this.queue.clear();
@@ -804,8 +765,6 @@ export class BotInstance extends EventEmitter {
       clearTimeout(this.snapshotTimer);
       this.snapshotTimer = null;
     }
-    this.spotifyController.stop();
-    this.currentSourceIsSpotify = false;
     this.player.stop();
     this.jellyfinReporter?.onStop();
     this.queue.clear();
@@ -823,21 +782,17 @@ export class BotInstance extends EventEmitter {
     this.unregisterManagedVoiceClient(MANAGED_VOICE_CLIENT_RELEASE_GRACE_MS);
   }
 
-  /** 外部更新 idleTimeoutMinutes（由 API 保存时调用） */
+  /** Update idleTimeoutMinutes from settings API. */
   updateIdleTimeout(minutes: number): void {
     this.config.idleTimeoutMinutes = minutes;
     if (minutes === 0) this._cancelIdleTimer();
   }
 
-  /** 外部更新 autoPauseOnEmpty（由 API 保存时调用） */
+  /** Update autoPauseOnEmpty from settings API. */
   updateAutoPause(enabled: boolean): void {
     this.config.autoPauseOnEmpty = enabled;
     if (!enabled && this.autoPaused && this.player.getState() === "paused") {
       this.player.resume();
-      if (this.queue.current()?.platform === "spotify") {
-        this.spotifyController.resume().catch((err) =>
-          this.logger.warn({ err }, "Spotify resume failed (auto-pause disabled)"));
-      }
       this.autoPaused = false;
       this.emit("stateChange");
     }
@@ -858,7 +813,7 @@ export class BotInstance extends EventEmitter {
 
   private _startIdlePoller(): void {
     const generation = this.lifecycleGeneration;
-    // 每 30 秒检查一次频道人数
+    // Poll channel occupancy every 30 seconds
     const poll = async () => {
       if (!this.connected || this.lifecycleGeneration !== generation) return;
       await this.refreshOccupancy();
@@ -883,21 +838,10 @@ export class BotInstance extends EventEmitter {
     );
     if (action === "pause") {
       this.player.pause();
-      // Occupancy paths drive player.pause()/resume() DIRECTLY (bypassing the
-      // cmd handlers), so they must ALSO stop/resume the sidecar — else it
-      // keeps decoding into an empty channel.
-      if (this.queue.current()?.platform === "spotify") {
-        this.spotifyController.pause().catch((err) =>
-          this.logger.warn({ err }, "Spotify pause failed (occupancy)"));
-      }
       this.autoPaused = true;
       this.emit("stateChange");
     } else if (action === "resume") {
       this.player.resume();
-      if (this.queue.current()?.platform === "spotify") {
-        this.spotifyController.resume().catch((err) =>
-          this.logger.warn({ err }, "Spotify resume failed (occupancy)"));
-      }
       this.autoPaused = false;
       this.emit("stateChange");
     }
@@ -927,7 +871,7 @@ export class BotInstance extends EventEmitter {
   }
 
   private _scheduleIdleCheck(): void {
-    if (this.idleTimer !== null) return; // 已经在倒计时，不重复创建
+    if (this.idleTimer !== null) return; // Countdown already active
     const minutes = this.config.idleTimeoutMinutes ?? 0;
     if (!this.connected || minutes <= 0) return;
     const generation = this.lifecycleGeneration;
@@ -956,6 +900,24 @@ export class BotInstance extends EventEmitter {
     // A numeric invoker ID only belongs to this TeamSpeak connection.
     const generation = this.lifecycleGeneration;
     const isCurrent = () => this.lifecycleGeneration === generation;
+
+    if (msg.targetMode === 1) {
+      const pmAllowed = await this.isPrivateMessageAllowed(msg);
+      if (!isCurrent()) return;
+      if (!pmAllowed) {
+        this.logger.info(
+          { command: parsed.name, invoker: msg.invokerName },
+          "Private command denied: sender not in channel or allow-list"
+        );
+        try {
+          await sendTextReply(this.tsClient, msg, PM_DENIED_MESSAGE);
+        } catch (sendErr) {
+          this.logger.error({ err: sendErr }, "Failed to send private-command-denied message");
+        }
+        return;
+      }
+    }
+
     const allowed = await this.isCommandAllowed(parsed.name, msg);
     if (!isCurrent()) return;
 
@@ -990,11 +952,141 @@ export class BotInstance extends EventEmitter {
     } catch (err) {
       if (!isCurrent()) return;
       this.logger.error({ err, command: parsed.name }, "Command execution error");
+      const replyText = err instanceof SongUrlUnavailable
+        ? err.failure.message
+        : `Error: ${(err as Error).message}`;
       try {
-        await sendTextReply(this.tsClient, msg, `Error: ${(err as Error).message}`);
+        await sendTextReply(this.tsClient, msg, replyText);
       } catch (sendErr) {
         this.logger.error({ err: sendErr }, "Failed to send error message to chat");
       }
+    }
+  }
+
+  private async handlePoke(ev: TS3PokeEvent): Promise<void> {
+    const generation = this.lifecycleGeneration;
+    const isCurrent = () => this.lifecycleGeneration === generation;
+    const syntheticMsg: TS3TextMessage = {
+      invokerName: ev.invokerName,
+      invokerId: ev.invokerId,
+      invokerUid: ev.invokerUid,
+      message: ev.message,
+      targetMode: 1,
+      invokerGroups: [],
+    };
+
+    const sendPrivate = async (text: string) => {
+      for (const chunk of splitTextIntoChunks(text)) {
+        if (!isCurrent()) return;
+        await sendTextReply(this.tsClient, syntheticMsg, chunk);
+      }
+    };
+
+    const pokeAllowed = await this.isPokeInvokerAllowed(ev.invokerId, ev.invokerUid);
+    if (!isCurrent()) return;
+    if (!pokeAllowed) {
+      this.logger.info(
+        { invoker: ev.invokerName, invokerUid: ev.invokerUid },
+        "Poke command denied: invoker not in poke allow-list",
+      );
+      try {
+        await sendPrivate(POKE_DENIED_MESSAGE);
+      } catch (sendErr) {
+        this.logger.error({ err: sendErr }, "Failed to send poke-denied message");
+      }
+      return;
+    }
+
+    const parsed = parsePokeCommand(
+      ev.message,
+      this.config.commandPrefix,
+      this.config.commandAliases,
+    );
+    if (!parsed) {
+      try {
+        await sendPrivate(POKE_USAGE_HINT);
+      } catch (sendErr) {
+        this.logger.error({ err: sendErr }, "Failed to send poke usage hint");
+      }
+      return;
+    }
+
+    const adminAllowed = await this.isCommandAllowed(parsed.name, syntheticMsg);
+    if (!isCurrent()) return;
+    if (!adminAllowed) {
+      this.logger.info(
+        { command: parsed.name, invoker: ev.invokerName },
+        "Poke admin command denied: invoker not in adminGroups",
+      );
+      try {
+        await sendPrivate(COMMAND_DENIED_MESSAGE);
+      } catch (sendErr) {
+        this.logger.error({ err: sendErr }, "Failed to send poke admin-denied message");
+      }
+      return;
+    }
+
+    this.logger.info(
+      { command: parsed.name, args: parsed.args, invoker: ev.invokerName },
+      "Poke command received",
+    );
+
+    const maybeTruncated = (ev.message ?? "").length >= 96;
+    try {
+      const response = await this.executeCommand(parsed, syntheticMsg);
+      if (response) {
+        const finalReply = maybeTruncated && isPokeFailureReply(response)
+          ? `${response}\n${POKE_TRUNCATION_NOTE}`
+          : response;
+        await sendPrivate(finalReply);
+      }
+    } catch (err) {
+      if (!isCurrent()) return;
+      this.logger.error({ err, command: parsed.name }, "Poke command execution error");
+      const baseText = err instanceof SongUrlUnavailable
+        ? err.failure.message
+        : `Error: ${(err as Error).message}`;
+      const replyText = maybeTruncated
+        ? `${baseText}\n${POKE_TRUNCATION_NOTE}`
+        : baseText;
+      try {
+        await sendPrivate(replyText);
+      } catch (sendErr) {
+        this.logger.error({ err: sendErr }, "Failed to send poke error reply");
+      }
+    }
+  }
+
+  private getEffectivePokeGroups(): number[] {
+    const merged = new Set<number>();
+    for (const g of this.allowedGroups ?? []) merged.add(g);
+    for (const g of this.config?.adminGroups ?? []) merged.add(g);
+    return Array.from(merged);
+  }
+
+  private async isPokeInvokerAllowed(invokerId: string, invokerUid: string): Promise<boolean> {
+    const allowedUsers = this.allowedUsers ?? [];
+    if (isPokeAllowed(invokerUid, [], [], allowedUsers)) {
+      return true;
+    }
+    const effectiveGroups = this.getEffectivePokeGroups();
+    if (effectiveGroups.length === 0) return false;
+    const groups = await this.lookupInvokerGroups(invokerId);
+    return isPokeAllowed(invokerUid, groups, effectiveGroups, []);
+  }
+
+  private async isPrivateMessageAllowed(msg: TS3TextMessage): Promise<boolean> {
+    if (await this.isPokeInvokerAllowed(msg.invokerId, msg.invokerUid)) {
+      return true;
+    }
+    const clid = Number(msg.invokerId);
+    if (!Number.isFinite(clid) || clid <= 0) return false;
+    try {
+      const clients = await this.tsClient.getClientsInChannel();
+      if (!Array.isArray(clients) || clients.length === 0) return false;
+      return clients.some((c) => Number(c.id) === clid);
+    } catch {
+      return false;
     }
   }
 
@@ -1054,11 +1146,10 @@ export class BotInstance extends EventEmitter {
       "prev",
       "playlist",
       "album",
-      "fm",
       "artist",
     ]);
     if (!this.connected && AUDIO_COMMANDS.has(cmd.name)) {
-      throw new Error("Bot is not connected to TeamSpeak");
+      throw new Error("Bot is not connected to TeamSpeak.");
     }
     switch (cmd.name) {
       case "search":
@@ -1099,8 +1190,6 @@ export class BotInstance extends EventEmitter {
         return this.cmdPlaylist(cmd, requesterName, requesterKey);
       case "album":
         return this.cmdAlbum(cmd, requesterName, requesterKey);
-      case "fm":
-        return this.cmdFm(cmd, requesterName, requesterKey);
       case "artist":
         return this.cmdArtist(cmd, requesterName, requesterKey);
       case "vote":
@@ -1125,18 +1214,29 @@ export class BotInstance extends EventEmitter {
   }
 
   getProviderFor(platform: Platform): MusicProvider {
-    if (platform === "bilibili") return this.bilibiliProvider;
     if (platform === "youtube") return this.youtubeProvider;
-    if (platform === "local") return this.localProvider;
-    if (platform === "kugou") return this.kugouProvider;
-    if (platform === "spotify") return this.spotifyProvider;
-    if (platform === "jellyfin") return this.jellyfinProvider;
+    if (platform === "soundcloud") {
+      if (!this.soundcloudProvider) throw new Error("SoundCloud source is not configured.");
+      return this.soundcloudProvider;
+    }
+    if (platform === "stream") {
+      if (!this.streamProvider) throw new Error("Direct stream source is not configured.");
+      return this.streamProvider;
+    }
+    if (platform === "local") {
+      if (!this.localProvider) throw new Error("Local audio source is not configured.");
+      return this.localProvider;
+    }
+    if (platform === "jellyfin") {
+      if (!this.jellyfinProvider) throw new Error("Jellyfin source is not configured.");
+      return this.jellyfinProvider;
+    }
     if (platform === "subsonic") {
       this.assertProviderEnabled(platform);
-      if (!this.subsonicProvider) throw new Error("Subsonic 音源未配置");
+      if (!this.subsonicProvider) throw new Error("Subsonic source is not configured.");
       return this.subsonicProvider;
     }
-    return platform === "qq" ? this.qqProvider : this.neteaseProvider;
+    throw new Error(`Unsupported music source: ${String(platform)}`);
   }
 
   /** Revoke old stream URLs on disable or server/account change, including
@@ -1159,29 +1259,17 @@ export class BotInstance extends EventEmitter {
   assertProviderEnabled(platform: Platform): void {
     if (!isProviderEnabled(this.config, platform)) {
       throw new Error(
-        `音源未启用：${platform}（provider disabled — 需在配置 enabledProviders 中开启）`,
+        `Source "${platform}" is disabled in settings.`,
       );
     }
   }
 
-  private disableFmMode(): void {
-    this.isFmMode = false;
-    this.fmProvider = null;
-    this.resolveFmProvider = undefined;
-    this.fmRequesterName = undefined;
-    this.fmRequesterKey = undefined;
-  }
-
   /** Chat-command source flags. No flag → the configured default platform
-   *  (netease in the default config; otherwise the first enabled source by
+   *  (youtube in the default config; otherwise the first enabled source by
    *  fixed priority — see defaultPlatform()). */
   private static readonly FLAG_PLATFORMS: ReadonlyArray<[string, Platform]> = [
-    ["b", "bilibili"],
-    ["q", "qq"],
     ["y", "youtube"],
-    ["k", "kugou"],
-    ["s", "spotify"],
-    ["n", "netease"],
+    ["s", "soundcloud"],
     ["j", "jellyfin"],
     ["u", "subsonic"],
   ];
@@ -1234,34 +1322,18 @@ export class BotInstance extends EventEmitter {
       onFailure?.({ platform: song.platform, songId: song.id, code: "unknown", message });
     };
     if (!this.connected) {
-      fail("机器人未连接");
+      fail("Bot is not connected to TeamSpeak.");
       return false;
     }
     if (song.platform === "local" && !this.isLocalAudioEnabled()) {
-      fail("该机器人已关闭本地音频播放");
+      fail("Local audio playback is disabled in settings.");
       this.listening?.sourceResult(song.platform, "disabled");
       return false;
     }
     try {
       const provider = this.getProviderFor(song.platform);
-      if (song.platform === "bilibili" && (!song.id.includes("?p=") || song.duration === 0)) {
-        // Detail is metadata only (duration / canonical id). A failure here used
-        // to abort the whole resolve before the retry budget even started, so a
-        // transient 4xx turned into an instant 「无法播放」.
-        try {
-          const detail = await provider.getSongDetail(song.id);
-          if (isCancelled()) return false;
-          if (detail) {
-            song.duration = detail.duration;
-            song.name = detail.name;
-            song.id = detail.id;
-          }
-        } catch (err) {
-          this.logger.warn({ err, songId: song.id }, "Song detail lookup failed — continuing with queued metadata");
-        }
-      }
       // Retries happen here (not in the provider) so every queue path — web
-      // click, chat !play, auto-advance, FM — shares the same budget. The
+      // click, chat !play, auto-advance — shares the same budget. The
       // policy lives in url-retry.ts so it is unit tested without a bot; a
       // config without the field means 0 retries, i.e. the previous behaviour.
       let selectedQuality: string | undefined;
@@ -1273,32 +1345,18 @@ export class BotInstance extends EventEmitter {
           if (song.platform === "subsonic") reportSubsonicPlay = this.subsonicProvider?.createScrobble(song.id);
           return provider.getSongUrl(song.id, quality);
         },
-        // NetEase's quality ladder is not continuous: a track can play at 192k
-        // while both 320k and 128k return null, so every lower level is tried.
-        // Providers without a quality knob return [] and keep one attempt.
         fallbacks: provider.getFallbackQualities?.() ?? [],
         // Stop / disconnect must abort the budget: retrying into a dead
         // connection only delays the queue.
         isCancelled,
         onAttemptFailed: ({ attempt, total, quality, error }) => {
           const fields = { songId: song.id, name: song.name, attempt, total, quality };
-          if (error instanceof RiskControlError) {
-            // -460 is NetEase refusing the IP, not this track. Say so, otherwise
-            // the log reads like the song is unavailable and people go hunting
-            // for a copyright problem that does not exist.
-            this.logger.warn(
-              { ...fields, code: RISK_CONTROL_CODE, reason: error.message },
-              "URL resolve hit NetEase risk control (-460) — backing off",
-            );
-          } else if (error) {
+          if (error) {
             this.logger.warn({ ...fields, err: error }, "URL resolve attempt failed");
           } else if (attempt < total) {
             this.logger.debug(fields, "URL resolve returned no URL — retrying");
           }
         },
-        // Once per track, and with the reason named. The old log line was
-        // `No URL available` with no cause, which is what sent three separate
-        // investigations after a copyright problem that was never there.
         onExhausted: ({ quality, error }) => {
           const failure = error
             ? toPlayFailure(provider.platform, song.id, error)
@@ -1306,7 +1364,7 @@ export class BotInstance extends EventEmitter {
                 platform: provider.platform,
                 songId: song.id,
                 code: "unknown" as const,
-                message: `没有拿到播放地址（${quality ?? "默认音质"}）`,
+                message: `No playable audio URL available (${quality ?? "default"}).`,
               };
           if (!isCancelled()) this.listening?.sourceResult(song.platform, failure.code);
           onFailure?.(failure);
@@ -1325,94 +1383,18 @@ export class BotInstance extends EventEmitter {
         },
       });
       if (!result?.url || isCancelled()) return false;
-      // Stage 2: a `spotify:` sentinel URI means the go-librespot sidecar
-      // serves the audio, NOT ffmpeg. Start the per-bot sidecar on demand; if
-      // it can't run (disabled / non-Linux / binary missing) keep the Stage-1
-      // fallback message + skip so the queue keeps moving.
-      if (isSpotifyUri(result.url)) {
-        const ready = await this.spotifyController.ensureStarted();
-        if (isCancelled()) return false;
-        if (!ready) {
-          this.logger.info({ songId: song.id, name: song.name }, "Spotify backend unavailable — skipping");
-          fail(SPOTIFY_UNAVAILABLE_MESSAGE);
-          await this.tsClient.sendTextMessage(SPOTIFY_UNAVAILABLE_MESSAGE);
-          return false;
-        }
-        // `spotify:track:<id>` is the URI. go-librespot decodes into a SINGLE
-        // continuous FIFO/PCM stream, so per-track playback is just a REST
-        // playTrack — the stream keeps flowing. A false result means the
-        // sidecar failed the play (dead/errored backend): never attach the
-        // player to a dead stream — send the same fallback and skip.
-        const played = await this.spotifyController.playTrack(result.url);
-        if (isCancelled()) return false;
-        if (!played) {
-          this.logger.info({ songId: song.id, name: song.name }, "Spotify playTrack failed — skipping");
-          fail(SPOTIFY_UNAVAILABLE_MESSAGE);
-          await this.tsClient.sendTextMessage(SPOTIFY_UNAVAILABLE_MESSAGE);
-          return false;
-        }
-        // Only ATTACH the persistent PCM stream when the player is NOT already
-        // attached to it. Gate on the player's ACTUAL external state, not the
-        // currentSourceIsSpotify flag: command paths (cmdPlay/cmdPlaylist/…)
-        // call player.stop() (which detaches the external stream) WITHOUT
-        // clearing the flag, so a stale-true flag would skip the re-attach and
-        // silence playback. playPcmStream internally fences the prior url-ffmpeg
-        // (so NO player.stop() here). On the gapless auto-advance path the
-        // player is still attached (isExternalActive() === true) so we do NOT
-        // re-attach — the sidecar rolls the SAME FIFO into the next track.
-        // KNOWN LIMITATION: on a gapless spotify->spotify advance the player's
-        // frame counter is not reset, so player.getElapsed() over-reads for the
-        // 2nd+ consecutive Spotify track. Cosmetic only — the authoritative
-        // elapsed shown to users is status.track.position from the backend poll.
-        if (commitQueue) this.player.resetFailures();
-        if (commitQueue || !this.player.isExternalActive()) {
-          this.player.playPcmStream(this.spotifyController.getPcmStream(), {
-            // The sidecar PCM pipe is long-lived; per-track end arrives via the
-            // controller "trackEnded" WS event, not stream EOF. A real EOF here
-            // means the sidecar died mid-session — RECOVER instead of emitting
-            // silence forever (which would also leave the player stuck in
-            // externalMode, so the re-attach gate skips every future track).
-            // Tear the controller down (next ensureStarted() rebuilds a fresh
-            // backend), stop the player (drop external mode so it re-attaches),
-            // and clear the flag so a non-spotify track isn't mis-handled.
-            onExternalEnd: () => {
-              this.logger.warn("Spotify PCM stream ended unexpectedly — recovering");
-              this.spotifyController.stop();
-              this.player.stop();
-              this.currentSourceIsSpotify = false;
-            },
-          });
-        } else {
-          // External-stream-reuse path: the persistent PCM stream is still
-          // attached (e.g. we arrived here via pause → skip-within-spotify,
-          // where the stream stays attached through the pause). playPcmStream —
-          // which is what puts the player into the 'playing' state — is skipped,
-          // so without this the player would stay 'paused' and emit silence
-          // while the sidecar decodes the new track (corner-case R3-3). resume()
-          // is a no-op on an already-playing player, so the normal (non-paused)
-          // spotify→spotify handoff is unaffected.
-          this.player.resume();
-        }
-        this.currentSourceIsSpotify = true;
-        // Spotify has no preview clip or URL stall watchdog.
-        this.effectiveDuration = song.duration;
-      } else {
-        // Pause the sidecar before URL playback reclaims the PCM buffer.
-        if (this.currentSourceIsSpotify) {
-          this.spotifyController.pause().catch((err) =>
-            this.logger.warn({ err }, "Failed to pause Spotify sidecar on source switch"));
-          this.currentSourceIsSpotify = false;
-        }
-        if (commitQueue) this.player.resetFailures();
-        this.effectiveDuration = result.trialDuration ?? song.duration;
-        this.playResolvedStream(result, 0, this.effectiveDuration);
-      }
+      if (commitQueue) this.player.resetFailures();
+      this.effectiveDuration = song.duration;
+      const httpProxyUrl = this.proxyRuntime?.isEnabled()
+        ? await this.proxyRuntime.getFfmpegHttpProxyUrl()
+        : null;
+      if (isCancelled()) return false;
+      this.playResolvedStream(result, 0, this.effectiveDuration, httpProxyUrl);
       // OpenSubsonic stream URLs carry reusable authentication parameters.
       if (song.platform !== "subsonic") song.url = result.url;
       const duration = this.effectiveDuration ?? 0;
       this.currentStream = {
         song, url: result.url, quality: result.quality ?? selectedQuality,
-        isTrial: result.trialDuration !== undefined,
         scrobble: reportSubsonicPlay && {
           report: reportSubsonicPlay, listenedMs: 0,
           thresholdMs: Math.min(
@@ -1467,9 +1449,19 @@ export class BotInstance extends EventEmitter {
     return true;
   }
 
-  private playResolvedStream(result: SongUrlResult, position: number, duration: number): void {
-    if (result.httpHeaders) this.player.play(result.url, position, duration, result.httpHeaders);
-    else this.player.play(result.url, position, duration);
+  private playResolvedStream(
+    result: SongUrlResult,
+    position: number,
+    duration: number,
+    httpProxyUrl: string | null = null,
+  ): void {
+    if (httpProxyUrl) {
+      this.player.play(result.url, position, duration, result.httpHeaders, httpProxyUrl);
+    } else if (result.httpHeaders) {
+      this.player.play(result.url, position, duration, result.httpHeaders);
+    } else {
+      this.player.play(result.url, position, duration);
+    }
   }
 
   private submitSubsonicPlay(playback: ResolvedPlayback): void {
@@ -1486,7 +1478,7 @@ export class BotInstance extends EventEmitter {
     });
   }
 
-  private static readonly RESUMABLE_PLATFORMS: ReadonlySet<Platform> = new Set(["bilibili", "netease", "qq", "kugou", "subsonic"]);
+  private static readonly RESUMABLE_PLATFORMS: ReadonlySet<Platform> = new Set(["youtube", "soundcloud", "subsonic"]);
   /** A track that ends within this many seconds of its duration ended normally. */
   private static readonly STREAM_END_TOLERANCE_S = 30;
   private static readonly MAX_STREAM_RESUMES = 3;
@@ -1504,7 +1496,6 @@ export class BotInstance extends EventEmitter {
     if (!song || !this.connected || !BotInstance.RESUMABLE_PLATFORMS.has(song.platform)) {
       return false;
     }
-    const bilibili = song.platform === "bilibili";
     const subsonic = song.platform === "subsonic";
     if (subsonic && !isProviderEnabled(this.config, song.platform)) return false;
     const playback = this.currentStream?.song === song &&
@@ -1513,16 +1504,13 @@ export class BotInstance extends EventEmitter {
     const sourceUrl = playback?.url ?? song.url;
     const source = sourceUrl ? URL.parse(sourceUrl) : null;
     const duration = this.effectiveDuration ?? song.duration;
-    const elapsed = this.player.getElapsed();
-    const position = bilibili ? Math.floor(elapsed) : elapsed;
+    const position = this.player.getElapsed();
     const endedSession = this.player.getPlaybackSessionId();
-    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(position) || position < 0 ||
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(position) || position <= 0 ||
         duration - position <= BotInstance.STREAM_END_TOLERANCE_S) {
       return false;
     }
-    // Music previews can start at a different offset than the full song.
-    if (!bilibili && (playback?.isTrial || position <= 0 ||
-        (source?.protocol !== "http:" && source?.protocol !== "https:"))) return false;
+    if (source?.protocol !== "http:" && source?.protocol !== "https:") return false;
     if (this.player.getState() !== "idle") return true;
     const generation = this.lifecycleGeneration;
 
@@ -1550,8 +1538,6 @@ export class BotInstance extends EventEmitter {
       return false;
     }
     state.position = position;
-    const failedHost = source?.hostname.replace(/\.$/, "");
-    if (bilibili && failedHost) state.failedHosts.add(failedHost);
 
     this.logger.warn(
       { platform: song.platform, songId: song.id, position, duration, attempt: state.attempts + 1 },
@@ -1576,7 +1562,7 @@ export class BotInstance extends EventEmitter {
         let reason = "no-url";
         try {
           result = await this.getProviderFor(song.platform).getSongUrl(
-            song.id, playback?.quality, bilibili ? { avoidHosts: state.failedHosts } : { refresh: true },
+            song.id, playback?.quality, { refresh: true },
           );
         } catch (err) {
           if (!isCurrent()) return cancelled();
@@ -1586,18 +1572,20 @@ export class BotInstance extends EventEmitter {
         // Skip, stop, reconnect, or a new playback session supersedes the lookup.
         if (!isCurrent()) return cancelled();
         if (result?.url) {
-          if (!bilibili) {
-            const stream = URL.parse(result.url);
-            if (result.trialDuration !== undefined || (stream?.protocol !== "http:" && stream?.protocol !== "https:")) {
-              this.logger.warn({ platform: song.platform, songId: song.id }, "Fresh URL cannot resume the full track");
-              return false;
-            }
+          const stream = URL.parse(result.url);
+          if (stream?.protocol !== "http:" && stream?.protocol !== "https:") {
+            this.logger.warn({ platform: song.platform, songId: song.id }, "Fresh URL cannot resume the full track");
+            return false;
           }
           // Lookup retries do not consume the actual decoder resume budget.
           state.attempts++;
           if (!subsonic) song.url = result.url;
           if (playback) playback.url = result.url;
-          this.playResolvedStream(result, position, duration);
+          const httpProxyUrl = this.proxyRuntime?.isEnabled()
+            ? await this.proxyRuntime.getFfmpegHttpProxyUrl()
+            : null;
+          if (!isCurrent()) return cancelled();
+          this.playResolvedStream(result, position, duration, httpProxyUrl);
           state.session = this.player.getPlaybackSessionId();
           if (state.pauseRequested) this.player.pause();
           this.emit("stateChange");
@@ -1640,12 +1628,8 @@ export class BotInstance extends EventEmitter {
         return { error: `No recent search. Use ${p}search <name> first.` };
       if (sel > this.lastSearchResults.length)
         return { error: `Invalid selection #${sel}. ${p}search returned ${this.lastSearchResults.length} results.` };
-      let song = this.lastSearchResults[sel - 1];
+      const song = this.lastSearchResults[sel - 1];
       if (song.platform === "subsonic") this.assertProviderEnabled(song.platform);
-      if (song.platform === "bilibili") {
-        const detail = await this.getProviderFor("bilibili").getSongDetail(song.id);
-        if (detail) song = { ...detail, platform: "bilibili" };
-      }
       return { song };
     }
 
@@ -1663,26 +1647,22 @@ export class BotInstance extends EventEmitter {
     const provider = this.getProvider(cmd.flags);
     const result = await provider.search(args, 1);
     if (result.songs.length === 0) return { error: `No results found for: ${args}` };
-    let song = result.songs[0];
-    if (provider.platform === "bilibili") {
-      const detail = await provider.getSongDetail(song.id);
-      if (detail) song = detail;
-    }
+    const song = result.songs[0];
     return { song: { ...song, platform: provider.platform } };
   }
 
   private async cmdSearch(cmd: ParsedCommand): Promise<string> {
     const p = this.config.commandPrefix;
-    if (!cmd.args) return `Usage: ${p}search <name> [-q|-k|-b|-y]`;
+    if (!cmd.args) return `Usage: ${p}search <query> [-y|-s|-j|-u]`;
     const provider = this.getProvider(cmd.flags);
     const result = await provider.search(cmd.args, 8);
     if (result.songs.length === 0) return `No results found for: ${cmd.args}`;
     this.lastSearchResults = result.songs.map((s) => ({ ...s, platform: provider.platform }));
     const lines = this.lastSearchResults.map(
-      (s, i) => `${i + 1}. ${s.name} - ${s.artist}${s.album ? ` 《${s.album}》` : ""} [id:${s.id}]`,
+      (s, i) => `${i + 1}. ${s.name} - ${s.artist}${s.album ? ` (${s.album})` : ""} [id:${s.id}]`,
     );
     return [
-      `搜索结果（用 ${p}play #序号 播放，或 ${p}play id <id>）:`,
+      `Search results (use ${p}play #N or ${p}add #N to select):`,
       ...lines,
     ].join("\n");
   }
@@ -1702,7 +1682,7 @@ export class BotInstance extends EventEmitter {
     return `Now playing: ${song0.name} - ${song0.artist}`;
   }
 
-  /** Start the requested song before changing the queue or stopping FM. */
+  /** Start the requested song before mutating the queue. */
   async playSingleSong(
     song: QueuedSong,
     requesterName?: string,
@@ -1715,7 +1695,6 @@ export class BotInstance extends EventEmitter {
     const keepQueue = this.config.playKeepsQueue && !this.queue.isEmpty();
     let failure: PlayFailure | undefined;
     const started = await this.resolveAndPlay(requested, reason => { failure = reason; }, () => {
-      this.disableFmMode();
       if (keepQueue) {
         const currentIndex = this.queue.getCurrentIndex();
         const index = currentIndex < 0 ? this.queue.size() : currentIndex + 1;
@@ -1735,7 +1714,7 @@ export class BotInstance extends EventEmitter {
         platform: song.platform,
         songId: song.id,
         code: "unknown",
-        message: "播放请求已取消",
+        message: "Playback request cancelled.",
       }, currentTrackContinues);
       return false;
     }
@@ -1745,10 +1724,10 @@ export class BotInstance extends EventEmitter {
 
   /**
    * Load a saved song list into this bot's queue (#119). `replace` clears +
-   * plays from the first track (exits FM, like a fresh collection load);
-   * `append` adds to the end and only starts playing if the bot was idle
-   * (never interrupts a playing track). Loaded songs are re-tagged with the
-   * loader's name so play-history attribution stays correct.
+   * plays from the first track; `append` adds to the end and only starts
+   * playing if the bot was idle (never interrupts a playing track). Loaded
+   * songs are re-tagged with the loader's name so play-history attribution
+   * stays correct.
    */
   async loadSavedQueue(
     songs: StoredSong[],
@@ -1763,7 +1742,6 @@ export class BotInstance extends EventEmitter {
       this.listening?.finish("skipped");
       this.player.stop();
       this.queue.clear();
-      this.disableFmMode();
       this.queue.addMany(tagged);
       this.sweepLocalAudio("queue_replaced");
       const first = this.queue.play();
@@ -1842,10 +1820,6 @@ export class BotInstance extends EventEmitter {
       recovery.pauseRequested = true;
     }
     this.player.pause();
-    if (this.queue.current()?.platform === "spotify") {
-      this.spotifyController.pause().catch((err) =>
-        this.logger.warn({ err }, "Spotify pause failed"));
-    }
     // User-initiated pause — clear auto-pause so occupancy won't auto-resume it.
     this.autoPaused = false;
     this.emit("stateChange");
@@ -1862,10 +1836,6 @@ export class BotInstance extends EventEmitter {
     // A lookup that failed while paused has no stream to resume. Re-enter
     // the bounded end/recovery handler instead of reporting success forever idle.
     if (retryInterrupted) this.player.emit("trackEnd");
-    if (this.queue.current()?.platform === "spotify") {
-      this.spotifyController.resume().catch((err) =>
-        this.logger.warn({ err }, "Spotify resume failed"));
-    }
     // User-initiated resume — drop any auto-pause flag.
     this.autoPaused = false;
     this.emit("stateChange");
@@ -1877,20 +1847,11 @@ export class BotInstance extends EventEmitter {
     this.autoplayRequest = undefined;
     this.autoplayCursor = undefined;
     this.listening?.finish("stopped");
-    // Read the current song BEFORE queue.clear() so we can tell whether the
-    // sidecar needs stopping.
-    const isSpotify = this.queue.current()?.platform === "spotify";
-    if (isSpotify) {
-      this.spotifyController.stop();
-    }
-    this.currentSourceIsSpotify = false;
-    if (isSpotify) this.player.stop();
-    else this.player.stopWithFade();
+    this.player.stopWithFade();
     this.jellyfinReporter?.onStop();
     this.autoPaused = false;
     this.queue.clear();
     this.sweepLocalAudio("stopped");
-    this.disableFmMode();
     this.profileManager.onSongChange(null).catch((err) => {
       this.logger.warn({ err }, "Profile restore failed on stop");
     });
@@ -1900,15 +1861,15 @@ export class BotInstance extends EventEmitter {
 
   async skipToNext(): Promise<{ ok: boolean; message: string }> {
     this.autoplayRequest = undefined;
-    if (!this.connected) throw new Error("Bot is not connected to TeamSpeak");
-    if (this.isAdvancing) return { ok: false, message: "正在切歌，请稍后" };
+    if (!this.connected) throw new Error("Bot is not connected to TeamSpeak.");
+    if (this.isAdvancing) return { ok: false, message: "Already advancing to the next track, please wait." };
     let reason: string | undefined;
     const started = await this.playNext(3, failure => { reason = failure.message; });
     const current = this.queue.current();
     if (started && current) {
       return { ok: true, message: `Now playing: ${current.name} - ${current.artist}` };
     }
-    return { ok: false, message: reason ?? (current ? "没有可播放的下一首" : "队列为空") };
+    return { ok: false, message: reason ?? (current ? "No playable next track in queue." : "Queue is empty.") };
   }
 
   private async cmdPrev(): Promise<string> {
@@ -1961,8 +1922,14 @@ export class BotInstance extends EventEmitter {
 
   private cmdNow(): string {
     const song = this.queue.current();
-    if (!song) return "Nothing is playing";
-    return `Now playing: ${song.name} - ${song.artist} [${song.album}] (${song.platform})`;
+    if (!song) return "Nothing is playing.";
+    const state = this.player.getState();
+    const elapsed = formatDurationClock(this.player.getElapsed());
+    const totalSeconds = this.effectiveDuration ?? song.duration ?? 0;
+    const durationPart = totalSeconds > 0
+      ? `${elapsed} / ${formatDurationClock(totalSeconds)}`
+      : `${elapsed} / Live`;
+    return `Now playing: ${song.name} - ${song.artist} [${durationPart}] (${song.platform}, ${state})`;
   }
 
   private cmdQueue(): string {
@@ -1979,13 +1946,10 @@ export class BotInstance extends EventEmitter {
   private cmdClear(): string {
     this.playbackRequest = undefined;
     this.listening?.finish("stopped");
-    this.spotifyController.stop();
-    this.currentSourceIsSpotify = false;
     this.player.stop();
     this.jellyfinReporter?.onStop();
     this.queue.clear();
     this.sweepLocalAudio("queue_cleared");
-    this.disableFmMode();
     this.profileManager.onSongChange(null).catch((err) => {
       this.logger.warn({ err }, "Profile restore failed on clear");
     });
@@ -1995,29 +1959,9 @@ export class BotInstance extends EventEmitter {
 
   private async cmdRemove(cmd: ParsedCommand): Promise<string> {
     const index = parseInt(cmd.args, 10) - 1;
-    if (isNaN(index) || index < 0) return "Usage: !remove <number>";
-    // Capture BEFORE the splice whether we're removing the currently-playing
-    // Spotify track: queue.remove() decrements currentIndex, so getCurrentIndex()
-    // is only meaningful pre-remove.
-    const removingCurrentSpotify =
-      index === this.queue.getCurrentIndex() && this.currentSourceIsSpotify;
+    if (isNaN(index) || index < 0) return `Usage: ${this.config.commandPrefix}remove <position>`;
     const removed = this.queue.remove(index);
-    if (!removed) return "Invalid position";
-    // Corner-case R3-2: removing the track the Spotify sidecar is decoding
-    // right now leaves it running while queue.current() is no longer that
-    // track. Since a spotify track has NO player self-EOF advance path, the
-    // controller "trackEnded" handler would return early (current is no longer
-    // spotify) and the bot would wedge in silence. Reconcile like cmdStop/skip:
-    // tear the sidecar down, then advance to whatever is now current — or stop
-    // cleanly if the queue is now empty (playNext's exhausted branch stops the
-    // player). Non-current or non-spotify removals are untouched (a URL current
-    // track self-heals via its own EOF).
-    if (removingCurrentSpotify) {
-      this.spotifyController.stop();
-      this.currentSourceIsSpotify = false;
-      this.player.stop();
-      await this.playNext();
-    }
+    if (!removed) return "Invalid queue position.";
     // Sweep after the entry is gone — the file is deleted only if no other
     // queue position (or bot) still references this upload.
     this.sweepLocalAudio("removed_from_queue");
@@ -2037,19 +1981,10 @@ export class BotInstance extends EventEmitter {
   }
 
   private async cmdPlaylist(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
-    if (!cmd.args) return "Usage: !playlist <playlist name, ID or link>";
+    if (!cmd.args) return `Usage: ${this.config.commandPrefix}playlist <playlist URL or ID>`;
 
     // A playlist link (#160) names its own platform, so it wins over flags.
-    // App share short links are followed one hop to the real URL first.
-    let ref = parsePlaylistRef(cmd.args);
-    if (!ref) {
-      const shortLink = findShareShortLink(cmd.args);
-      if (shortLink) {
-        const target = await resolveShareLink(shortLink);
-        ref = target ? parsePlaylistRef(target) : null;
-        if (!ref) return "Could not open that share link — paste the full playlist link or its ID instead";
-      }
-    }
+    const ref = parsePlaylistRef(cmd.args);
     if (ref) this.assertProviderEnabled(ref.platform);
     const provider = ref ? this.getProviderFor(ref.platform) : this.getProvider(cmd.flags);
 
@@ -2070,7 +2005,7 @@ export class BotInstance extends EventEmitter {
       const result = await provider.search(cmd.args);
       let playlists = result.playlists ?? [];
 
-      // Also search user's personal playlists if logged in
+      // Also search user's personal playlists if supported
       if (provider.getUserPlaylists) {
         try {
           const userPlaylists = await provider.getUserPlaylists();
@@ -2078,7 +2013,6 @@ export class BotInstance extends EventEmitter {
           const matched = userPlaylists.filter(
             p => p.name.toLowerCase().includes(query)
           );
-          // Merge: public results first (API-ranked), then user matches
           playlists = [...playlists, ...matched];
         } catch {
           // User playlists unavailable — continue with public results
@@ -2096,7 +2030,6 @@ export class BotInstance extends EventEmitter {
     this.listening?.finish("skipped");
     this.player.stop();
     this.queue.clear();
-    this.disableFmMode();
     for (const song of songs) {
       this.queue.add(this.withRequester({ ...song, platform: provider.platform }, requesterName, requesterKey));
     }
@@ -2108,7 +2041,7 @@ export class BotInstance extends EventEmitter {
   }
 
   private async cmdAlbum(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
-    if (!cmd.args) return "Usage: !album <album name or ID>";
+    if (!cmd.args) return `Usage: ${this.config.commandPrefix}album <album name or ID>`;
     const provider = this.getProvider(cmd.flags);
 
     const explicitId = provider.platform === "subsonic" ? /^id:\s*(\S+)$/i.exec(cmd.args)?.[1] : undefined;
@@ -2135,7 +2068,6 @@ export class BotInstance extends EventEmitter {
     this.listening?.finish("skipped");
     this.player.stop();
     this.queue.clear();
-    this.disableFmMode();
     for (const song of songs) {
       this.queue.add(this.withRequester({ ...song, platform: provider.platform }, requesterName, requesterKey));
     }
@@ -2146,53 +2078,8 @@ export class BotInstance extends EventEmitter {
     return failure ?? `Loaded ${songs.length} songs. Now playing: ${first?.name ?? "unknown"}`;
   }
 
-  private async cmdFm(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
-    return this.startFm(this.getProvider(cmd.flags), requesterName, undefined, requesterKey);
-  }
-
-  async startFm(
-    provider: MusicProvider = this.neteaseProvider,
-    requesterName?: string,
-    resolveProvider?: () => MusicProvider,
-    requesterKey?: string,
-  ): Promise<string> {
-    // Match the !fm chat-command guard: refuse before mutating the queue when
-    // offline, so the web /fm route can't wipe the queue + flip into FM mode
-    // while nothing can actually play.
-    if (!this.connected) {
-      return "Bot is not connected to TeamSpeak";
-    }
-    if (!provider.getPersonalFm) {
-      return `Personal FM is not available for ${provider.platform}`;
-    }
-    const songs = await provider.getPersonalFm();
-    if (songs.length === 0)
-      return "No FM songs available (need to login first)";
-
-    this.listening?.finish("skipped");
-    this.player.stop();
-    this.queue.clear();
-    for (const song of songs) {
-      this.queue.add(this.withRequester({ ...song, platform: provider.platform }, requesterName, requesterKey));
-    }
-    this.queue.setMode(PlayMode.Random);
-    this.isFmMode = true;
-    this.fmProvider = provider;
-    this.resolveFmProvider = resolveProvider;
-    this.fmRequesterName = requesterName?.trim() || undefined;
-    this.fmRequesterKey = requesterKey;
-    this.player.resetFailures();
-
-    const first = this.queue.play();
-    const failure = await startTrackForCommand(this, first);
-    this.sweepLocalAudio("queue_replaced");
-    this.emit("stateChange");
-    const label = provider.platform === "qq" ? "QQ Radar FM" : "Personal FM";
-    return failure ?? `${label} started: ${first?.name ?? "unknown"} - ${first?.artist ?? ""}`;
-  }
-
   private async cmdArtist(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
-    if (!cmd.args) return "Usage: !artist <artist name>";
+    if (!cmd.args) return `Usage: ${this.config.commandPrefix}artist <artist name>`;
     const provider = this.getProvider(cmd.flags);
     const result = await provider.search(cmd.args, 50);
     if (result.songs.length === 0)
@@ -2211,7 +2098,6 @@ export class BotInstance extends EventEmitter {
     this.listening?.finish("skipped");
     this.player.stop();
     this.queue.clear();
-    this.disableFmMode();
     for (const song of filtered) {
       this.queue.add(this.withRequester({ ...song, platform: provider.platform }, requesterName, requesterKey));
     }
@@ -2223,27 +2109,6 @@ export class BotInstance extends EventEmitter {
     this.sweepLocalAudio("queue_replaced");
     this.emit("stateChange");
     return failure ?? `Artist mode: ${cmd.args} — ${filtered.length} songs loaded. Now playing: ${first?.name ?? "unknown"}`;
-  }
-
-  private async refillFm(): Promise<void> {
-    if (!this.isFmMode || !this.fmProvider) return;
-    const resolveProvider = this.resolveFmProvider;
-    try {
-      const current = this.fmProvider;
-      const resolved = resolveProvider?.() ?? current;
-      // Keep a provider's FM cursor while its login remains unchanged.
-      const provider = resolved !== current && resolved.getCookie() !== current.getCookie() ? resolved : current;
-      this.fmProvider = provider;
-      if (!provider.getPersonalFm) return;
-      const songs = await provider.getPersonalFm();
-      if (!this.isFmMode || this.fmProvider !== provider || this.resolveFmProvider !== resolveProvider || songs.length === 0) return;
-      for (const song of songs) {
-        this.queue.add(this.withRequester({ ...song, platform: provider.platform }, this.fmRequesterName, this.fmRequesterKey));
-      }
-      this.logger.debug({ count: songs.length, platform: provider.platform }, "FM queue refilled");
-    } catch (err) {
-      this.logger.error({ err: musicRequestError(err) }, "Failed to refill FM queue");
-    }
   }
 
   private async cmdVote(msg?: TS3TextMessage): Promise<string> {
@@ -2293,25 +2158,25 @@ export class BotInstance extends EventEmitter {
 
   // ─── Saved queues (chat side, #119) ──────────────────────────────────────
   // TeamSpeak users have no WebUI account, so chat save/load always uses the
-  // reserved SHARED_QUEUE_OWNER bucket. All three commands are inert (reply
-  // "此功能未启用") unless the admin enabled savedQueuesEnabled.
+  // reserved SHARED_QUEUE_OWNER bucket. All three commands are inert unless
+  // the admin enabled savedQueuesEnabled.
 
   private savedQueuesGuard(): string | null {
-    return this.config.savedQueuesEnabled ? null : "此功能未启用";
+    return this.config.savedQueuesEnabled ? null : "Saved queues are disabled in settings.";
   }
 
   private cmdSaveQueue(cmd: ParsedCommand): string {
     const off = this.savedQueuesGuard();
     if (off) return off;
     const name = cmd.args.trim();
-    if (!name) return `Usage: ${this.config.commandPrefix}save <名称>`;
+    if (!name) return `Usage: ${this.config.commandPrefix}save <name>`;
     const songs = this.queue.list();
-    if (songs.length === 0) return "队列为空，无法保存";
+    if (songs.length === 0) return "Queue is empty; nothing to save.";
     try {
       const saved = this.database.saveQueue(SHARED_QUEUE_OWNER, name, songs);
-      return `已保存队列「${name}」（${saved.songCount} 首）`;
+      return `Saved queue "${name}" (${saved.songCount} tracks).`;
     } catch (err) {
-      return `保存失败：${(err as Error).message}`;
+      return `Failed to save queue: ${(err as Error).message}`;
     }
   }
 
@@ -2319,26 +2184,26 @@ export class BotInstance extends EventEmitter {
     const off = this.savedQueuesGuard();
     if (off) return off;
     const name = cmd.args.trim();
-    if (!name) return `Usage: ${this.config.commandPrefix}load [-a] <名称>`;
+    if (!name) return `Usage: ${this.config.commandPrefix}load [-a] <name>`;
     const meta = this.database
       .listSavedQueues(SHARED_QUEUE_OWNER, false)
       .find((q) => q.name === name);
     const full = meta ? this.database.getSavedQueue(meta.id) : null;
-    if (!full) return `找不到已保存队列「${name}」`;
+    if (!full) return `Saved queue not found: "${name}".`;
     const mode = cmd.flags.has("a") ? "append" : "replace";
     if (requesterName || requesterKey) await this.loadSavedQueue(full.songs, mode, requesterName, requesterKey);
     else await this.loadSavedQueue(full.songs, mode);
     return mode === "append"
-      ? `已追加「${name}」（${full.songs.length} 首）到队列`
-      : `已加载「${name}」（${full.songs.length} 首）`;
+      ? `Appended "${name}" (${full.songs.length} tracks) to queue.`
+      : `Loaded "${name}" (${full.songs.length} tracks).`;
   }
 
   private cmdListQueues(): string {
     const off = this.savedQueuesGuard();
     if (off) return off;
     const list = this.database.listSavedQueues(SHARED_QUEUE_OWNER, false);
-    if (list.length === 0) return "还没有已保存的队列";
-    return ["已保存队列：", ...list.map((q) => `• ${q.name}（${q.songCount} 首）`)].join("\n");
+    if (list.length === 0) return "No saved queues yet.";
+    return ["Saved queues:", ...list.map((q) => `- ${q.name} (${q.songCount} tracks)`)].join("\n");
   }
 
   // ─── Live-queue persistence (Feature 2, #119) ────────────────────────────
@@ -2358,8 +2223,8 @@ export class BotInstance extends EventEmitter {
         songs: snap.songs,
         currentIndex: snap.currentIndex,
         mode: snap.mode,
-        isFmMode: this.isFmMode,
-        fmPlatform: this.isFmMode && this.fmProvider ? this.fmProvider.platform : "",
+        isFmMode: false,
+        fmPlatform: "",
       });
     } catch (err) {
       this.logger.warn({ err }, "queue snapshot persist failed");
@@ -2377,7 +2242,7 @@ export class BotInstance extends EventEmitter {
 
   /** Restore + resume the live queue after (re)connect. Best-effort: resumes
    *  the current track from its START (URLs are re-resolved; no persisted
-   *  elapsed). Spotify resume depends on the sidecar being available. */
+   *  elapsed). */
   private async restoreQueueFromSnapshot(): Promise<void> {
     if (!this.config.savedQueuesEnabled) return;
     let st;
@@ -2393,11 +2258,6 @@ export class BotInstance extends EventEmitter {
       currentIndex: st.currentIndex,
       mode: st.mode as PlayMode,
     });
-    if (st.isFmMode && st.fmPlatform) {
-      this.isFmMode = true;
-      this.fmProvider = this.getProviderFor(st.fmPlatform as Platform);
-      this.resolveFmProvider = undefined;
-    }
     const current = this.queue.current();
     if (current && resumeCurrent) {
       this.player.resetFailures();
@@ -2420,43 +2280,40 @@ export class BotInstance extends EventEmitter {
       .join(" ");
     return [
       "TSMusicBot Commands:",
-      `${p}play <song>  — Search and play (default source: ${def})`,
+      `${p}play <query|URL>  — Search or play URL (default source: ${def})`,
       ...(flagHelp ? [`  Source flags: ${flagHelp}`] : []),
-      `${p}search <name> — List top matches to pick a specific (same-name) song`,
-      `${p}play #N       — Play the Nth result of the last ${p}search`,
-      `${p}play id <id> — Play an exact song by id / URL`,
-      `${p}add <song>   — Add to queue (also accepts #N / id <id> / URL)`,
-      `${p}playnext <song> — Insert as next song (alias: ${p}pn)`,
-      `${p}pause/resume — Pause/resume`,
-      `${p}next/prev    — Next/previous`,
-      `${p}stop         — Stop and clear queue`,
-      `${p}vol <0-100>  — Set volume`,
-      `${p}queue        — Show queue`,
-      `${p}remove <pos> — Remove song at position (see ${p}queue)`,
-      `${p}mode <seq|loop|random|rloop> — Play mode`,
-      `${p}playlist <name or id> — Load playlist by name or ID`,
-      `${p}album <name or id> — Load album`,
-      `${p}fm           — Personal FM (default source: ${def}; source flags work too)`,
-      `${p}artist <name> — Play songs by artist (loop)`,
+      `${p}search <query>    — List top matches (select with ${p}play #N or ${p}add #N)`,
+      `${p}add <query|URL>   — Append track to queue`,
+      `${p}playnext <query>  — Insert as next track (alias: ${p}pn)`,
+      `${p}pause / ${p}resume — Pause or resume playback`,
+      `${p}skip / ${p}prev   — Skip to next or previous track (aliases: ${p}next, ${p}s, ${p}n)`,
+      `${p}stop              — Stop playback and clear queue`,
+      `${p}vol <0-100>       — Set output volume`,
+      `${p}queue             — Show current queue (alias: ${p}list)`,
+      `${p}clear             — Clear queue`,
+      `${p}remove <pos>      — Remove track at 1-based queue position`,
+      `${p}mode <seq|loop|random|rloop> — Set queue playback mode`,
+      `${p}playlist <URL|ID> — Load a playlist into the queue`,
+      `${p}move <channel>    — Move bot to a channel`,
       ...(this.config.savedQueuesEnabled
         ? [
-            `${p}save <名称>  — Save current queue`,
-            `${p}load [-a] <名称> — Load a saved queue (-a appends)`,
-            `${p}queues       — List saved queues`,
+            `${p}save <name>       — Save current queue`,
+            `${p}load [-a] <name>  — Load a saved queue (-a appends)`,
+            `${p}queues            — List saved queues`,
           ]
         : []),
-      `${p}vote         — Vote to skip`,
-      `${p}lyrics       — Show lyrics`,
-      `${p}now          — Current song info`,
-      `${p}help         — This help message`,
+      `${p}vote              — Vote to skip current track`,
+      `${p}now               — Show current track info`,
+      `${p}help              — Show this help message`,
+      `Poke control: Authorized users can poke the bot with any command (prefix ${p} is optional).`,
     ].join("\n");
   }
 
   /**
-   * Advance the queue and play the next song. If the resolved URL fails
-   * (e.g., copyright/region restrictions for QQ), skips up to `maxRetries`
-   * more songs looking for a playable one. Public so REST endpoints that
-   * seed the queue can fall back to this retry-skip behavior.
+   * Advance the queue and play the next song. If the resolved URL fails,
+   * skips up to `maxRetries` more songs looking for a playable one. Public so
+   * REST endpoints that seed the queue can fall back to this retry-skip
+   * behavior.
    *
    * Returns true if a song actually started playing, false otherwise.
    */
@@ -2514,47 +2371,18 @@ export class BotInstance extends EventEmitter {
         if (!started) {
           this.player.stop();
           this.profileManager.onSongChange(null).catch(() => {});
-        } else if (this.isFmMode && this.queue.unplayedCount() <= 3) {
-          // Proactive refill: when queue is running low, fetch more FM songs
-          this.refillFm().catch(err => this.logger.error({ err }, "Proactive FM refill failed"));
         }
       } else {
-        // Queue exhausted — in FM Random mode, refill and continue
-        if (this.isFmMode) {
-          await this.refillFm();
-          const refillNext = this.queue.next();
-          if (refillNext) {
-            const refillPlayback = this.resolveAndPlay(refillNext, captureFailure);
-            const refillRequest = this.playbackRequest;
-            started = await refillPlayback;
-            if (!started && !unchanged(refillNext, refillRequest)) return false;
+        if (naturalEnd && this.roomAutoplayQueueId() !== null) {
+          const fallback = await this.startRoomAutoplay();
+          if (fallback === "cancelled") return false;
+          if (fallback === "started") {
+            this.emit("stateChange");
+            return true;
           }
-          if (!started) {
-            this.player.stop();
-            this.profileManager.onSongChange(null).catch(() => {});
-          }
-        } else {
-          if (naturalEnd && this.roomAutoplayQueueId() !== null) {
-            const fallback = await this.startRoomAutoplay();
-            if (fallback === "cancelled") return false;
-            if (fallback === "started") {
-              this.emit("stateChange");
-              return true;
-            }
-          }
-          // Queue exhausted on a non-FM source (skip-past-end or natural
-          // last-track end via trackEnded→playNext). If the ending track was
-          // served by the Spotify sidecar, tear it down like cmdStop —
-          // otherwise the go-librespot Connect device stays active with the
-          // track loaded (decoding into a detached/backpressured stream) and
-          // currentSourceIsSpotify stays stale (corner-case R3-6).
-          if (this.currentSourceIsSpotify) {
-            this.spotifyController.stop();
-            this.currentSourceIsSpotify = false;
-          }
-          this.player.stop();
-          this.profileManager.onSongChange(null).catch(() => {});
         }
+        this.player.stop();
+        this.profileManager.onSongChange(null).catch(() => {});
       }
       this.emit("stateChange");
       return started;
@@ -2607,7 +2435,7 @@ export class BotInstance extends EventEmitter {
         if (!candidate?.id || candidate.platform === "local" || blocked.has(candidate.platform) ||
             !isProviderEnabled(this.config, candidate.platform)) continue;
         attempts++;
-        const song = this.withRequester(candidate, "自动接续");
+        const song = this.withRequester(candidate, "Autoplay");
         const canStart = () => isCurrent() && isProviderEnabled(this.config, song.platform);
         const started = await this.resolveAndPlay(song, failure => {
           if (blocksProviderForAdvance(failure.code)) blocked.add(failure.platform);
@@ -2634,7 +2462,7 @@ export class BotInstance extends EventEmitter {
     return input;
   }
 
-  /** Direct collection ids: numeric (NetEase/QQ) or Jellyfin GUID ItemIds
+  /** Direct collection ids: numeric or Jellyfin GUID ItemIds
    *  (32 hex chars, optionally dashed) — never treat those as name searches. */
   private looksLikeCollectionId(raw: string): boolean {
     const t = raw.trim();
@@ -2682,24 +2510,13 @@ export class BotInstance extends EventEmitter {
     return this.player;
   }
 
-  /** The per-bot Spotify sidecar controller. Exposed like getPlayer()/
-   *  getQueueManager() so the shared, process-wide OAuth threaded in at
-   *  construction (C3.1) is observable to callers/tests via getOAuth(). */
-  getSpotifyController(): SpotifyController {
-    return this.spotifyController;
-  }
-
-  /**
-   * Route a seek to the Spotify sidecar for a spotify track (its PCM stream is
-   * external — AudioPlayer.seek would respawn ffmpeg on the `spotify:` sentinel
-   * and collide with the running stream), otherwise to the URL player.
-   */
-  seek(seconds: number): void {
-    if (this.queue.current()?.platform === "spotify") {
-      // The web route + AudioPlayer.seek are seconds-based, but
-      // SpotifyController.seek expects milliseconds — convert here.
-      this.spotifyController.seek(seconds * 1000).catch((err) =>
-        this.logger.warn({ err }, "Spotify seek failed"));
+  /** Seek current playback position (seconds). */
+  async seek(seconds: number): Promise<void> {
+    if (this.proxyRuntime) {
+      const override = this.proxyRuntime.isEnabled()
+        ? await this.proxyRuntime.getFfmpegHttpProxyUrl()
+        : null;
+      this.player.seek(seconds, override);
       return;
     }
     this.player.seek(seconds);

@@ -57,40 +57,36 @@ describe("OpenProtocol payload builders", () => {
   });
 
   it("advertises only playback mode values supported by the bot", () => {
-    for (const locale of ["zh", "en"] as const) {
-      expect(buildOpenProtocolCommands(locale).find(({ name }) => name === "mode")?.args)
-        .toBe("<seq|loop|random|rloop>");
-    }
+    expect(buildOpenProtocolCommands("en").find(({ name }) => name === "mode")?.args)
+      .toBe("<seq|loop|random|rloop>");
   });
 
-  it("builds localized command lists adhering to field caps and <1024 byte UTF-8 limit", () => {
-    for (const locale of ["zh", "en"] as const) {
-      const cmds = buildOpenProtocolCommands(locale);
-      expect(cmds.length).toBeGreaterThan(0);
-      expect(cmds.length).toBeLessThanOrEqual(MAX_COMMANDS);
+  it("builds English command lists adhering to field caps and <1024 byte UTF-8 limit", () => {
+    const cmds = buildOpenProtocolCommands("en");
+    expect(cmds.length).toBeGreaterThan(0);
+    expect(cmds.length).toBeLessThanOrEqual(MAX_COMMANDS);
 
-      for (const cmd of cmds) {
-        expect(Array.from(cmd.name).length).toBeLessThanOrEqual(MAX_CMD_NAME_CHARS);
-        expect(Array.from(cmd.desc).length).toBeLessThanOrEqual(MAX_CMD_DESC_CHARS);
-        if (cmd.args !== undefined) {
-          expect(Array.from(cmd.args).length).toBeLessThanOrEqual(MAX_CMD_ARGS_CHARS);
-        }
+    for (const cmd of cmds) {
+      expect(Array.from(cmd.name).length).toBeLessThanOrEqual(MAX_CMD_NAME_CHARS);
+      expect(Array.from(cmd.desc).length).toBeLessThanOrEqual(MAX_CMD_DESC_CHARS);
+      if (cmd.args !== undefined) {
+        expect(Array.from(cmd.args).length).toBeLessThanOrEqual(MAX_CMD_ARGS_CHARS);
       }
-
-      const raw = buildCommandsListAckJson(locale, "!");
-      if (raw === null) throw new Error("Expected a command list for a valid prefix");
-      expect(Buffer.byteLength(raw, "utf8")).toBeLessThan(MAX_PAYLOAD_BYTES);
-      const parsed = JSON.parse(raw) as {
-        v: number;
-        action: string;
-        command_prefix: string;
-        commands: unknown[];
-      };
-      expect(parsed.v).toBe(OPEN_PROTOCOL_VERSION);
-      expect(parsed.action).toBe("list_ack");
-      expect(parsed.command_prefix).toBe("!");
-      expect(parsed.commands.length).toBe(cmds.length);
     }
+
+    const raw = buildCommandsListAckJson("en", "!");
+    if (raw === null) throw new Error("Expected a command list for a valid prefix");
+    expect(Buffer.byteLength(raw, "utf8")).toBeLessThan(MAX_PAYLOAD_BYTES);
+    const parsed = JSON.parse(raw) as {
+      v: number;
+      action: string;
+      command_prefix: string;
+      commands: unknown[];
+    };
+    expect(parsed.v).toBe(OPEN_PROTOCOL_VERSION);
+    expect(parsed.action).toBe("list_ack");
+    expect(parsed.command_prefix).toBe("!");
+    expect(parsed.commands.length).toBe(cmds.length);
   });
 });
 
@@ -105,7 +101,7 @@ describe("OpenProtocolManager", () => {
     vi.useFakeTimers();
     nowMs = 100_000;
     clientId = 42;
-    config = { locale: "zh", commandPrefix: "!" };
+    config = { locale: "en", commandPrefix: "!" };
     sendPluginCommand = vi.fn(async () => {});
     const transport: OpenProtocolTransport = {
       getClientId: () => clientId,
@@ -216,7 +212,7 @@ describe("OpenProtocolManager", () => {
 
   it("ignores inbound payloads beyond the protocol byte limit", async () => {
     await manager.handlePluginCommand(makeCmd({
-      data: JSON.stringify({ v: 1, action: "query", padding: "中".repeat(MAX_PAYLOAD_BYTES / 2) }),
+      data: JSON.stringify({ v: 1, action: "query", padding: "x".repeat(MAX_PAYLOAD_BYTES) }),
     }));
     expect(sendPluginCommand).not.toHaveBeenCalled();
   });

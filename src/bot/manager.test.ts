@@ -9,9 +9,7 @@ import { getDefaultConfig, loadConfig, saveConfig, type BotConfig } from "../dat
 import type { Logger } from "../logger.js";
 import type { MusicProvider } from "../music/provider.js";
 import type { AvatarStore } from "../data/avatars.js";
-import type { SpotifyOAuth } from "../music/spotify/spotify-oauth.js";
 
-// removeBot only calls logger.info; provide the full shape it could touch.
 const stubLogger = {
   info() {},
   warn() {},
@@ -36,17 +34,15 @@ describe("BotManager.removeBot — guest scope pruning", () => {
     db = createDatabase(":memory:");
     const permissions = createPermissionStore(db.db);
     saveConfig(configPath, config);
-    return new BotManager(
-      {} as unknown as MusicProvider,
-      {} as unknown as MusicProvider,
-      {} as unknown as MusicProvider,
-      db,
+    return new BotManager({
+      youtubeProvider: { platform: "youtube" } as unknown as MusicProvider,
+      database: db,
       config,
-      stubLogger,
-      {} as unknown as AvatarStore,
+      logger: stubLogger,
+      avatarStore: { read: () => null } as unknown as AvatarStore,
       permissions,
-      configPath
-    );
+      configPath,
+    });
   }
 
   afterEach(() => {
@@ -70,7 +66,6 @@ describe("BotManager.removeBot — guest scope pruning", () => {
     await manager.removeBot("botA");
 
     expect(config.guestMode.bots).toEqual(["botB"]);
-    // Persisted file must also reflect the prune.
     expect(loadConfig(configPath).guestMode.bots).toEqual(["botB"]);
   });
 
@@ -87,12 +82,7 @@ describe("BotManager.removeBot — guest scope pruning", () => {
   });
 });
 
-// --- Spotify OAuth threading (Task 6, C3.1) --------------------------------
-// The single process-wide SpotifyOAuth built in index.ts must reach every bot's
-// SpotifyController: index -> BotManager (trailing positional arg) -> BotInstance
-// -> controller. createBot() builds a REAL (side-effect-free) SpotifyController,
-// so we assert the shared instance surfaces via the controller's getOAuth().
-describe("BotManager — spotifyOAuth threading to bot controllers (C3.1)", () => {
+describe("BotManager — per-bot allow-list persistence and live updates", () => {
   const dirs: string[] = [];
   let db: BotDatabase | undefined;
 
@@ -109,45 +99,68 @@ describe("BotManager — spotifyOAuth threading to bot controllers (C3.1)", () =
     dirs.length = 0;
   });
 
-  it("forwards its shared SpotifyOAuth into a created bot's controller", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tsmusicbot-oauth-thread-"));
+  it("persists allowedGroups and allowedUsers on createBot, updates live via updateBot, and hydrates on loadSavedBots", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tsmusicbot-allowlist-"));
     dirs.push(dir);
     const configPath = join(dir, "config.json");
     const config = getDefaultConfig();
     saveConfig(configPath, config);
     db = createDatabase(":memory:");
     const permissions = createPermissionStore(db.db);
-    const provider = {} as unknown as MusicProvider;
-    const sentinel = {} as unknown as SpotifyOAuth;
 
-    const manager = new BotManager(
-      provider,
-      provider,
-      provider,
-      db,
+    const manager = new BotManager({
+      youtubeProvider: { platform: "youtube" } as unknown as MusicProvider,
+      database: db,
       config,
-      stubLogger,
-      {} as unknown as AvatarStore,
+      logger: stubLogger,
+      avatarStore: { read: () => null } as unknown as AvatarStore,
       permissions,
       configPath,
-      undefined, // localProvider
-      undefined, // kugouProvider
-      undefined, // spotifyProvider
-      join(dir, "spotify"), // spotifyDataDir
-      sentinel, // spotifyOAuth (the single shared instance)
-    );
-
-    const bot = await manager.createBot({
-      name: "b1",
-      serverAddress: "localhost",
-      serverPort: 9987,
-      nickname: "b1",
     });
 
-    // Full chain observed: the manager's single shared instance is the exact
-    // one the per-bot controller now owns (getOAuth() returns it unchanged).
-    expect(bot.getSpotifyController().getOAuth()).toBe(sentinel);
+    const bot = await manager.createBot({
+      name: "Music Bot 1",
+      serverAddress: "127.0.0.1",
+      serverPort: 9987,
+      nickname: "MusicBot",
+      allowedGroups: [6, 12],
+      allowedUsers: ["  uid-alice=  ", "uid-bob="],
+    });
+
+    expect(bot.getAllowedGroups()).toEqual([6, 12]);
+    expect(bot.getAllowedUsers()).toEqual(["uid-alice=", "uid-bob="]);
+    expect(manager.getBotConfig(bot.id)).toMatchObject({
+      allowedGroups: [6, 12],
+      allowedUsers: ["uid-alice=", "uid-bob="],
+    });
+
+    manager.updateBot(bot.id, {
+      allowedGroups: [9],
+      allowedUsers: ["uid-carol="],
+    });
+
+    expect(bot.getAllowedGroups()).toEqual([9]);
+    expect(bot.getAllowedUsers()).toEqual(["uid-carol="]);
+    expect(manager.getBotConfig(bot.id)).toMatchObject({
+      allowedGroups: [9],
+      allowedUsers: ["uid-carol="],
+    });
 
     bot.disconnect();
+
+    const manager2 = new BotManager({
+      youtubeProvider: { platform: "youtube" } as unknown as MusicProvider,
+      database: db,
+      config,
+      logger: stubLogger,
+      avatarStore: { read: () => null } as unknown as AvatarStore,
+      permissions,
+      configPath,
+    });
+    await manager2.loadSavedBots();
+    const restored = manager2.getBot(bot.id)!;
+    expect(restored.getAllowedGroups()).toEqual([9]);
+    expect(restored.getAllowedUsers()).toEqual(["uid-carol="]);
+    manager2.shutdown();
   });
 });

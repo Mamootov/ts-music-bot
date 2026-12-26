@@ -52,7 +52,7 @@ export interface OpenProtocolCommandsListAckPayload {
 }
 
 export interface OpenProtocolRuntimeConfig {
-  locale: "zh" | "en";
+  locale: "en";
   commandPrefix: string;
 }
 
@@ -68,37 +68,27 @@ export interface OpenProtocolTransport {
 interface CommandCatalogEntry {
   name: string;
   args?: string;
-  descZh: string;
-  descEn: string;
+  desc: string;
 }
 
 const CORE_COMMAND_CATALOG: readonly CommandCatalogEntry[] = [
-  { name: "play", args: "<歌曲>", descZh: "点歌并立即播放", descEn: "Play song" },
-  { name: "add", args: "<歌曲>", descZh: "添加到队列", descEn: "Add to queue" },
-  { name: "search", args: "<关键词>", descZh: "搜索歌曲", descEn: "Search songs" },
-  { name: "pause", descZh: "暂停播放", descEn: "Pause playback" },
-  { name: "resume", descZh: "恢复播放", descEn: "Resume playback" },
-  { name: "next", descZh: "下一首", descEn: "Next track" },
-  { name: "prev", descZh: "上一首", descEn: "Previous track" },
-  { name: "stop", descZh: "停止并清空队列", descEn: "Stop & clear" },
-  { name: "now", descZh: "当前播放", descEn: "Current track" },
-  { name: "queue", descZh: "查看队列", descEn: "Show queue" },
-  { name: "vol", args: "<0-100>", descZh: "调节音量", descEn: "Set volume" },
-  { name: "mode", args: `<${Object.values(PlayMode).join("|")}>`, descZh: "切换播放模式", descEn: "Set play mode" },
-  { name: "clear", descZh: "清空队列", descEn: "Clear queue" },
-  { name: "remove", args: "<序号>", descZh: "移除指定曲目", descEn: "Remove track" },
-  { name: "playlist", args: "<歌单>", descZh: "导入歌单", descEn: "Load playlist" },
-  { name: "help", descZh: "命令帮助", descEn: "Command help" },
+  { name: "play", args: "<query>", desc: "Play song" },
+  { name: "add", args: "<query>", desc: "Add to queue" },
+  { name: "search", args: "<keyword>", desc: "Search songs" },
+  { name: "pause", desc: "Pause playback" },
+  { name: "resume", desc: "Resume playback" },
+  { name: "next", desc: "Next track" },
+  { name: "prev", desc: "Previous track" },
+  { name: "stop", desc: "Stop & clear" },
+  { name: "now", desc: "Current track" },
+  { name: "queue", desc: "Show queue" },
+  { name: "vol", args: "<0-100>", desc: "Set volume" },
+  { name: "mode", args: `<${Object.values(PlayMode).join("|")}>`, desc: "Set play mode" },
+  { name: "clear", desc: "Clear queue" },
+  { name: "remove", args: "<index>", desc: "Remove track" },
+  { name: "playlist", args: "<id|url>", desc: "Load playlist" },
+  { name: "help", desc: "Command help" },
 ];
-
-const CORE_COMMAND_ARGS_EN: Readonly<Record<string, string>> = {
-  play: "<query>",
-  add: "<query>",
-  search: "<keyword>",
-  vol: "<0-100>",
-  remove: "<index>",
-  playlist: "<id|url>",
-};
 
 function truncateChars(value: string, maxChars: number): string {
   const sanitized = value.replace(/[\u0000-\u001F\u007F]/g, "");
@@ -131,23 +121,21 @@ export function buildIdentityPayloadJson(
   return JSON.stringify(payload);
 }
 
-export function buildOpenProtocolCommands(locale: "zh" | "en"): OpenProtocolCommandSpec[] {
+export function buildOpenProtocolCommands(_locale: "en" = "en"): OpenProtocolCommandSpec[] {
   return CORE_COMMAND_CATALOG.slice(0, MAX_COMMANDS).map((entry) => {
-    const rawArgs = locale === "zh" ? entry.args : (CORE_COMMAND_ARGS_EN[entry.name] ?? entry.args);
-    const rawDesc = locale === "zh" ? entry.descZh : entry.descEn;
     const spec: OpenProtocolCommandSpec = {
       name: truncateChars(entry.name, MAX_CMD_NAME_CHARS),
-      desc: truncateChars(rawDesc, MAX_CMD_DESC_CHARS),
+      desc: truncateChars(entry.desc, MAX_CMD_DESC_CHARS),
     };
-    if (rawArgs) {
-      spec.args = truncateChars(rawArgs, MAX_CMD_ARGS_CHARS);
+    if (entry.args) {
+      spec.args = truncateChars(entry.args, MAX_CMD_ARGS_CHARS);
     }
     return spec;
   });
 }
 
 export function buildCommandsListAckJson(
-  locale: "zh" | "en",
+  locale: "en",
   commandPrefix: string,
 ): string | null {
   if (!isDiscoverablePrefix(commandPrefix)) return null;

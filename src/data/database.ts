@@ -1,14 +1,9 @@
 import Database from "better-sqlite3";
-import { randomUUID } from "node:crypto";
 import { CAPABILITIES, BOTS_ALL } from "./permissions.js";
 import { GUEST_USER_ID, GUEST_USERNAME } from "./users.js";
 import type { QueuedSong } from "../audio/queue.js";
 
-/**
- * Reserved owner id for chat-saved / opt-in-shared queues. A `__`-bracketed
- * literal can never collide with a real WebUI user id (UUIDs), so it cleanly
- * partitions "shared" saved queues from per-user private ones (issue #119).
- */
+/** Reserved owner id for chat-saved / opt-in-shared queues. */
 export const SHARED_QUEUE_OWNER = "__shared__";
 /** Cap per owner (private user OR the shared bucket). */
 export const MAX_SAVED_QUEUES = 50;
@@ -18,7 +13,7 @@ export const MAX_QUEUE_SONGS = 1000;
 /** A stored song is a QueuedSong minus the lazily-resolved `url`. */
 export type StoredSong = Omit<QueuedSong, "url">;
 
-/** Saved-queue row without the (potentially large) songs blob — for list views. */
+/** Saved-queue row without the songs blob — for list views. */
 export interface SavedQueueMeta {
   id: number;
   ownerId: string;
@@ -33,7 +28,7 @@ export interface SavedQueue extends SavedQueueMeta {
   songs: StoredSong[];
 }
 
-/** One-row-per-bot persisted live-queue state (Feature 2, auto-restore). */
+/** One-row-per-bot persisted live-queue state. */
 export interface QueueStateRow {
   botId: string;
   songs: StoredSong[];
@@ -77,6 +72,10 @@ export interface BotInstance {
   /** Password to join the TS server (server password) */
   serverPassword: string;
   identity?: string;
+  /** TeamSpeak Server Group IDs allowed to control this bot via poke. */
+  allowedGroups?: number[];
+  /** TeamSpeak client UIDs explicitly allowed to control this bot via poke. */
+  allowedUsers?: string[];
 }
 
 export interface ProfileConfig {
@@ -97,12 +96,6 @@ export const DEFAULT_PROFILE_CONFIG: ProfileConfig = {
   nowPlayingMsgEnabled: true,
 };
 
-/**
- * Per-bot player settings persisted across restarts (#125): the playback volume
- * and play mode. These reset to defaults on process restart when kept only in
- * memory (AudioPlayer/PlayQueue), so they are stored on the bot_instances row —
- * exactly like the per-bot profile flags — and restored when the bot is (re)built.
- */
 export interface PlayerSettings {
   /** 0-100. */
   volume: number;
@@ -128,54 +121,6 @@ export interface FavoritePlaylist {
   createdAt: string;
 }
 
-/**
- * A music-platform login the ADMIN owns and may hand out to members
- * (`perUserMusicAccounts`, #164 follow-up).
- *
- * Two separate tables, on purpose:
- *   - `music_accounts`  = the pool. Only the admin writes it.
- *   - `music_account_grants` = "member X may use account Y".
- *
- * Keeping grants out of `user_music_cookies` is what makes "self-linked beats
- * admin-granted" possible: a member scanning their own QR code must not
- * silently overwrite (or be overwritten by) an account the admin assigned, and
- * unlinking on the member side must never revoke what the admin granted.
- *
- * `cookie` is server-side only — the API layer masks it before answering.
- */
-export interface MusicAccount {
-  id: string;
-  platform: string;
-  /** Admin-facing name ("网易云-主号"). Members see this instead of a nickname. */
-  label: string;
-  cookie: string;
-  /** Who provided the login; null = imported from the bot's shared login. */
-  ownerId: string | null;
-  /** 0 = any number of grantees, 1 = exclusive (one member at a time). */
-  capacity: number;
-  enabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/** One row of `music_account_grants`, joined with display fields for the UI. */
-export interface MusicAccountGrant {
-  userId: string;
-  username: string;
-  platform: string;
-  accountId: string;
-  accountLabel: string;
-  grantedBy: string;
-  grantedAt: string;
-}
-
-/** An account resolved FOR a user: what provider-scope needs to build a view. */
-export interface GrantedMusicAccount {
-  accountId: string;
-  label: string;
-  cookie: string;
-}
-
 export interface BotDatabase {
   db: Database.Database;
   addPlayHistory(entry: PlayHistoryEntry): void;
@@ -198,68 +143,46 @@ export interface BotDatabase {
   removeFavorite(userId: string, playlistId: string, platform: string): boolean;
   getFavorites(userId: string): FavoritePlaylist[];
   isFavorited(userId: string, playlistId: string, platform: string): boolean;
-  // Per-user music account cookies (#164).
-  getUserMusicCookie(userId: string, platform: string): string | null;
-  setUserMusicCookie(userId: string, platform: string, cookie: string): void;
-  deleteUserMusicCookie(userId: string, platform: string): boolean;
-  /** null when the member never chose; callers treat that as "prefer own". */
-  getUserMusicPreference(userId: string, platform: string): { preferShared: boolean } | null;
-  setUserMusicPreference(userId: string, platform: string, preferShared: boolean): void;
-  // Admin-owned account pool + assignments (#164 follow-up).
-  listMusicAccounts(platform?: string): MusicAccount[];
-  getMusicAccount(id: string): MusicAccount | null;
-  createMusicAccount(input: {
-    platform: string;
-    label: string;
-    cookie: string;
-    ownerId?: string | null;
-    capacity?: number;
-    enabled?: boolean;
-  }): MusicAccount;
-  /**
-   * Partial update; false when the id does not exist or the capacity is too low.
-   *
-   * `platform` is intentionally NOT patchable: grants are keyed by
-   * (userId, platform) while pointing at `accountId`, so moving an account to
-   * another platform would silently orphan every existing assignment (the
-   * grant would still say "netease" while the account says "qq"). Re-create the
-   * account instead — that path preserves the invariant.
-   */
-  updateMusicAccount(
-    id: string,
-    patch: Partial<Pick<MusicAccount, "label" | "cookie" | "capacity" | "enabled">>,
-  ): boolean;
-  /** Removes the account AND every grant pointing at it (FK cascade). */
-  deleteMusicAccount(id: string): boolean;
-  countMusicAccountGrants(accountId: string): number;
-  listMusicAccountGrants(accountId: string): MusicAccountGrant[];
-  /** Every grant, grouped for the admin overview page. */
-  listAllMusicAccountGrants(): MusicAccountGrant[];
-  /**
-   * Assign `accountId` to `userId`, enforcing enabled/capacity in ONE
-   * transaction so two concurrent assignments cannot both pass the capacity
-   * check and overshoot an exclusive account.
-   */
-  assignMusicAccount(
-    userId: string,
-    accountId: string,
-    grantedBy: string,
-  ):
-    | { ok: true; replacedAccountId: string | null }
-    | { ok: false; reason: "not_found" | "disabled" | "exclusive" | "full" };
-  deleteMusicAccountGrant(userId: string, platform: string, accountId: string): boolean;
-  /** The account an admin assigned to `userId`, or null. Disabled accounts are skipped. */
-  getGrantedMusicAccount(userId: string, platform: string): GrantedMusicAccount | null;
-  // Saved queues (Feature 1) — upsert by (ownerId, name), capped.
   saveQueue(ownerId: string, name: string, songs: StoredSong[]): SavedQueue;
   listSavedQueues(ownerId: string, includeShared: boolean): SavedQueueMeta[];
   getSavedQueue(id: number): SavedQueue | null;
   deleteSavedQueue(id: number): boolean;
-  // Live-queue persistence (Feature 2) — one row per bot.
   saveQueueState(state: QueueStateRow): void;
   getQueueState(botId: string): QueueStateRow | null;
   clearQueueState(botId: string): void;
   close(): void;
+}
+
+export function normalizeAllowedGroups(input: unknown): number[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<number>();
+  for (const item of input) {
+    if (typeof item === "number" && Number.isInteger(item) && item >= 0) {
+      seen.add(item);
+    }
+  }
+  return [...seen];
+}
+
+export function normalizeAllowedUsers(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  for (const item of input) {
+    if (typeof item === "string") {
+      const trimmed = item.trim();
+      if (trimmed) seen.add(trimmed);
+    }
+  }
+  return [...seen];
+}
+
+function parseJsonArray<T>(raw: unknown, normalizer: (input: unknown) => T[]): T[] {
+  if (typeof raw !== "string") return [];
+  try {
+    return normalizer(JSON.parse(raw));
+  } catch {
+    return [];
+  }
 }
 
 function migrateSchema(db: Database.Database): void {
@@ -280,7 +203,6 @@ function migrateSchema(db: Database.Database): void {
   if (!names.includes("channelId")) {
     db.exec("ALTER TABLE bot_instances ADD COLUMN channelId TEXT NOT NULL DEFAULT ''");
   }
-  // Profile feature flags
   const profileCols = [
     "profile_avatar_enabled",
     "profile_description_enabled",
@@ -297,14 +219,17 @@ function migrateSchema(db: Database.Database): void {
   if (!names.includes("custom_avatar_path")) {
     db.exec("ALTER TABLE bot_instances ADD COLUMN custom_avatar_path TEXT");
   }
-  // Per-bot persisted player settings (#125): volume + play mode. Defaults match
-  // AudioPlayer/PlayQueue's in-memory defaults so pre-existing rows keep behaving
-  // exactly as before until the user changes them.
   if (!names.includes("volume")) {
     db.exec("ALTER TABLE bot_instances ADD COLUMN volume INTEGER NOT NULL DEFAULT 75");
   }
   if (!names.includes("play_mode")) {
     db.exec("ALTER TABLE bot_instances ADD COLUMN play_mode TEXT NOT NULL DEFAULT 'seq'");
+  }
+  if (!names.includes("allowed_groups")) {
+    db.exec("ALTER TABLE bot_instances ADD COLUMN allowed_groups TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!names.includes("allowed_users")) {
+    db.exec("ALTER TABLE bot_instances ADD COLUMN allowed_users TEXT NOT NULL DEFAULT '[]'");
   }
 
   const userColumns = db.prepare("PRAGMA table_info(users)").all() as Array<{ name: string }>;
@@ -324,9 +249,6 @@ function migrateSchema(db: Database.Database): void {
   if (!historyColNames.includes("requestedBy")) {
     db.exec("ALTER TABLE play_history ADD COLUMN requestedBy TEXT NOT NULL DEFAULT ''");
   }
-
-  // NULL retains legacy order by row id. Updated rows have their own order,
-  // independent of clock adjustments or two plays sharing a millisecond.
   if (!historyColNames.includes("lastPlayedOrder")) {
     db.exec("ALTER TABLE play_history ADD COLUMN lastPlayedOrder INTEGER");
   }
@@ -368,6 +290,8 @@ function initTables(db: Database.Database): void {
       serverPassword TEXT NOT NULL DEFAULT '',
       volume INTEGER NOT NULL DEFAULT 75,
       play_mode TEXT NOT NULL DEFAULT 'seq',
+      allowed_groups TEXT NOT NULL DEFAULT '[]',
+      allowed_users TEXT NOT NULL DEFAULT '[]',
       identity TEXT
     );
 
@@ -462,15 +386,6 @@ function initTables(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_saved_queues_ownerId ON saved_queues(ownerId);
 
-    CREATE TABLE IF NOT EXISTS smart_playlists (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      botId TEXT NOT NULL REFERENCES bot_instances(id) ON DELETE CASCADE,
-      userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      rule TEXT NOT NULL,
-      UNIQUE (botId, userId, name)
-    );
-
     CREATE TABLE IF NOT EXISTS room_settings (
       botId TEXT PRIMARY KEY REFERENCES bot_instances(id) ON DELETE CASCADE,
       fairQueue INTEGER NOT NULL DEFAULT 0,
@@ -487,74 +402,9 @@ function initTables(db: Database.Database): void {
       fmPlatform   TEXT NOT NULL DEFAULT '',
       updatedAt    TEXT NOT NULL DEFAULT (datetime('now'))
     );
-
-    -- A web user's own music-platform login (#164), used for their personal
-    -- FM instead of the bot's shared account. Secret: never sent to clients.
-    CREATE TABLE IF NOT EXISTS user_music_cookies (
-      userId    TEXT NOT NULL,
-      platform  TEXT NOT NULL,
-      cookie    TEXT NOT NULL,
-      updatedAt TEXT NOT NULL DEFAULT (datetime('now')),
-      PRIMARY KEY (userId, platform),
-      FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
-    );
-
-    -- Which login a member wants to use for a platform (#164 follow-up).
-    -- preferShared = 1 means "ignore my own / assigned account and play
-    -- through the bot's shared login", which is how someone whose own account
-    -- has no membership still gets to play paid tracks. Default 0 keeps the
-    -- privacy-first behaviour (own account wins).
-    CREATE TABLE IF NOT EXISTS user_music_prefs (
-      userId       TEXT NOT NULL,
-      platform     TEXT NOT NULL,
-      preferShared INTEGER NOT NULL DEFAULT 0,
-      updatedAt    TEXT NOT NULL DEFAULT (datetime('now')),
-      PRIMARY KEY (userId, platform),
-      FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
-    );
-
-    -- Admin-owned music logins that can be handed out to members (#164
-    -- follow-up). Separate from user_music_cookies so a member's own QR login
-    -- and an admin's assignment never overwrite each other.
-    CREATE TABLE IF NOT EXISTS music_accounts (
-      id        TEXT PRIMARY KEY,
-      platform  TEXT NOT NULL,
-      label     TEXT NOT NULL,
-      cookie    TEXT NOT NULL,
-      ownerId   TEXT,
-      capacity  INTEGER NOT NULL DEFAULT 0,
-      enabled   INTEGER NOT NULL DEFAULT 1,
-      createdAt TEXT NOT NULL DEFAULT (datetime('now')),
-      updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE INDEX IF NOT EXISTS idx_music_accounts_platform ON music_accounts(platform);
-
-    -- "member X may use account Y". PK (userId, platform) = at most one
-    -- assigned account per platform per member; assigning another replaces it.
-    -- accountId cascade keeps a deleted account from leaving dangling grants.
-    CREATE TABLE IF NOT EXISTS music_account_grants (
-      userId    TEXT NOT NULL,
-      platform  TEXT NOT NULL,
-      accountId TEXT NOT NULL,
-      grantedBy TEXT NOT NULL,
-      grantedAt TEXT NOT NULL DEFAULT (datetime('now')),
-      PRIMARY KEY (userId, platform),
-      FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
-      FOREIGN KEY (accountId) REFERENCES music_accounts(id) ON DELETE CASCADE
-    );
-    CREATE INDEX IF NOT EXISTS idx_music_account_grants_accountId
-      ON music_account_grants(accountId);
   `);
 }
 
-/**
- * One-time backfill: existing `member` users created before the
- * account-permissions feature are granted full access (all 5 capabilities +
- * the `bots.all` marker), exactly once per database. Admins are skipped (they
- * bypass permission checks). New members created after this runs are not
- * affected — they get the basic tier via POST /api/users. A marker row in
- * `schema_meta` makes this idempotent.
- */
 export function backfillMemberPermissions(db: Database.Database): void {
   db.exec(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT)`);
   const done = db.prepare("SELECT value FROM schema_meta WHERE key = 'perm_backfill_done'").get();
@@ -571,21 +421,29 @@ export function backfillMemberPermissions(db: Database.Database): void {
   tx();
 }
 
-/**
- * Ensure the reserved guest principal exists. Idempotent via the PK on
- * `users.id`. This row only backs login-less guest sessions; it is excluded
- * from countUsers()/listUsers() so it never interferes with first-run setup
- * or the user-management UI, and holds an unusable password hash.
- */
 export function ensureGuestUser(db: Database.Database): void {
   const now = Date.now();
   db.prepare(
     "INSERT OR IGNORE INTO users (id, username, passwordHash, createdAt, updatedAt, role) VALUES (?, ?, '!', ?, ?, 'guest')"
   ).run(GUEST_USER_ID, GUEST_USERNAME, now, now);
+
+  const existing = db
+    .prepare("SELECT username FROM users WHERE id = ? AND role = 'guest'")
+    .get(GUEST_USER_ID) as { username: string } | undefined;
+  if (existing && existing.username !== GUEST_USERNAME) {
+    const collision = db
+      .prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE AND id != ?")
+      .get(GUEST_USERNAME, GUEST_USER_ID);
+    if (!collision) {
+      db.prepare("UPDATE users SET username = ?, updatedAt = ? WHERE id = ? AND role = 'guest'").run(
+        GUEST_USERNAME,
+        now,
+        GUEST_USER_ID,
+      );
+    }
+  }
 }
 
-// Keep provider IDs separate from inferred identity. A blank ID with too
-// little metadata remains an independent history entry.
 function historySongKey(prefix = ""): string {
   return `CASE
     WHEN TRIM(${prefix}songId) <> '' THEN json_array('id', ${prefix}songId)
@@ -599,16 +457,10 @@ function historyOrder(prefix = ""): string {
 }
 
 const historyFields = ["songName", "artist", "album", "coverUrl", "requestedBy"] as const;
-type HistoryField = typeof historyFields[number];
+type HistoryField = (typeof historyFields)[number];
 
-function hasHistoryValue(field: HistoryField, value: string, platform: string): string {
-  const nonempty = `TRIM(${value}) <> ''`;
-  // Kugou uses these placeholders when the lookup returns only a track ID.
-  if (field === "songName" || field === "artist") {
-    const placeholder = field === "songName" ? "未知歌曲" : "未知歌手";
-    return `${nonempty} AND (${platform} <> 'kugou' OR ${value} <> '${placeholder}')`;
-  }
-  return nonempty;
+function hasHistoryValue(_field: HistoryField, value: string): string {
+  return `TRIM(${value}) <> ''`;
 }
 
 export function createDatabase(dbPath: string): BotDatabase {
@@ -638,7 +490,7 @@ export function createDatabase(dbPath: string): BotDatabase {
   const refreshHistory = db.prepare(`
     UPDATE play_history SET playedAt = ${now}, lastPlayedOrder = @order,
       duration = CASE WHEN @duration > 0 THEN @duration ELSE duration END,
-      ${historyFields.map(field => `${field} = CASE WHEN ${hasHistoryValue(field, `@${field}`, "@platform")} THEN @${field} ELSE ${field} END`).join(",\n      ")}
+      ${historyFields.map(field => `${field} = CASE WHEN ${hasHistoryValue(field, `@${field}`)} THEN @${field} ELSE ${field} END`).join(",\n      ")}
     WHERE id = @id
   `);
   const addHistory = db.transaction((record: PlayHistoryEntry) => {
@@ -650,15 +502,13 @@ export function createDatabase(dbPath: string): BotDatabase {
     else insertHistory.run(values);
   });
 
-  // Legacy plays stay on disk. Show the newest row of each group, borrowing
-  // useful fields from older plays when the newest row contains only a stub.
   const sameSong = (a: string, b: string) =>
     `${a}.botId = ${b}.botId AND ${a}.platform = ${b}.platform AND ${historySongKey(`${a}.`)} = ${historySongKey(`${b}.`)}`;
   const projectedFields = historyFields.map(field => `
-    CASE WHEN ${hasHistoryValue(field, `latest.${field}`, "latest.platform")} THEN latest.${field}
+    CASE WHEN ${hasHistoryValue(field, `latest.${field}`)} THEN latest.${field}
       ELSE COALESCE((
         SELECT previous.${field} FROM play_history AS previous
-        WHERE ${sameSong("previous", "latest")} AND ${hasHistoryValue(field, `previous.${field}`, "previous.platform")}
+        WHERE ${sameSong("previous", "latest")} AND ${hasHistoryValue(field, `previous.${field}`)}
         ORDER BY ${historyOrder("previous.")} DESC, previous.id DESC LIMIT 1
       ), latest.${field}) END AS ${field}`);
   const selectHistory = db.prepare(`
@@ -682,8 +532,8 @@ export function createDatabase(dbPath: string): BotDatabase {
   const deleteHistoryAll = db.prepare("DELETE FROM play_history WHERE botId = ?");
 
   const upsertInstance = db.prepare(`
-    INSERT INTO bot_instances (id, name, serverAddress, serverPort, nickname, defaultChannel, channelId, channelPassword, autoStart, serverProtocol, ts6ApiKey, serverPassword, identity)
-    VALUES (@id, @name, @serverAddress, @serverPort, @nickname, @defaultChannel, @channelId, @channelPassword, @autoStart, @serverProtocol, @ts6ApiKey, @serverPassword, @identity)
+    INSERT INTO bot_instances (id, name, serverAddress, serverPort, nickname, defaultChannel, channelId, channelPassword, autoStart, serverProtocol, ts6ApiKey, serverPassword, identity, allowed_groups, allowed_users)
+    VALUES (@id, @name, @serverAddress, @serverPort, @nickname, @defaultChannel, @channelId, @channelPassword, @autoStart, @serverProtocol, @ts6ApiKey, @serverPassword, @identity, @allowedGroups, @allowedUsers)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
       serverAddress = excluded.serverAddress,
@@ -696,11 +546,12 @@ export function createDatabase(dbPath: string): BotDatabase {
       serverProtocol = excluded.serverProtocol,
       ts6ApiKey = excluded.ts6ApiKey,
       serverPassword = excluded.serverPassword,
-      identity = excluded.identity
+      identity = excluded.identity,
+      allowed_groups = excluded.allowed_groups,
+      allowed_users = excluded.allowed_users
   `);
 
   const selectInstances = db.prepare(`SELECT * FROM bot_instances`);
-
   const deleteInstance = db.prepare(`DELETE FROM bot_instances WHERE id = ?`);
 
   const selectProfileConfig = db.prepare(`
@@ -734,155 +585,17 @@ export function createDatabase(dbPath: string): BotDatabase {
     INSERT INTO favorite_playlists (userId, platform, playlistId, name, coverUrl, songCount)
     VALUES (@userId, @platform, @playlistId, @name, @coverUrl, @songCount)
   `);
-
   const deleteFavorite = db.prepare(`
     DELETE FROM favorite_playlists WHERE userId = ? AND playlistId = ? AND platform = ?
   `);
-
   const selectFavorites = db.prepare(`
     SELECT id, userId, platform, playlistId, name, coverUrl, songCount, createdAt
     FROM favorite_playlists WHERE userId = ? ORDER BY createdAt DESC
   `);
-
   const checkFavorited = db.prepare(`
     SELECT 1 FROM favorite_playlists WHERE userId = ? AND playlistId = ? AND platform = ?
   `);
 
-  const selectUserMusicCookie = db.prepare(
-    `SELECT cookie FROM user_music_cookies WHERE userId = ? AND platform = ?`,
-  );
-  const upsertUserMusicCookie = db.prepare(`
-    INSERT INTO user_music_cookies (userId, platform, cookie) VALUES (?, ?, ?)
-    ON CONFLICT(userId, platform) DO UPDATE SET cookie = excluded.cookie, updatedAt = datetime('now')
-  `);
-  const deleteUserMusicCookieStmt = db.prepare(
-    `DELETE FROM user_music_cookies WHERE userId = ? AND platform = ?`,
-  );
-
-  const selectUserMusicPref = db.prepare(
-    `SELECT preferShared FROM user_music_prefs WHERE userId = ? AND platform = ?`,
-  );
-  const upsertUserMusicPref = db.prepare(`
-    INSERT INTO user_music_prefs (userId, platform, preferShared) VALUES (?, ?, ?)
-    ON CONFLICT(userId, platform) DO UPDATE SET preferShared = excluded.preferShared, updatedAt = datetime('now')
-  `);
-
-  // ---- Admin-owned account pool (#164 follow-up) -------------------------
-  const MUSIC_ACCOUNT_GRANT_SELECT = `
-    SELECT g.userId, COALESCE(u.username, g.userId) AS username, g.platform,
-           g.accountId, a.label AS accountLabel, g.grantedBy, g.grantedAt
-    FROM music_account_grants g
-    JOIN music_accounts a ON a.id = g.accountId
-    LEFT JOIN users u ON u.id = g.userId`;
-
-  const selectMusicAccount = db.prepare(`SELECT * FROM music_accounts WHERE id = ?`);
-  const selectMusicAccountsAll = db.prepare(
-    `SELECT * FROM music_accounts ORDER BY platform ASC, createdAt ASC`,
-  );
-  const selectMusicAccountsByPlatform = db.prepare(
-    `SELECT * FROM music_accounts WHERE platform = ? ORDER BY createdAt ASC`,
-  );
-  const insertMusicAccount = db.prepare(`
-    INSERT INTO music_accounts (id, platform, label, cookie, ownerId, capacity, enabled)
-    VALUES (@id, @platform, @label, @cookie, @ownerId, @capacity, @enabled)
-  `);
-  const updateMusicAccountStmt = db.prepare(`
-    UPDATE music_accounts
-    SET platform = @platform, label = @label, cookie = @cookie,
-        capacity = @capacity, enabled = @enabled, updatedAt = datetime('now')
-    WHERE id = @id
-      AND (@capacity = 0 OR @capacity >= (
-        SELECT COUNT(*) FROM music_account_grants WHERE accountId = @id
-      ))
-  `);
-  const deleteMusicAccountStmt = db.prepare(`DELETE FROM music_accounts WHERE id = ?`);
-  const countGrantsByAccount = db.prepare(
-    `SELECT COUNT(*) AS c FROM music_account_grants WHERE accountId = ?`,
-  );
-  const selectGrantsByAccount = db.prepare(
-    `${MUSIC_ACCOUNT_GRANT_SELECT} WHERE g.accountId = ? ORDER BY username ASC`,
-  );
-  const selectGrantsAll = db.prepare(
-    `${MUSIC_ACCOUNT_GRANT_SELECT} ORDER BY g.platform ASC, username ASC`,
-  );
-  const upsertGrantStmt = db.prepare(`
-    INSERT INTO music_account_grants (userId, platform, accountId, grantedBy)
-    VALUES (?, ?, ?, ?)
-    ON CONFLICT(userId, platform) DO UPDATE SET
-      accountId = excluded.accountId,
-      grantedBy = excluded.grantedBy,
-      grantedAt = datetime('now')
-  `);
-  const deleteGrantStmt = db.prepare(
-    `DELETE FROM music_account_grants WHERE userId = ? AND platform = ? AND accountId = ?`,
-  );
-  // A disabled account is invisible to the resolver, so switching it off is an
-  // instant, reversible rollback for everyone holding it (shared login returns).
-  const selectGrantedAccount = db.prepare(`
-    SELECT a.id AS accountId, a.label, a.cookie
-    FROM music_account_grants g
-    JOIN music_accounts a ON a.id = g.accountId
-    WHERE g.userId = ? AND g.platform = ? AND a.enabled = 1
-  `);
-
-  const rowToMusicAccount = (r: Record<string, unknown>): MusicAccount => ({
-    id: String(r.id),
-    platform: String(r.platform),
-    label: String(r.label),
-    cookie: String(r.cookie),
-    ownerId: r.ownerId === null || r.ownerId === undefined ? null : String(r.ownerId),
-    capacity: Number(r.capacity ?? 0),
-    enabled: Number(r.enabled ?? 1) === 1,
-    createdAt: String(r.createdAt ?? ""),
-    updatedAt: String(r.updatedAt ?? ""),
-  });
-
-  const selectGrantForUser = db.prepare(
-    `SELECT accountId FROM music_account_grants WHERE userId = ? AND platform = ?`,
-  );
-
-  /** Row → object lookup shared by the read/update paths (no `this` reliance). */
-  const getAccountById = (id: string): MusicAccount | null => {
-    const row = selectMusicAccount.get(id) as Record<string, unknown> | undefined;
-    return row ? rowToMusicAccount(row) : null;
-  };
-
-  /**
-   * Capacity check + grant write in ONE transaction. Reading the holder count
-   * outside the write would let two admins assigning simultaneously both pass
-   * the check and overshoot an exclusive account.
-   */
-  const assignMusicAccountTx = db.transaction(
-    (
-      userId: string,
-      accountId: string,
-      grantedBy: string,
-    ):
-      | { ok: true; replacedAccountId: string | null }
-      | { ok: false; reason: "not_found" | "disabled" | "exclusive" | "full" } => {
-      const row = selectMusicAccount.get(accountId) as Record<string, unknown> | undefined;
-      if (!row) return { ok: false, reason: "not_found" };
-      const account = rowToMusicAccount(row);
-      if (!account.enabled) return { ok: false, reason: "disabled" };
-
-      const existing = selectGrantForUser.get(userId, account.platform) as
-        | { accountId: string }
-        | undefined;
-      // Re-assigning the SAME account is a no-op, not a capacity conflict.
-      if (existing?.accountId === account.id) return { ok: true, replacedAccountId: null };
-      const replacedAccountId = existing ? existing.accountId : null;
-
-      const { c } = countGrantsByAccount.get(account.id) as { c: number };
-      if (account.capacity === 1 && c >= 1) return { ok: false, reason: "exclusive" };
-      if (account.capacity > 1 && c >= account.capacity) return { ok: false, reason: "full" };
-
-      upsertGrantStmt.run(userId, account.platform, account.id, grantedBy);
-      return { ok: true, replacedAccountId };
-    },
-  );
-
-  // A corrupt/hand-edited songs blob must never throw into a route or the
-  // restore path — degrade to an empty list instead.
   const parseSongs = (raw: string): StoredSong[] => {
     try {
       const v = JSON.parse(raw);
@@ -946,7 +659,6 @@ export function createDatabase(dbPath: string): BotDatabase {
     db,
 
     addPlayHistory(record) {
-      // Reserve the write lock before looking up the representative and order.
       addHistory.immediate(record);
     },
 
@@ -955,7 +667,6 @@ export function createDatabase(dbPath: string): BotDatabase {
     },
 
     deletePlayHistory(botId, ids) {
-      // Single transaction: either the whole selection goes away or nothing does.
       const remove = db.transaction(() => {
         let deleted = 0;
         for (const id of ids) {
@@ -975,25 +686,45 @@ export function createDatabase(dbPath: string): BotDatabase {
     },
 
     saveBotInstance(instance) {
+      const allowedGroups = normalizeAllowedGroups(instance.allowedGroups);
+      const allowedUsers = normalizeAllowedUsers(instance.allowedUsers);
       upsertInstance.run({
-        ...instance,
+        id: instance.id,
+        name: instance.name,
+        serverAddress: instance.serverAddress,
+        serverPort: instance.serverPort,
+        nickname: instance.nickname,
+        defaultChannel: instance.defaultChannel,
+        channelId: instance.channelId,
+        channelPassword: instance.channelPassword,
         autoStart: instance.autoStart ? 1 : 0,
+        serverProtocol: instance.serverProtocol ?? "",
+        ts6ApiKey: instance.ts6ApiKey ?? "",
+        serverPassword: instance.serverPassword ?? "",
         identity: instance.identity ?? null,
+        allowedGroups: JSON.stringify(allowedGroups),
+        allowedUsers: JSON.stringify(allowedUsers),
       });
     },
 
     getBotInstances() {
-      const rows = selectInstances.all() as Array<
-        Omit<BotInstance, "autoStart" | "identity"> & { autoStart: number; identity: string | null }
-      >;
+      const rows = selectInstances.all() as Array<Record<string, unknown>>;
       return rows.map((r) => ({
-        ...r,
-        autoStart: r.autoStart === 1,
-        serverProtocol: r.serverProtocol ?? "",
-        ts6ApiKey: r.ts6ApiKey ?? "",
-        serverPassword: r.serverPassword ?? "",
-        channelId: r.channelId ?? "",
-        identity: r.identity ?? undefined,
+        id: String(r.id),
+        name: String(r.name),
+        serverAddress: String(r.serverAddress),
+        serverPort: Number(r.serverPort),
+        nickname: String(r.nickname),
+        defaultChannel: String(r.defaultChannel ?? ""),
+        channelId: String(r.channelId ?? ""),
+        channelPassword: String(r.channelPassword ?? ""),
+        autoStart: Number(r.autoStart) === 1,
+        serverProtocol: String(r.serverProtocol ?? ""),
+        ts6ApiKey: String(r.ts6ApiKey ?? ""),
+        serverPassword: String(r.serverPassword ?? ""),
+        identity: typeof r.identity === "string" ? r.identity : undefined,
+        allowedGroups: parseJsonArray(r.allowed_groups, normalizeAllowedGroups),
+        allowedUsers: parseJsonArray(r.allowed_users, normalizeAllowedUsers),
       }));
     },
 
@@ -1032,9 +763,6 @@ export function createDatabase(dbPath: string): BotDatabase {
         | { volume: number | null; play_mode: string | null }
         | undefined;
       if (!row) return { ...DEFAULT_PLAYER_SETTINGS };
-      // Coerce/validate: clamp volume to 0-100 and fall back to defaults for any
-      // NULL / out-of-range / unknown value (a hand-edited DB must never feed a
-      // bad value into AudioPlayer.setVolume / PlayQueue.setMode).
       const rawVol = typeof row.volume === "number" ? row.volume : DEFAULT_PLAYER_SETTINGS.volume;
       const volume = Number.isFinite(rawVol)
         ? Math.max(0, Math.min(100, Math.round(rawVol)))
@@ -1052,7 +780,6 @@ export function createDatabase(dbPath: string): BotDatabase {
     },
 
     savePlayMode(botId, playMode) {
-      // Persist only recognized modes so a bad value can never poison the row.
       if (!PLAY_MODES.has(playMode)) return;
       updatePlayMode.run(playMode, botId);
     },
@@ -1083,129 +810,21 @@ export function createDatabase(dbPath: string): BotDatabase {
       return row !== undefined;
     },
 
-    getUserMusicCookie(userId, platform) {
-      const row = selectUserMusicCookie.get(userId, platform) as { cookie: string } | undefined;
-      return row?.cookie ?? null;
-    },
-
-    setUserMusicCookie(userId, platform, cookie) {
-      upsertUserMusicCookie.run(userId, platform, cookie);
-    },
-
-    deleteUserMusicCookie(userId, platform) {
-      return deleteUserMusicCookieStmt.run(userId, platform).changes > 0;
-    },
-
-    getUserMusicPreference(userId, platform) {
-      const row = selectUserMusicPref.get(userId, platform) as
-        | { preferShared: number }
-        | undefined;
-      if (!row) return null;
-      return { preferShared: Number(row.preferShared) === 1 };
-    },
-
-    setUserMusicPreference(userId, platform, preferShared) {
-      upsertUserMusicPref.run(userId, platform, preferShared ? 1 : 0);
-    },
-
-    listMusicAccounts(platform) {
-      const rows = platform
-        ? (selectMusicAccountsByPlatform.all(platform) as Record<string, unknown>[])
-        : (selectMusicAccountsAll.all() as Record<string, unknown>[]);
-      return rows.map(rowToMusicAccount);
-    },
-
-    getMusicAccount(id) {
-      return getAccountById(id);
-    },
-
-    createMusicAccount(input) {
-      const id = randomUUID();
-      insertMusicAccount.run({
-        id,
-        platform: input.platform,
-        label: input.label,
-        cookie: input.cookie,
-        ownerId: input.ownerId ?? null,
-        // Clamped so a negative capacity can never slip through and make the
-        // "exclusive" check behave like "unlimited".
-        capacity: Math.max(0, Math.trunc(input.capacity ?? 0)),
-        enabled: input.enabled === false ? 0 : 1,
-      });
-      // No `this` hop: the factory's returned object can be destructured without
-      // losing the lookup.
-      return getAccountById(id)!;
-    },
-
-    updateMusicAccount(id, patch) {
-      const current = getAccountById(id);
-      if (!current) return false;
-      return updateMusicAccountStmt.run({
-        id,
-        // Platform is immutable (see the interface doc): existing grants are
-        // keyed by the OLD platform and would be orphaned by a move.
-        platform: current.platform,
-        label: patch.label ?? current.label,
-        cookie: patch.cookie ?? current.cookie,
-        capacity:
-          patch.capacity === undefined
-            ? current.capacity
-            : Math.max(0, Math.trunc(patch.capacity)),
-        enabled: (patch.enabled ?? current.enabled) ? 1 : 0,
-      }).changes > 0;
-    },
-
-    deleteMusicAccount(id) {
-      return deleteMusicAccountStmt.run(id).changes > 0;
-    },
-
-    countMusicAccountGrants(accountId) {
-      const row = countGrantsByAccount.get(accountId) as { c: number } | undefined;
-      return row?.c ?? 0;
-    },
-
-    listMusicAccountGrants(accountId) {
-      return selectGrantsByAccount.all(accountId) as MusicAccountGrant[];
-    },
-
-    listAllMusicAccountGrants() {
-      return selectGrantsAll.all() as MusicAccountGrant[];
-    },
-
-    assignMusicAccount(userId, accountId, grantedBy) {
-      return assignMusicAccountTx(userId, accountId, grantedBy);
-    },
-
-    deleteMusicAccountGrant(userId, platform, accountId) {
-      return deleteGrantStmt.run(userId, platform, accountId).changes > 0;
-    },
-
-    getGrantedMusicAccount(userId, platform) {
-      const row = selectGrantedAccount.get(userId, platform) as
-        | { accountId: string; label: string; cookie: string }
-        | undefined;
-      if (!row || !row.cookie.trim()) return null;
-      return { accountId: row.accountId, label: row.label, cookie: row.cookie };
-    },
-
     saveQueue(ownerId, name, songs) {
       if (songs.length > MAX_QUEUE_SONGS) {
-        throw new Error(`保存失败：歌曲数量超过上限 ${MAX_QUEUE_SONGS}`);
+        throw new Error(`Save failed: track count exceeds limit of ${MAX_QUEUE_SONGS}`);
       }
-      // Strip any lazily-resolved url before persisting.
       const stripped: StoredSong[] = songs.map((s) => {
         const { url: _url, ...rest } = s as QueuedSong;
         return rest;
       });
-      // Enforce the per-owner cap only for a NEW name (an overwrite of an
-      // existing saved queue must always be allowed).
       const existing = selectSavedQueueIdByOwnerName.get(ownerId, name) as
         | { id: number }
         | undefined;
       if (!existing) {
         const { c } = countSavedQueues.get(ownerId) as { c: number };
         if (c >= MAX_SAVED_QUEUES) {
-          throw new Error(`保存失败：已保存队列数量超过上限 ${MAX_SAVED_QUEUES}`);
+          throw new Error(`Save failed: saved queue count exceeds limit of ${MAX_SAVED_QUEUES}`);
         }
       }
       upsertSavedQueue.run({

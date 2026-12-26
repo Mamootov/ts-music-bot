@@ -1,14 +1,12 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { BotInstance, COMMAND_DENIED_MESSAGE, spotifyPortsForBotId } from "./instance.js";
+import { BotInstance, COMMAND_DENIED_MESSAGE } from "./instance.js";
 import type { BotInstanceOptions } from "./instance.js";
 import { PlayQueue, PlayMode, type QueuedSong } from "../audio/queue.js";
 import { AudioPlayer } from "../audio/player.js";
 import { createDatabase, SHARED_QUEUE_OWNER } from "../data/database.js";
 import { parseCommand } from "./commands.js";
 import type { TS3TextMessage } from "../ts-protocol/client.js";
-import type { SpotifyController } from "../music/spotify/controller.js";
-import type { SpotifyOAuth } from "../music/spotify/spotify-oauth.js";
 import type { MusicProvider, PlayFailure } from "../music/provider.js";
 import type { BotDatabase } from "../data/database.js";
 import type { AvatarStore } from "../data/avatars.js";
@@ -287,9 +285,12 @@ function makeGateCtx(opts: {
 }) {
   const ctx: any = {
     config: { commandPrefix: "!", commandAliases: {}, adminGroups: opts.adminGroups ?? [] },
+    allowedGroups: [],
+    allowedUsers: [],
     logger: { info: vi.fn(), error: vi.fn() },
     tsClient: {
       sendTextMessage: vi.fn(async () => {}),
+      getClientsInChannel: vi.fn(async () => [{ id: 1 }, { id: 5 }, { id: 12 }, { id: 22 }]),
       getClientServerGroups: vi.fn(async () => {
         if (opts.lookupThrows) throw new Error("query failed");
         return opts.lookupGroups ?? [];
@@ -297,6 +298,9 @@ function makeGateCtx(opts: {
     },
     executeCommand: vi.fn(async () => null),
     isCommandAllowed: (BotInstance.prototype as any).isCommandAllowed,
+    isPrivateMessageAllowed: (BotInstance.prototype as any).isPrivateMessageAllowed,
+    isPokeInvokerAllowed: (BotInstance.prototype as any).isPokeInvokerAllowed,
+    getEffectivePokeGroups: (BotInstance.prototype as any).getEffectivePokeGroups,
     lookupInvokerGroups: (BotInstance.prototype as any).lookupInvokerGroups,
   };
   return ctx;
@@ -376,99 +380,57 @@ describe("BotInstance.handleTextMessage — command permission gate", () => {
   });
 });
 
-describe("BotInstance.getProviderFor — spotify routing", () => {
-  it("getProviderFor routes 'spotify' to the injected spotify provider", () => {
-    const spotify = { platform: "spotify" } as any;
-    const ctx = { spotifyProvider: spotify, neteaseProvider: { platform: "netease" } } as any;
-    expect(BotInstance.prototype.getProviderFor.call(ctx, "spotify" as any)).toBe(spotify);
+describe("BotInstance.getProviderFor — source routing", () => {
+  it("routes youtube, soundcloud, stream, local, and jellyfin to injected providers", () => {
+    const youtube = { platform: "youtube" } as any;
+    const soundcloud = { platform: "soundcloud" } as any;
+    const stream = { platform: "stream" } as any;
+    const local = { platform: "local" } as any;
+    const jellyfin = { platform: "jellyfin" } as any;
+    const ctx = {
+      youtubeProvider: youtube,
+      soundcloudProvider: soundcloud,
+      streamProvider: stream,
+      localProvider: local,
+      jellyfinProvider: jellyfin,
+    } as any;
+    expect(BotInstance.prototype.getProviderFor.call(ctx, "youtube")).toBe(youtube);
+    expect(BotInstance.prototype.getProviderFor.call(ctx, "soundcloud")).toBe(soundcloud);
+    expect(BotInstance.prototype.getProviderFor.call(ctx, "stream")).toBe(stream);
+    expect(BotInstance.prototype.getProviderFor.call(ctx, "local")).toBe(local);
+    expect(BotInstance.prototype.getProviderFor.call(ctx, "jellyfin")).toBe(jellyfin);
   });
 });
-
-// --- Spotify orchestration (Task 7 + Correction C4) ------------------------
-// These drive the REAL prototype methods on a hand-built ctx (the file's
-// established `.call(ctx)` style) and assert the routing DECISIONS. Live audio
-// is not testable here. C4 supersedes the brief where they conflict: switching
-// a URL track -> spotify does NOT call player.stop() (playPcmStream fences the
-// prior ffmpeg internally), and a spotify -> spotify handoff does NOT re-attach
-// the persistent PCM stream (playPcmStream is called ONCE across both tracks).
 
 const resolveAndPlay = BotInstance.prototype.resolveAndPlay as (
   this: unknown,
   song: any,
 ) => Promise<boolean>;
-
-it("re-resolves an active web FM account before fetching more songs", async () => {
-  const old = { platform: "netease", getCookie: () => "old", getPersonalFm: vi.fn(async () => []) };
-  const shared = { platform: "netease", getCookie: () => "shared", getPersonalFm: vi.fn(async () => []) };
-  const context = {
-    isFmMode: true,
-    fmProvider: old,
-    resolveFmProvider: () => shared,
-    logger: { error: vi.fn() },
-  };
-  await (BotInstance.prototype as unknown as { refillFm(): Promise<void> }).refillFm.call(context);
-  expect(old.getPersonalFm).not.toHaveBeenCalled();
-  expect(shared.getPersonalFm).toHaveBeenCalledOnce();
-});
 const setupPlayerEvents = (BotInstance.prototype as any).setupPlayerEvents as (
   this: unknown,
 ) => void;
 const cmdPause = (BotInstance.prototype as any).cmdPause as (this: unknown) => string;
 const cmdResume = (BotInstance.prototype as any).cmdResume as (this: unknown) => string;
-const cmdStop = (BotInstance.prototype as any).cmdStop as (this: unknown) => string;
-const handleOccupancy = (BotInstance.prototype as any).handleOccupancy as (
-  this: unknown,
-  userCount: number,
-) => void;
-const seek = (BotInstance.prototype as any).seek as (this: unknown, seconds: number) => void;
 const playNext = (BotInstance.prototype as any).playNext as (
   this: unknown,
   maxRetries?: number,
 ) => Promise<boolean>;
-const cmdRemove = (BotInstance.prototype as any).cmdRemove as (
-  this: unknown,
-  cmd: any,
-) => Promise<string> | string;
 
-function makeController() {
-  return {
-    ensureStarted: vi.fn(async () => true),
-    playTrack: vi.fn(async () => true),
-    getPcmStream: vi.fn(() => ({ kind: "pcm" } as any)),
-    pause: vi.fn(async () => {}),
-    resume: vi.fn(async () => {}),
-    seek: vi.fn(async () => {}),
-    stop: vi.fn(() => {}),
-    on: vi.fn(),
-  };
-}
 function makePlayer() {
-  // `externalActive` mirrors the real AudioPlayer: playPcmStream attaches the
-  // external stream (true), and both stop() and play() detach it (false). The
-  // re-attach guard reads isExternalActive(), so this must track that state.
-  // `state` mirrors the real player's PlayerState transitions so tests can
-  // observe paused→playing (R3-3): playPcmStream/play → "playing", stop →
-  // "idle", pause → "paused" (only from playing), resume → "playing" (only
-  // from paused). Existing tests never read state, so tracking it is inert
-  // for them.
-  let externalActive = false;
   let state: "idle" | "playing" | "paused" = "idle";
   return {
-    play: vi.fn((..._args: any[]) => { externalActive = false; state = "playing"; }),
-    stop: vi.fn(() => { externalActive = false; state = "idle"; }),
-    playPcmStream: vi.fn((..._args: any[]) => { externalActive = true; state = "playing"; }),
+    play: vi.fn((..._args: any[]) => { state = "playing"; }),
+    stop: vi.fn(() => { state = "idle"; }),
     pause: vi.fn(() => { if (state === "playing") state = "paused"; }),
     resume: vi.fn(() => { if (state === "paused") state = "playing"; }),
     seek: vi.fn(),
-    isExternalActive: vi.fn(() => externalActive),
     getState: vi.fn(() => state),
   };
 }
+
 function makeResolveCtx(opts: {
-  controller: ReturnType<typeof makeController>;
   player: ReturnType<typeof makePlayer>;
   url: string;
-  currentSourceIsSpotify?: boolean;
 }) {
   return {
     connected: true,
@@ -477,26 +439,25 @@ function makeResolveCtx(opts: {
     voteSkipUsers: new Set<string>(),
     queue: { current: vi.fn(() => null) },
     autoPaused: false,
-    currentSourceIsSpotify: opts.currentSourceIsSpotify ?? false,
     effectiveDuration: undefined,
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     tsClient: { sendTextMessage: vi.fn(async () => {}) },
     database: { addPlayHistory: vi.fn() },
-    spotifyController: opts.controller,
     player: opts.player,
     playResolvedStream: BotInstance.prototype["playResolvedStream"],
-    getProviderFor: vi.fn(() => ({ getSongUrl: async () => ({ url: opts.url }) })),
+    getProviderFor: vi.fn(() => ({ platform: "youtube", getSongUrl: async () => ({ url: opts.url }) })),
     syncProfileToSong: vi.fn(async () => {}),
     emit: vi.fn(),
   } as any;
 }
-function spotifySong() {
+
+function sampleSong(platform: "youtube" | "soundcloud" | "subsonic" = "youtube") {
   return {
     id: "abc",
     name: "Song",
     artist: "Artist",
     album: "Album",
-    platform: "spotify",
+    platform,
     coverUrl: "c",
     duration: 200,
     url: "",
@@ -505,10 +466,11 @@ function spotifySong() {
 
 it("does not start a track whose URL resolved after the queue was cleared", async () => {
   const player = makePlayer();
-  const song = { ...spotifySong(), platform: "netease" };
-  const ctx = makeResolveCtx({ controller: makeController(), player, url: "" });
+  const song = sampleSong("youtube");
+  const ctx = makeResolveCtx({ player, url: "" });
   ctx.queue.current.mockReturnValue(song);
   ctx.getProviderFor.mockReturnValue({
+    platform: "youtube",
     getSongUrl: async () => {
       ctx.queue.current.mockReturnValue(null);
       return { url: "https://example.com/track" };
@@ -519,13 +481,12 @@ it("does not start a track whose URL resolved after the queue was cleared", asyn
   expect(player.play).not.toHaveBeenCalled();
 });
 
-it.each(["netease", "spotify"])("keeps %s playback successful when saving history fails", async platform => {
+it("keeps playback successful when saving history fails", async () => {
   const player = makePlayer();
-  const url = platform === "spotify" ? "spotify:track:abc" : "https://example.com/track";
-  const ctx = makeResolveCtx({ controller: makeController(), player, url });
+  const ctx = makeResolveCtx({ player, url: "https://example.com/track" });
   ctx.database.addPlayHistory.mockImplementation(() => { throw new Error("Database temporarily unavailable"); });
 
-  expect(await resolveAndPlay.call(ctx, { ...spotifySong(), platform })).toBe(true);
+  expect(await resolveAndPlay.call(ctx, sampleSong("youtube"))).toBe(true);
   expect(player.getState()).toBe("playing");
   expect(ctx.emit).toHaveBeenCalledWith("stateChange");
   expect(ctx.syncProfileToSong).toHaveBeenCalledTimes(1);
@@ -535,10 +496,10 @@ it("advances again when a track ends during a slow profile upload", async () => 
   const player = Object.assign(new EventEmitter(), makePlayer(), {
     getPlaybackSessionId: vi.fn(() => 1),
   });
-  const ctx = makeResolveCtx({ controller: makeController(), player, url: "https://example.com/track" });
+  const ctx = makeResolveCtx({ player, url: "https://example.com/track" });
   const queue = new PlayQueue();
   for (const id of ["previous", "short", "following"]) {
-    queue.add({ ...spotifySong(), id, platform: "netease" });
+    queue.add({ ...sampleSong("youtube"), id });
   }
   queue.play();
   ctx.queue = queue;
@@ -546,7 +507,6 @@ it("advances again when a track ends during a slow profile upload", async () => 
   ctx.resolveAndPlay = resolveAndPlay.bind(ctx);
   ctx.playNext = playNext.bind(ctx);
   ctx.sweepLocalAudio = vi.fn();
-  ctx.spotifyController = Object.assign(new EventEmitter(), { on: EventEmitter.prototype.on });
   const profileStarted = deferred();
   const finishProfile = deferred();
   ctx.syncProfileToSong.mockImplementationOnce(() => {
@@ -569,29 +529,29 @@ it("advances again when a track ends during a slow profile upload", async () => 
 });
 
 it("reports the reason when the next track cannot be started", async () => {
-  const current = { ...spotifySong(), id: "next", platform: "netease" };
+  const current = { ...sampleSong("youtube"), id: "next" };
   const ctx = {
     connected: true,
     queue: { current: () => current },
     playNext: async (_maxRetries: number, report?: (failure: { message: string }) => void) => {
-      report?.({ message: "网易云暂时拒绝播放请求（-460），请稍后重试" });
+      report?.({ message: "yt-dlp is not installed or not found." });
       return false;
     },
   };
   expect(await BotInstance.prototype.skipToNext.call(ctx as unknown as BotInstance)).toEqual({
     ok: false,
-    message: expect.stringContaining("-460"),
+    message: expect.stringContaining("yt-dlp"),
   });
 });
 
 describe("queue advancement after a provider-wide failure", () => {
   it.each([
-    ["netease", "risk_control"],
-    ["kugou", "provider_verification_required"],
+    ["youtube", "ytdlp_missing"],
+    ["soundcloud", "proxy_error"],
   ] as const)("skips queued %s tracks without spending retries for other sources", async (platform, code) => {
     const queue = new PlayQueue();
-    for (let i = 0; i < 8; i++) queue.add({ ...spotifySong(), id: String(i), platform });
-    const available = { ...spotifySong(), id: "available", platform: "qq" as const };
+    for (let i = 0; i < 8; i++) queue.add({ ...sampleSong(platform), id: String(i) });
+    const available = { ...sampleSong("subsonic"), id: "available" };
     queue.add(available);
     const ctx = {
       connected: true,
@@ -599,7 +559,7 @@ describe("queue advancement after a provider-wide failure", () => {
       player: makePlayer(),
       voteSkipUsers: new Set<string>(),
       resolveAndPlay: vi.fn(async (track: QueuedSong, onFailure: (failure: PlayFailure) => void) => {
-        if (track.platform === "qq") return true;
+        if (track.platform === "subsonic") return true;
         onFailure({ platform, songId: track.id, code, message: "Provider unavailable" });
         return false;
       }),
@@ -611,592 +571,6 @@ describe("queue advancement after a provider-wide failure", () => {
     expect(await playNext.call(ctx)).toBe(true);
     expect(ctx.resolveAndPlay.mock.calls.map(([track]) => track.id)).toEqual(["0", "available"]);
     expect(queue.current()?.id).toBe("available");
-  });
-});
-
-describe("BotInstance.resolveAndPlay — Spotify routing (C4)", () => {
-  it("routes a spotify song to controller.playTrack + player.playPcmStream, not player.play", async () => {
-    const controller = makeController();
-    const player = makePlayer();
-    const ctx = makeResolveCtx({ controller, player, url: "spotify:track:abc" });
-
-    const ok = await resolveAndPlay.call(ctx, spotifySong());
-
-    expect(ok).toBe(true);
-    expect(controller.ensureStarted).toHaveBeenCalledTimes(1);
-    expect(controller.playTrack).toHaveBeenCalledWith("spotify:track:abc");
-    expect(player.playPcmStream).toHaveBeenCalledTimes(1);
-    expect(player.playPcmStream.mock.calls[0][0]).toEqual({ kind: "pcm" });
-    expect(player.play).not.toHaveBeenCalled();
-    // C4: playPcmStream fences the prior url-ffmpeg internally — no player.stop().
-    expect(player.stop).not.toHaveBeenCalled();
-    expect(ctx.currentSourceIsSpotify).toBe(true);
-    expect(ctx.database.addPlayHistory).toHaveBeenCalledTimes(1);
-    expect(ctx.emit).toHaveBeenCalledWith("stateChange");
-  });
-
-  it("returns false + sends the Stage-1 fallback when the backend is unavailable", async () => {
-    const controller = makeController();
-    controller.ensureStarted = vi.fn(async () => false);
-    const player = makePlayer();
-    const ctx = makeResolveCtx({ controller, player, url: "spotify:track:abc" });
-
-    const ok = await resolveAndPlay.call(ctx, spotifySong());
-
-    expect(ok).toBe(false);
-    expect(ctx.tsClient.sendTextMessage).toHaveBeenCalledTimes(1);
-    expect(controller.playTrack).not.toHaveBeenCalled();
-    expect(player.playPcmStream).not.toHaveBeenCalled();
-    expect(player.play).not.toHaveBeenCalled();
-  });
-
-  it("attaches the PCM stream once (no player.stop) when switching URL -> spotify", async () => {
-    const controller = makeController();
-    const player = makePlayer();
-    const ctx = makeResolveCtx({
-      controller, player, url: "spotify:track:abc", currentSourceIsSpotify: false,
-    });
-
-    await resolveAndPlay.call(ctx, spotifySong());
-
-    // C4: NO player.stop() on the URL -> spotify transition.
-    expect(player.stop).not.toHaveBeenCalled();
-    expect(player.playPcmStream).toHaveBeenCalledTimes(1);
-  });
-
-  it("does NOT re-attach the stream on a spotify -> spotify handoff (playPcmStream called once across two tracks)", async () => {
-    const controller = makeController();
-    const player = makePlayer();
-    const ctx = makeResolveCtx({
-      controller, player, url: "spotify:track:abc", currentSourceIsSpotify: false,
-    });
-
-    // First spotify track: coming from a URL/idle source -> attach.
-    await resolveAndPlay.call(ctx, spotifySong());
-    expect(ctx.currentSourceIsSpotify).toBe(true);
-    // Second spotify track: go-librespot changes tracks into the SAME FIFO.
-    await resolveAndPlay.call(ctx, spotifySong());
-
-    expect(player.playPcmStream).toHaveBeenCalledTimes(1); // NOT re-attached
-    expect(controller.playTrack).toHaveBeenCalledTimes(2); // both tracks played
-    expect(player.stop).not.toHaveBeenCalled();
-  });
-
-  it("RE-attaches on a spotify -> (command player.stop) -> spotify sequence (does not stay silent)", async () => {
-    // Regression: command paths (cmdPlay/cmdPlaylist/cmdAlbum/cmdFm) call
-    // player.stop() — which DETACHES the external stream — WITHOUT clearing the
-    // currentSourceIsSpotify flag. Gating re-attach on the stale flag skipped
-    // playPcmStream, silencing the next spotify track. We now gate on the
-    // player's actual external state, so the re-attach happens.
-    const controller = makeController();
-    const player = makePlayer();
-    const ctx = makeResolveCtx({
-      controller, player, url: "spotify:track:abc", currentSourceIsSpotify: false,
-    });
-
-    // First spotify track attaches the persistent PCM stream.
-    await resolveAndPlay.call(ctx, spotifySong());
-    expect(player.playPcmStream).toHaveBeenCalledTimes(1);
-    expect(player.isExternalActive()).toBe(true);
-
-    // A command path stops the player (detaches the stream) but leaves the
-    // spotify flag stale-true — exactly the state that used to cause silence.
-    player.stop();
-    expect(player.isExternalActive()).toBe(false);
-    expect(ctx.currentSourceIsSpotify).toBe(true); // flag NOT cleared by stop()
-
-    // Next spotify track MUST re-attach (gate on player external state, not flag).
-    await resolveAndPlay.call(ctx, spotifySong());
-    expect(player.playPcmStream).toHaveBeenCalledTimes(2);
-    expect(player.isExternalActive()).toBe(true);
-  });
-
-  it("returns false + sends the fallback when playTrack resolves false (dead/failed sidecar)", async () => {
-    const controller = makeController();
-    controller.playTrack = vi.fn(async () => false);
-    const player = makePlayer();
-    const ctx = makeResolveCtx({ controller, player, url: "spotify:track:abc" });
-
-    const ok = await resolveAndPlay.call(ctx, spotifySong());
-
-    expect(ok).toBe(false);
-    expect(controller.playTrack).toHaveBeenCalledTimes(1);
-    // Same Stage-1 fallback message as the backend-unavailable path.
-    expect(ctx.tsClient.sendTextMessage).toHaveBeenCalledTimes(1);
-    // Never attach the player to a dead stream.
-    expect(player.playPcmStream).not.toHaveBeenCalled();
-    expect(ctx.currentSourceIsSpotify).toBe(false);
-  });
-
-  it("recovers on mid-session sidecar death: onExternalEnd stops controller+player and clears the flag", async () => {
-    const controller = makeController();
-    const player = makePlayer();
-    const ctx = makeResolveCtx({ controller, player, url: "spotify:track:abc" });
-
-    await resolveAndPlay.call(ctx, spotifySong());
-    expect(ctx.currentSourceIsSpotify).toBe(true);
-    expect(player.playPcmStream).toHaveBeenCalledTimes(1);
-
-    // The sidecar PCM stream EOFs mid-session → fire the wired onExternalEnd.
-    const opts = player.playPcmStream.mock.calls[0][1] as { onExternalEnd?: () => void };
-    expect(typeof opts.onExternalEnd).toBe("function");
-    opts.onExternalEnd!();
-
-    // Recovery: controller torn down (next track rebuilds), player stopped
-    // (drops external mode so the next track re-attaches), flag cleared.
-    expect(controller.stop).toHaveBeenCalledTimes(1);
-    expect(player.stop).toHaveBeenCalledTimes(1);
-    expect(ctx.currentSourceIsSpotify).toBe(false);
-  });
-
-  it("pauses the sidecar and clears the flag when switching to a non-spotify track", async () => {
-    const controller = makeController();
-    const player = makePlayer();
-    const song = { ...spotifySong(), platform: "netease" };
-    const ctx = makeResolveCtx({
-      controller, player, url: "http://cdn/x.mp3", currentSourceIsSpotify: true,
-    });
-
-    const ok = await resolveAndPlay.call(ctx, song);
-
-    expect(ok).toBe(true);
-    expect(controller.pause).toHaveBeenCalledTimes(1);
-    expect(ctx.currentSourceIsSpotify).toBe(false);
-    expect(player.play).toHaveBeenCalledWith("http://cdn/x.mp3", 0, 200);
-    expect(player.playPcmStream).not.toHaveBeenCalled();
-  });
-
-  // R3-3: spotify A playing → pause → skip to spotify B. The persistent PCM
-  // stream stays attached through the pause, so the re-attach gate skips
-  // playPcmStream (which is what sets state='playing'). Without an explicit
-  // resume the player would sit 'paused' and emit silence while the sidecar
-  // decodes B. The reuse path must force the player back to PLAYING.
-  it("resumes the player when skipping from a PAUSED spotify track to another spotify track (R3-3)", async () => {
-    const controller = makeController();
-    const player = makePlayer();
-    const ctx = makeResolveCtx({
-      controller, player, url: "spotify:track:abc", currentSourceIsSpotify: false,
-    });
-
-    // Spotify A starts → PCM stream attached, player playing.
-    await resolveAndPlay.call(ctx, spotifySong());
-    expect(player.getState()).toBe("playing");
-    expect(player.isExternalActive()).toBe(true);
-
-    // User pauses: player paused; the external stream stays attached.
-    player.pause();
-    expect(player.getState()).toBe("paused");
-    expect(player.isExternalActive()).toBe(true);
-
-    // Skip to spotify B via the external-stream-reuse path (playPcmStream skipped).
-    await resolveAndPlay.call(ctx, spotifySong());
-
-    // Player must be PLAYING again (frames would emit), not stuck paused.
-    expect(player.getState()).toBe("playing");
-    // Reuse path — the persistent stream was NOT re-attached.
-    expect(player.playPcmStream).toHaveBeenCalledTimes(1);
-    expect(player.resume).toHaveBeenCalled();
-  });
-
-  // The normal (non-paused) spotify→spotify handoff must be unaffected: resume
-  // on an already-playing player is a no-op, so state stays 'playing'.
-  it("keeps a non-paused spotify→spotify handoff playing (R3-3 no-regression)", async () => {
-    const controller = makeController();
-    const player = makePlayer();
-    const ctx = makeResolveCtx({
-      controller, player, url: "spotify:track:abc", currentSourceIsSpotify: false,
-    });
-
-    await resolveAndPlay.call(ctx, spotifySong());
-    await resolveAndPlay.call(ctx, spotifySong());
-
-    expect(player.getState()).toBe("playing");
-    expect(player.playPcmStream).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("BotInstance.setupPlayerEvents — controller trackEnded wiring", () => {
-  function makeEventCtx(currentPlatform: string) {
-    return {
-      spotifyController: { on: vi.fn() },
-      player: { on: vi.fn() },
-      queue: { current: vi.fn(() => ({ platform: currentPlatform })) },
-      logger: { debug: vi.fn(), error: vi.fn() },
-      playNext: vi.fn(async () => true),
-    } as any;
-  }
-  function trackEndedHandler(ctx: any) {
-    const call = ctx.spotifyController.on.mock.calls.find(
-      (c: any[]) => c[0] === "trackEnded",
-    );
-    expect(call).toBeDefined();
-    return call[1] as (e: any) => void;
-  }
-
-  it("advances via playNext when the current song is spotify", () => {
-    const ctx = makeEventCtx("spotify");
-    setupPlayerEvents.call(ctx);
-    trackEndedHandler(ctx)({ uri: "spotify:track:x", reason: "ended" });
-    expect(ctx.playNext).toHaveBeenCalledTimes(1);
-  });
-
-  it("ignores controller trackEnded when the current song is not spotify", () => {
-    const ctx = makeEventCtx("netease");
-    setupPlayerEvents.call(ctx);
-    trackEndedHandler(ctx)({ uri: "spotify:track:x", reason: "ended" });
-    expect(ctx.playNext).not.toHaveBeenCalled();
-  });
-});
-
-describe("BotInstance transport delegation — spotify current song", () => {
-  function makeCmdCtx(currentPlatform: string) {
-    return {
-      player: { pause: vi.fn(), resume: vi.fn(), stop: vi.fn() },
-      spotifyController: {
-        pause: vi.fn(async () => {}),
-        resume: vi.fn(async () => {}),
-        stop: vi.fn(() => {}),
-      },
-      queue: { current: vi.fn(() => ({ platform: currentPlatform })), clear: vi.fn() },
-      logger: { warn: vi.fn() },
-      emit: vi.fn(),
-      autoPaused: true,
-      currentSourceIsSpotify: true,
-      sweepLocalAudio: vi.fn(),
-      disableFmMode: vi.fn(),
-      profileManager: { onSongChange: vi.fn(async () => {}) },
-    } as any;
-  }
-
-  it("cmdPause delegates to controller.pause when current is spotify", () => {
-    const ctx = makeCmdCtx("spotify");
-    cmdPause.call(ctx);
-    expect(ctx.player.pause).toHaveBeenCalled();
-    expect(ctx.spotifyController.pause).toHaveBeenCalledTimes(1);
-  });
-
-  it("cmdResume delegates to controller.resume when current is spotify", () => {
-    const ctx = makeCmdCtx("spotify");
-    cmdResume.call(ctx);
-    expect(ctx.player.resume).toHaveBeenCalled();
-    expect(ctx.spotifyController.resume).toHaveBeenCalledTimes(1);
-  });
-
-  it("cmdStop stops the sidecar + player and clears the spotify flag", () => {
-    const ctx = makeCmdCtx("spotify");
-    cmdStop.call(ctx);
-    expect(ctx.spotifyController.stop).toHaveBeenCalledTimes(1);
-    expect(ctx.player.stop).toHaveBeenCalledTimes(1);
-    expect(ctx.queue.clear).toHaveBeenCalledTimes(1);
-    expect(ctx.currentSourceIsSpotify).toBe(false);
-  });
-
-  it("does NOT touch the controller when current is not spotify", () => {
-    const ctx = makeCmdCtx("netease");
-    cmdPause.call(ctx);
-    cmdResume.call(ctx);
-    expect(ctx.spotifyController.pause).not.toHaveBeenCalled();
-    expect(ctx.spotifyController.resume).not.toHaveBeenCalled();
-  });
-});
-
-// --- R3-2: removing the currently-playing Spotify track ---------------------
-// queue.remove() of the current index only decrements currentIndex; it never
-// stops the player or sidecar. A spotify track has NO player self-EOF advance
-// path, so leaving the sidecar running while queue.current() is no longer that
-// track wedges the bot in silence. cmdRemove must reconcile: stop the sidecar
-// and advance (or stop cleanly) — but ONLY for a current spotify track.
-describe("BotInstance.cmdRemove — spotify current-track reconciliation (R3-2)", () => {
-  function makeRemoveCtx(opts: {
-    currentIndex: number;
-    currentSourceIsSpotify: boolean;
-    removed: any;
-  }) {
-    return {
-      currentSourceIsSpotify: opts.currentSourceIsSpotify,
-      queue: {
-        getCurrentIndex: vi.fn(() => opts.currentIndex),
-        remove: vi.fn(() => opts.removed),
-      },
-      spotifyController: makeController(),
-      player: makePlayer(),
-      playNext: vi.fn(async () => true),
-      sweepLocalAudio: vi.fn(),
-      emit: vi.fn(),
-      logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() },
-    } as any;
-  }
-
-  it("stops the sidecar and advances when removing the CURRENT spotify track", async () => {
-    const ctx = makeRemoveCtx({
-      currentIndex: 0,
-      currentSourceIsSpotify: true,
-      removed: { name: "A", platform: "spotify" },
-    });
-
-    const reply = await cmdRemove.call(ctx, { args: "1" }); // index 0 == current
-
-    expect(reply).toContain("Removed: A");
-    expect(ctx.spotifyController.stop).toHaveBeenCalledTimes(1);
-    expect(ctx.currentSourceIsSpotify).toBe(false);
-    expect(ctx.player.stop).toHaveBeenCalledTimes(1);
-    // Advance to whatever is now current (or stop cleanly if empty).
-    expect(ctx.playNext).toHaveBeenCalledTimes(1);
-  });
-
-  it("does NOT stop the sidecar when removing a NON-current track", async () => {
-    const ctx = makeRemoveCtx({
-      currentIndex: 0,
-      currentSourceIsSpotify: true,
-      removed: { name: "B", platform: "spotify" },
-    });
-
-    await cmdRemove.call(ctx, { args: "2" }); // index 1 != current (0)
-
-    expect(ctx.spotifyController.stop).not.toHaveBeenCalled();
-    expect(ctx.player.stop).not.toHaveBeenCalled();
-    expect(ctx.playNext).not.toHaveBeenCalled();
-    expect(ctx.currentSourceIsSpotify).toBe(true);
-  });
-
-  it("does NOT stop the sidecar when the current track is NOT spotify (URL self-heals)", async () => {
-    const ctx = makeRemoveCtx({
-      currentIndex: 0,
-      currentSourceIsSpotify: false, // current is a URL track
-      removed: { name: "A", platform: "netease" },
-    });
-
-    await cmdRemove.call(ctx, { args: "1" }); // index 0 == current
-
-    expect(ctx.spotifyController.stop).not.toHaveBeenCalled();
-    expect(ctx.player.stop).not.toHaveBeenCalled();
-    expect(ctx.playNext).not.toHaveBeenCalled();
-  });
-
-  it("returns 'Invalid position' without touching the sidecar on a bad index", async () => {
-    const ctx = makeRemoveCtx({
-      currentIndex: 0,
-      currentSourceIsSpotify: true,
-      removed: null, // queue.remove() rejects the index
-    });
-
-    const reply = await cmdRemove.call(ctx, { args: "9" });
-
-    expect(reply).toBe("Invalid position");
-    expect(ctx.spotifyController.stop).not.toHaveBeenCalled();
-    expect(ctx.playNext).not.toHaveBeenCalled();
-  });
-});
-
-// --- R3-6: queue exhausts on a spotify track --------------------------------
-// playNext's exhausted (non-FM) branch only called player.stop(); it left the
-// sidecar decoding and currentSourceIsSpotify stale — diverging from cmdStop.
-describe("BotInstance.playNext — spotify teardown on queue exhaust (R3-6)", () => {
-  function makeExhaustCtx(opts: { currentSourceIsSpotify: boolean }) {
-    return {
-      connected: true,
-      isAdvancing: false,
-      isFmMode: false,
-      currentSourceIsSpotify: opts.currentSourceIsSpotify,
-      voteSkipUsers: new Set<string>(),
-      queue: { next: vi.fn(() => null), unplayedCount: vi.fn(() => 0) },
-      player: makePlayer(),
-      spotifyController: makeController(),
-      profileManager: { onSongChange: vi.fn(async () => {}) },
-      resolveAndPlay: vi.fn(async () => true),
-      sweepLocalAudio: vi.fn(),
-      emit: vi.fn(),
-      logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() },
-    } as any;
-  }
-
-  it("stops the sidecar and clears the flag when a spotify queue exhausts", async () => {
-    const ctx = makeExhaustCtx({ currentSourceIsSpotify: true });
-
-    const started = await playNext.call(ctx);
-
-    expect(started).toBe(false);
-    expect(ctx.spotifyController.stop).toHaveBeenCalledTimes(1);
-    expect(ctx.currentSourceIsSpotify).toBe(false);
-    expect(ctx.player.stop).toHaveBeenCalledTimes(1);
-  });
-
-  it("does NOT stop the sidecar when a NON-spotify queue exhausts", async () => {
-    const ctx = makeExhaustCtx({ currentSourceIsSpotify: false });
-
-    const started = await playNext.call(ctx);
-
-    expect(started).toBe(false);
-    expect(ctx.spotifyController.stop).not.toHaveBeenCalled();
-    expect(ctx.player.stop).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("BotInstance.handleOccupancy — spotify auto-pause delegation (C4)", () => {
-  function makeOccupancyCtx(currentPlatform: string, state: string) {
-    return {
-      player: { getState: () => state, pause: vi.fn(), resume: vi.fn() },
-      spotifyController: { pause: vi.fn(async () => {}), resume: vi.fn(async () => {}) },
-      queue: { current: vi.fn(() => ({ platform: currentPlatform })) },
-      config: { autoPauseOnEmpty: true },
-      autoPaused: false,
-      logger: { warn: vi.fn() },
-      emit: vi.fn(),
-      _scheduleIdleCheck: vi.fn(),
-      _cancelIdleTimer: vi.fn(),
-    } as any;
-  }
-
-  it("delegates pause to the controller when auto-pausing a spotify track (empty channel)", () => {
-    const ctx = makeOccupancyCtx("spotify", "playing");
-    handleOccupancy.call(ctx, 0);
-    expect(ctx.player.pause).toHaveBeenCalledTimes(1);
-    expect(ctx.spotifyController.pause).toHaveBeenCalledTimes(1);
-    expect(ctx.autoPaused).toBe(true);
-  });
-
-  it("delegates resume to the controller when a listener returns to a spotify track", () => {
-    const ctx = makeOccupancyCtx("spotify", "paused");
-    ctx.autoPaused = true;
-    handleOccupancy.call(ctx, 1);
-    expect(ctx.player.resume).toHaveBeenCalledTimes(1);
-    expect(ctx.spotifyController.resume).toHaveBeenCalledTimes(1);
-    expect(ctx.autoPaused).toBe(false);
-  });
-
-  it("does NOT touch the controller when auto-pausing a non-spotify track", () => {
-    const ctx = makeOccupancyCtx("netease", "playing");
-    handleOccupancy.call(ctx, 0);
-    expect(ctx.player.pause).toHaveBeenCalledTimes(1);
-    expect(ctx.spotifyController.pause).not.toHaveBeenCalled();
-  });
-});
-
-describe("BotInstance.seek — spotify routing (C4)", () => {
-  function makeSeekCtx(currentPlatform: string) {
-    return {
-      queue: { current: vi.fn(() => ({ platform: currentPlatform })) },
-      spotifyController: { seek: vi.fn(async () => {}) },
-      player: { seek: vi.fn() },
-      logger: { warn: vi.fn() },
-    } as any;
-  }
-
-  it("routes seek to the controller for a spotify track, converting seconds -> ms", () => {
-    const ctx = makeSeekCtx("spotify");
-    seek.call(ctx, 30); // 30 seconds
-    // SpotifyController.seek is millisecond-based: 30s -> 30000ms (not 30).
-    expect(ctx.spotifyController.seek).toHaveBeenCalledWith(30000);
-    expect(ctx.player.seek).not.toHaveBeenCalled();
-  });
-
-  it("routes seek to the player (seconds-based) for a non-spotify track", () => {
-    const ctx = makeSeekCtx("netease");
-    seek.call(ctx, 30);
-    expect(ctx.player.seek).toHaveBeenCalledWith(30);
-    expect(ctx.spotifyController.seek).not.toHaveBeenCalled();
-  });
-});
-
-// --- Spotify OAuth threading (Task 6, C3.1) --------------------------------
-// The process-wide shared SpotifyOAuth must reach the SpotifyController via the
-// controller factory. We drive the REAL BotInstance constructor with a fake
-// controller factory that captures its param object, so the thread is observed
-// end-to-end (options.spotifyOAuth -> buildController({ oauth })).
-describe("BotInstance — spotifyOAuth threading to the controller factory (C3.1)", () => {
-  function makeInstanceOptions(over: Partial<BotInstanceOptions> = {}): {
-    options: BotInstanceOptions;
-    captured: { param?: { oauth?: SpotifyOAuth; instanceId?: string } };
-  } {
-    const captured: { param?: { oauth?: SpotifyOAuth; instanceId?: string } } = {};
-    const provider = { platform: "netease" } as unknown as MusicProvider;
-    const logger: any = {
-      info() {}, warn() {}, error() {}, debug() {},
-      child() { return logger; },
-    };
-    const database = {
-      getProfileConfig: () => ({}),
-      getCustomAvatarPath: () => null,
-      getPlayerSettings: () => ({ volume: 75, playMode: "seq" }),
-      saveVolume: () => {},
-      savePlayMode: () => {},
-    } as unknown as BotDatabase;
-    const options: BotInstanceOptions = {
-      id: "bot-oauth-test",
-      name: "OAuthBot",
-      tsOptions: { host: "localhost", port: 9987, queryPort: 10011, nickname: "OAuthBot" } as any,
-      neteaseProvider: provider,
-      qqProvider: provider,
-      bilibiliProvider: provider,
-      youtubeProvider: provider,
-      database,
-      config: { spotify: {} } as unknown as BotConfig,
-      logger,
-      avatarStore: { read: () => null } as unknown as AvatarStore,
-      spotifyControllerFactory: (o) => {
-        captured.param = o;
-        // Only `on` is touched during construction (setupPlayerEvents wires
-        // the "trackEnded" listener); return a minimal fake controller.
-        return { on: () => {} } as unknown as SpotifyController;
-      },
-      ...over,
-    };
-    return { options, captured };
-  }
-
-  it("forwards the injected spotifyOAuth to the controller factory as `oauth`", () => {
-    const sentinel = {} as unknown as SpotifyOAuth;
-    const { options, captured } = makeInstanceOptions({ spotifyOAuth: sentinel });
-    // eslint-disable-next-line no-new
-    new BotInstance(options);
-    expect(captured.param).toBeDefined();
-    expect(captured.param?.oauth).toBe(sentinel);
-  });
-
-  it("leaves the factory `oauth` undefined when no spotifyOAuth is supplied (behavior-unchanged)", () => {
-    const { options, captured } = makeInstanceOptions();
-    // eslint-disable-next-line no-new
-    new BotInstance(options);
-    expect(captured.param).toBeDefined();
-    expect(captured.param?.oauth).toBeUndefined();
-  });
-
-  // R2-5: the bot id must reach the controller as `instanceId` so the backend
-  // derives a UNIQUE Spotify Connect device name (<base>-<id>). Without it two
-  // bots share the process-global deviceName and Connect commands misroute.
-  it("forwards the bot id to the controller factory as `instanceId` (corner-case R2-5)", () => {
-    const { options, captured } = makeInstanceOptions({ id: "bot-xyz" });
-    // eslint-disable-next-line no-new
-    new BotInstance(options);
-    expect(captured.param).toBeDefined();
-    expect(captured.param?.instanceId).toBe("bot-xyz");
-  });
-});
-
-describe("spotifyPortsForBotId — per-bot go-librespot ports (Fix 3)", () => {
-  it("yields the SAME ports for the same bot id (stable across restarts)", () => {
-    const a = spotifyPortsForBotId("bot-alpha");
-    const b = spotifyPortsForBotId("bot-alpha");
-    expect(a).toEqual(b);
-  });
-
-  it("yields DIFFERENT ports for different bot ids", () => {
-    const a = spotifyPortsForBotId("bot-alpha");
-    const b = spotifyPortsForBotId("bot-beta");
-    expect(a.apiPort).not.toBe(b.apiPort);
-    expect(a.callbackPort).not.toBe(b.callbackPort);
-  });
-
-  it("keeps apiPort and callbackPort in disjoint ranges", () => {
-    for (const id of ["bot-alpha", "bot-beta", "x", "a-very-long-bot-identifier-123"]) {
-      const { apiPort, callbackPort } = spotifyPortsForBotId(id);
-      expect(apiPort).toBeGreaterThanOrEqual(3700);
-      expect(apiPort).toBeLessThan(4700);
-      expect(callbackPort).toBeGreaterThanOrEqual(8700);
-      expect(callbackPort).toBeLessThan(9700);
-      // Same offset within each range → the two never collide with each other.
-      expect(callbackPort - apiPort).toBe(5000);
-    }
   });
 });
 
@@ -1284,22 +658,18 @@ describe("BotInstance.cmdMode — persistence (#125)", () => {
 });
 
 describe("BotInstance — restores persisted player settings on construction (#125)", () => {
-  const provider = { platform: "netease" } as unknown as MusicProvider;
+  const provider = { platform: "youtube" } as unknown as MusicProvider;
   function makeOptions(id: string, database: BotDatabase): BotInstanceOptions {
     const logger: any = { info() {}, warn() {}, error() {}, debug() {}, child() { return logger; } };
     return {
       id,
       name: "RestoreBot",
       tsOptions: { host: "localhost", port: 9987, queryPort: 10011, nickname: "RestoreBot" } as any,
-      neteaseProvider: provider,
-      qqProvider: provider,
-      bilibiliProvider: provider,
       youtubeProvider: provider,
       database,
-      config: { spotify: {} } as unknown as BotConfig,
+      config: {} as unknown as BotConfig,
       logger,
       avatarStore: { read: () => null } as unknown as AvatarStore,
-      spotifyControllerFactory: () => ({ on: () => {} } as unknown as SpotifyController),
     };
   }
 
@@ -1370,7 +740,7 @@ describe("BotInstance.cmdLyrics — full lyrics (#116)", () => {
       text: `lyric line ${i}`,
     }));
     const ctx: any = {
-      queue: { current: () => ({ id: "s1", name: "Song", platform: "netease" }) },
+      queue: { current: () => ({ id: "s1", name: "Song", platform: "youtube" }) },
       getProviderFor: () => ({ getLyrics: vi.fn(async () => lyricLines) }),
     };
 
@@ -1384,7 +754,7 @@ describe("BotInstance.cmdLyrics — full lyrics (#116)", () => {
 
   it("returns 'No lyrics available' when the provider has none", async () => {
     const ctx: any = {
-      queue: { current: () => ({ id: "s1", name: "Song", platform: "netease" }) },
+      queue: { current: () => ({ id: "s1", name: "Song", platform: "youtube" }) },
       getProviderFor: () => ({ getLyrics: vi.fn(async () => []) }),
     };
     expect(await cmdLyrics.call(ctx)).toBe("No lyrics available");
@@ -1418,7 +788,7 @@ const isSameSong = (BotInstance.prototype as any).isSameSong;
 const savedQueuesGuard = (BotInstance.prototype as any).savedQueuesGuard;
 
 function song119(id: string) {
-  return { id, name: id, artist: "", album: "", platform: "netease" as const, coverUrl: "", duration: 1 };
+  return { id, name: id, artist: "", album: "", platform: "youtube" as const, coverUrl: "", duration: 1 };
 }
 function makePlayer119() {
   let state: "idle" | "playing" | "paused" = "idle";
@@ -1439,7 +809,6 @@ describe("BotInstance.playSingleSong / playKeepsQueue (#119)", () => {
       player: makePlayer119(),
       withRequester,
       isSameSong,
-      disableFmMode: vi.fn(),
       sweepLocalAudio: vi.fn(),
       resolveAndPlay: vi.fn(async (_song, _onFailure, commitQueue?: () => void) => {
         commitQueue?.();
@@ -1490,7 +859,7 @@ describe("BotInstance.playSingleSong / playKeepsQueue (#119)", () => {
     ctx.player._play();
     ctx.player.getPlaybackSessionId = () => 3;
     ctx.resolveAndPlay.mockImplementation(async (_track: QueuedSong, onFailure?: (failure: PlayFailure) => void) => {
-      onFailure?.({ platform: "netease", songId: id, code: "unknown", message: "No URL" });
+      onFailure?.({ platform: "youtube", songId: id, code: "unknown", message: "No URL" });
       return false;
     });
     const failure = vi.fn();
@@ -1499,7 +868,6 @@ describe("BotInstance.playSingleSong / playKeepsQueue (#119)", () => {
     expect(ctx.queue.current()).toBe(current);
     expect(ctx.queue.list().map((song: QueuedSong) => song.id)).toEqual(["old", "following"]);
     expect(ctx.player.stop).not.toHaveBeenCalled();
-    expect(ctx.disableFmMode).not.toHaveBeenCalled();
     expect(ctx.sweepLocalAudio).not.toHaveBeenCalled();
     expect(failure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: "No URL" }), id === "old");
   });
@@ -1512,9 +880,9 @@ describe("BotInstance.playSingleSong / playKeepsQueue (#119)", () => {
     const player = Object.assign(new EventEmitter(), makePlayer(), {
       resetFailures: vi.fn(), getPlaybackSessionId: () => 1,
     });
-    const ctx = Object.assign(makeResolveCtx({ controller: makeController(), player, url: "" }), {
-      queue, player, withRequester, isSameSong, disableFmMode: vi.fn(),
-      sweepLocalAudio: vi.fn(), spotifyController: new EventEmitter(),
+    const ctx = Object.assign(makeResolveCtx({ player, url: "" }), {
+      queue, player, withRequester, isSameSong,
+      sweepLocalAudio: vi.fn(),
       resumeInterruptedStream: async () => false,
     });
     ctx.playNext = BotInstance.prototype.playNext.bind(ctx);
@@ -1526,7 +894,7 @@ describe("BotInstance.playSingleSong / playKeepsQueue (#119)", () => {
   it("looks up a successful direct play once and commits the queue before status publication", async () => {
     const ctx = makeRealStartCtx();
     const getSongUrl = vi.fn(async () => ({ url: "https://example.test/new.mp3" }));
-    ctx.getProviderFor.mockReturnValue({ platform: "netease", getSongUrl });
+    ctx.getProviderFor.mockReturnValue({ platform: "youtube", getSongUrl });
     ctx.emit.mockImplementation((event: string) => {
       if (event === "stateChange") expect(ctx.queue.current()?.id).toBe("new");
     });
@@ -1550,7 +918,7 @@ describe("BotInstance.playSingleSong / playKeepsQueue (#119)", () => {
       }
       return { url: "https://example.test/following.mp3" };
     });
-    ctx.getProviderFor.mockReturnValue({ platform: "netease", getSongUrl });
+    ctx.getProviderFor.mockReturnValue({ platform: "youtube", getSongUrl });
     const request = playSingleSong.call(ctx, song119("new"));
     await lookupStarted.promise;
     expect(ctx.queue.current()?.id).toBe("old");
@@ -1574,7 +942,6 @@ describe("BotInstance.loadSavedQueue (#119)", () => {
       queue: new PlayQueue(),
       player,
       withRequester,
-      disableFmMode: vi.fn(),
       sweepLocalAudio: vi.fn(),
       resolveAndPlay: vi.fn(async () => { player._play(); return true; }),
       emit: vi.fn(),
@@ -1589,7 +956,6 @@ describe("BotInstance.loadSavedQueue (#119)", () => {
     expect(ctx.queue.list().map((s: any) => s.id)).toEqual(["a", "b"]);
     expect(ctx.queue.current()?.id).toBe("a");
     expect(ctx.queue.current()?.requestedBy).toBe("bob");
-    expect(ctx.disableFmMode).toHaveBeenCalled();
     expect(ctx.resolveAndPlay).toHaveBeenCalled();
     expect(ctx.emit).toHaveBeenCalledWith("stateChange");
   });
@@ -1629,15 +995,15 @@ describe("BotInstance chat save/load/queues (#119)", () => {
     } as any;
   }
 
-  it("replies 此功能未启用 when the feature is disabled", () => {
+  it("replies 'Saved queues are disabled in settings.' when the feature is disabled", () => {
     const ctx = makeCtx(false);
-    expect(cmdSaveQueue.call(ctx, parseCommand("!save night", "!")!)).toBe("此功能未启用");
-    expect(cmdListQueues.call(ctx)).toBe("此功能未启用");
+    expect(cmdSaveQueue.call(ctx, parseCommand("!save night", "!")!)).toBe("Saved queues are disabled in settings.");
+    expect(cmdListQueues.call(ctx)).toBe("Saved queues are disabled in settings.");
   });
 
   it("refuses saving an empty queue", () => {
     const ctx = makeCtx(true);
-    expect(cmdSaveQueue.call(ctx, parseCommand("!save night", "!")!)).toBe("队列为空，无法保存");
+    expect(cmdSaveQueue.call(ctx, parseCommand("!save night", "!")!)).toBe("Queue is empty; nothing to save.");
   });
 
   it("saves the current queue to the shared bucket and lists it", () => {
@@ -1645,7 +1011,7 @@ describe("BotInstance chat save/load/queues (#119)", () => {
     ctx.queue.add(song119("a"));
     ctx.queue.add(song119("b"));
     const reply = cmdSaveQueue.call(ctx, parseCommand("!save night", "!")!);
-    expect(reply).toContain("已保存队列");
+    expect(reply).toContain('Saved queue "night"');
     expect(ctx.database.listSavedQueues(SHARED_QUEUE_OWNER, false).map((x: any) => x.name)).toContain("night");
     expect(cmdListQueues.call(ctx)).toContain("night");
   });
@@ -1655,17 +1021,17 @@ describe("BotInstance chat save/load/queues (#119)", () => {
     const ctx = makeCtx(true, db);
     db.saveQueue(SHARED_QUEUE_OWNER, "night", [song119("a")]);
     const rep = await cmdLoadQueue.call(ctx, parseCommand("!load night", "!")!);
-    expect(rep).toContain("已加载");
+    expect(rep).toContain('Loaded "night"');
     expect(ctx.loadSavedQueue).toHaveBeenCalledWith(expect.any(Array), "replace");
 
     const repA = await cmdLoadQueue.call(ctx, parseCommand("!load -a night", "!")!);
-    expect(repA).toContain("已追加");
+    expect(repA).toContain('Appended "night"');
     expect(ctx.loadSavedQueue).toHaveBeenLastCalledWith(expect.any(Array), "append");
   });
 
   it("reports a missing saved queue", async () => {
     const ctx = makeCtx(true);
-    expect(await cmdLoadQueue.call(ctx, parseCommand("!load nope", "!")!)).toContain("找不到");
+    expect(await cmdLoadQueue.call(ctx, parseCommand("!load nope", "!")!)).toContain("Saved queue not found");
   });
 });
 
@@ -1676,12 +1042,10 @@ describe("BotInstance live-queue persistence (#119)", () => {
       config: { savedQueuesEnabled: enabled },
       queue: new PlayQueue(),
       database: db,
-      isFmMode: false,
-      fmProvider: null,
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
       player: makePlayer119(),
       resolveAndPlay: vi.fn(async () => true),
-      getProviderFor: vi.fn(() => ({ platform: "netease" })),
+      getProviderFor: vi.fn(() => ({ platform: "youtube" })),
     } as any;
   }
 
@@ -1722,15 +1086,6 @@ describe("BotInstance live-queue persistence (#119)", () => {
     expect(ctx.resolveAndPlay).toHaveBeenCalledTimes(1);
   });
 
-  it("restores FM mode + provider from the snapshot", async () => {
-    const db = createDatabase(":memory:");
-    db.saveQueueState({ botId: "bot1", songs: [song119("a")], currentIndex: 0, mode: "random", isFmMode: true, fmPlatform: "qq" });
-    const ctx = makeCtx(true, db);
-    await restoreQueueFromSnapshot.call(ctx);
-    expect(ctx.isFmMode).toBe(true);
-    expect(ctx.getProviderFor).toHaveBeenCalledWith("qq");
-  });
-
   it("does nothing when the feature is disabled", async () => {
     const db = createDatabase(":memory:");
     db.saveQueueState({ botId: "bot1", songs: [song119("a")], currentIndex: 0, mode: "seq", isFmMode: false, fmPlatform: "" });
@@ -1761,88 +1116,6 @@ describe("BotInstance live-queue persistence (#119)", () => {
   });
 });
 
-describe("BotInstance Bilibili multi-P resolution", () => {
-  it("passes the page from a TeamSpeak video link to the Bilibili provider", async () => {
-    const song = {
-      id: "BV1yxHQeYEuE?p=2",
-      name: "Video - P2",
-      artist: "Uploader",
-      album: "",
-      duration: 180,
-      coverUrl: "",
-      platform: "bilibili" as const,
-    };
-    const provider = { platform: "bilibili", getSongDetail: vi.fn().mockResolvedValue(song) };
-    const ctx = {
-      config: { commandPrefix: "!" },
-      assertProviderEnabled: vi.fn(),
-      getProviderFor: vi.fn().mockReturnValue(provider),
-    };
-    const args = "[URL]https://www.bilibili.com/video/BV1yxHQeYEuE/?p=2[/URL]";
-
-    const result = await (BotInstance.prototype as any).resolvePlayQuery.call(ctx, {
-      name: "play",
-      args,
-      rawArgs: [args],
-      flags: new Set(),
-    });
-
-    expect(ctx.getProviderFor).toHaveBeenCalledWith("bilibili");
-    expect(provider.getSongDetail).toHaveBeenCalledWith("BV1yxHQeYEuE?p=2");
-    expect(result.song).toEqual(song);
-  });
-
-  it("resolves multi-P search result to P1 with accurate duration and name", async () => {
-    const multiPSongDetail = {
-      id: "BV1multiP?p=1",
-      name: "测试视频 - P1 分P1",
-      artist: "UP主",
-      album: "",
-      duration: 100, // P1 duration
-      coverUrl: "",
-      platform: "bilibili" as const,
-    };
-    const mockBili = {
-      platform: "bilibili" as const,
-      search: vi.fn().mockResolvedValue({
-        songs: [{
-          id: "BV1multiP",
-          name: "测试视频",
-          artist: "UP主",
-          album: "",
-          duration: 300, // total duration in search
-          coverUrl: "",
-          platform: "bilibili",
-        }],
-        albums: [],
-        playlists: [],
-      }),
-      getSongDetail: vi.fn().mockResolvedValue(multiPSongDetail),
-      getSongUrl: vi.fn().mockResolvedValue({ url: "http://audio.test" }),
-    };
-
-    const ctx = {
-      config: { commandPrefix: "!" },
-      lastSearchResults: [] as any[],
-      getProvider: () => mockBili,
-      getProviderFor: () => mockBili,
-    };
-
-    const res = await (BotInstance.prototype as any).resolvePlayQuery.call(ctx, {
-      name: "play",
-      args: "测试视频",
-      rawArgs: ["测试视频"],
-      flags: new Set(),
-    });
-
-    expect(res.song).toBeDefined();
-    expect(res.song.id).toBe("BV1multiP?p=1");
-    expect(res.song.name).toBe("测试视频 - P1 分P1");
-    expect(res.song.duration).toBe(100);
-  });
-});
-
-
 describe("cmdPlaylist with a playlist link (#160)", () => {
   const cmdPlaylist = (BotInstance.prototype as any).cmdPlaylist as (
     this: unknown, cmd: { name: string; args: string; rawArgs: string[]; flags: Set<string> },
@@ -1856,22 +1129,21 @@ describe("cmdPlaylist with a playlist link (#160)", () => {
       getPlaylistSongs: vi.fn().mockResolvedValue([song]),
     });
     const providers: Record<string, any> = {
-      netease: makeProvider("netease"),
-      qq: makeProvider("qq"),
       youtube: makeProvider("youtube"),
+      jellyfin: makeProvider("jellyfin"),
     };
     const queued: any[] = [];
     return {
+      config: { commandPrefix: "!" },
       providers,
       queued,
-      getProvider: vi.fn(() => providers.netease),
+      getProvider: vi.fn(() => providers.youtube),
       getProviderFor: vi.fn((p: string) => providers[p]),
       assertProviderEnabled: vi.fn(),
       extractId: (BotInstance.prototype as any).extractId,
       looksLikeCollectionId: (BotInstance.prototype as any).looksLikeCollectionId,
       player: { stop: vi.fn() },
       queue: { clear: vi.fn(), add: (s: any) => queued.push(s), play: () => queued[0] },
-      disableFmMode: vi.fn(),
       withRequester: (s: any) => s,
       resolveAndPlay: vi.fn(async () => true),
       sweepLocalAudio: vi.fn(),
@@ -1881,20 +1153,12 @@ describe("cmdPlaylist with a playlist link (#160)", () => {
   const cmd = (args: string, flags: string[] = []) =>
     ({ name: "playlist", args, rawArgs: args.split(" "), flags: new Set(flags) });
 
-  it("routes a QQ playlist link to QQ even without -q (default is NetEase)", async () => {
-    const ctx = makeCtx();
-    const reply = await cmdPlaylist.call(ctx, cmd("[URL]https://y.qq.com/n/ryqq/playlist/8052190267[/URL]"));
-    expect(ctx.providers.qq.getPlaylistSongs).toHaveBeenCalledWith("8052190267");
-    expect(ctx.providers.netease.getPlaylistSongs).not.toHaveBeenCalled();
-    expect(ctx.queued[0].platform).toBe("qq");
-    expect(reply).toMatch(/^Loaded 1 songs/);
-  });
-
   it("loads a YouTube playlist link by its list id instead of name-searching the URL", async () => {
     const ctx = makeCtx();
-    await cmdPlaylist.call(ctx, cmd("https://www.youtube.com/playlist?list=PLabc123"));
+    const reply = await cmdPlaylist.call(ctx, cmd("https://www.youtube.com/playlist?list=PLabc123"));
     expect(ctx.providers.youtube.getPlaylistSongs).toHaveBeenCalledWith("PLabc123");
-    expect(ctx.providers.netease.search).not.toHaveBeenCalled();
+    expect(ctx.providers.youtube.search).not.toHaveBeenCalled();
+    expect(reply).toMatch(/^Loaded 1 songs/);
   });
 
   it("reports a refused first track instead of announcing playback", async () => {
@@ -1905,18 +1169,18 @@ describe("cmdPlaylist with a playlist link (#160)", () => {
 
   it("checks the link's platform is enabled", async () => {
     const ctx = makeCtx();
-    ctx.assertProviderEnabled.mockImplementation(() => { throw new Error("音源未启用：qq"); });
-    await expect(cmdPlaylist.call(ctx, cmd("https://y.qq.com/n/ryqq/playlist/1"))).rejects.toThrow("音源未启用");
+    ctx.assertProviderEnabled.mockImplementation(() => { throw new Error('Source "youtube" is disabled in settings.'); });
+    await expect(cmdPlaylist.call(ctx, cmd("https://www.youtube.com/playlist?list=PLabc123"))).rejects.toThrow("disabled");
   });
 
   it("keeps the old behavior for a bare id", async () => {
     const ctx = makeCtx();
     await cmdPlaylist.call(ctx, cmd("2829883282"));
-    expect(ctx.providers.netease.getPlaylistSongs).toHaveBeenCalledWith("2829883282");
+    expect(ctx.providers.youtube.getPlaylistSongs).toHaveBeenCalledWith("2829883282");
   });
 });
 
-describe("resumeInterruptedStream — long B站 streams dying mid-play (#161)", () => {
+describe("resumeInterruptedStream — long streams dying mid-play (#161)", () => {
   beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
   const resumeInterruptedStream = (BotInstance.prototype as any).resumeInterruptedStream as (
@@ -1925,8 +1189,8 @@ describe("resumeInterruptedStream — long B站 streams dying mid-play (#161)", 
 
   function makeCtx(opts: { platform?: string; elapsed?: number; duration?: number; url?: string | null } = {}) {
     const song: any = {
-      id: "BV1abc", name: "Long", artist: "A", album: "", coverUrl: "",
-      platform: opts.platform ?? "bilibili", duration: opts.duration ?? 10_000, url: "old",
+      id: "yt1abc", name: "Long", artist: "A", album: "", coverUrl: "",
+      platform: opts.platform ?? "youtube", duration: opts.duration ?? 10_000, url: "https://cdn.test/old.m4a",
     };
     let elapsed = opts.elapsed ?? 1000;
     let state: "idle" | "playing" = "idle";
@@ -1956,10 +1220,10 @@ describe("resumeInterruptedStream — long B站 streams dying mid-play (#161)", 
     return ctx;
   }
 
-  it("re-resolves the URL and resumes at the current position when a B站 stream ends early", async () => {
+  it("re-resolves the URL and resumes at the current position when a stream ends early", async () => {
     const ctx = makeCtx({ elapsed: 1000, duration: 10_000 });
     expect(await resumeInterruptedStream.call(ctx)).toBe(true);
-    expect(ctx.provider.getSongUrl).toHaveBeenCalledExactlyOnceWith("BV1abc", undefined, { avoidHosts: new Set() });
+    expect(ctx.provider.getSongUrl).toHaveBeenCalledExactlyOnceWith("yt1abc", undefined, { refresh: true });
     expect(ctx.player.play).toHaveBeenCalledWith("https://fresh.test/a.m4s", 1000, 10_000);
     expect(ctx.song.url).toBe("https://fresh.test/a.m4s");
   });
@@ -1970,8 +1234,8 @@ describe("resumeInterruptedStream — long B站 streams dying mid-play (#161)", 
     expect(ctx.provider.getSongUrl).not.toHaveBeenCalled();
   });
 
-  it("does nothing for other platforms or an unknown duration", async () => {
-    expect(await resumeInterruptedStream.call(makeCtx({ platform: "netease" }))).toBe(false);
+  it("does nothing for non-resumable platforms or an unknown duration", async () => {
+    expect(await resumeInterruptedStream.call(makeCtx({ platform: "local" }))).toBe(false);
     const unknown = makeCtx({ duration: 0 });
     unknown.effectiveDuration = 0;
     expect(await resumeInterruptedStream.call(unknown)).toBe(false);
@@ -1994,7 +1258,7 @@ describe("resumeInterruptedStream — long B站 streams dying mid-play (#161)", 
       ctx.setElapsed(1000);
       await resumeInterruptedStream.call(ctx);
     }
-    ctx.setElapsed(2000); // the last resume played ~16 more minutes
+    ctx.setElapsed(2000);
     expect(await resumeInterruptedStream.call(ctx)).toBe(true);
   });
 
@@ -2010,10 +1274,10 @@ describe("resumeInterruptedStream — long B站 streams dying mid-play (#161)", 
   it("does not clobber a different track the user started while the URL was resolving", async () => {
     const ctx = makeCtx();
     ctx.provider.getSongUrl.mockImplementation(async () => {
-      ctx.queue.current.mockReturnValue({ id: "other" }); // user ran !next meanwhile
+      ctx.queue.current.mockReturnValue({ id: "other" });
       return { url: "https://fresh.test/a.m4s" };
     });
-    expect(await resumeInterruptedStream.call(ctx)).toBe(true); // handled: don't advance again
+    expect(await resumeInterruptedStream.call(ctx)).toBe(true);
     expect(ctx.player.play).not.toHaveBeenCalled();
   });
 });
@@ -2021,10 +1285,10 @@ describe("resumeInterruptedStream — long B站 streams dying mid-play (#161)", 
 describe("BotInstance trackEnd — stale playback sessions", () => {
   beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
-  function makeEndedCtx(platform = "bilibili", duration = 10_000) {
+  function makeEndedCtx(platform = "youtube", duration = 10_000) {
     const song = {
       id: "ended", name: "Ended", artist: "A", album: "", coverUrl: "",
-      platform, duration, url: "old",
+      platform, duration, url: "https://cdn.test/old.m4a",
     };
     let current: any = song;
     const player = new EventEmitter() as any;
@@ -2035,19 +1299,16 @@ describe("BotInstance trackEnd — stale playback sessions", () => {
     player.getPlaybackSessionId = AudioPlayer.prototype.getPlaybackSessionId;
     player.pause = AudioPlayer.prototype.pause;
     player.resume = AudioPlayer.prototype.resume;
-    // The real pause()/resume() drive the de-click transport ramp
-    // (a0f0b49..6f165b5). A stub player must expose it too, or the prototype
-    // methods throw "setTransportRamp is not a function".
     player.setTransportRamp = vi.fn();
     player.play = vi.fn(() => { player.sessionId++; player.state = "playing"; });
-    const provider = { getSongUrl: vi.fn(async () => ({ url: "fresh" })) };
+    const provider = { getSongUrl: vi.fn(async () => ({ url: "https://cdn.test/fresh.m4a" })) };
     const advances: string[] = [];
     const ctx: any = {
       song, provider, player, connected: true, effectiveDuration: duration,
       playResolvedStream: BotInstance.prototype["playResolvedStream"],
       lifecycleGeneration: 0,
       streamRecovery: null, queue: { current: () => current },
-      spotifyController: new EventEmitter(), tsClient: { sendVoiceData: vi.fn() },
+      tsClient: { sendVoiceData: vi.fn() },
       logger: { warn: vi.fn(), debug: vi.fn(), error: vi.fn() }, emit: vi.fn(),
       getProviderFor: () => provider,
       playNext: vi.fn(async () => { advances.push(current?.id ?? "empty"); return true; }),
@@ -2067,7 +1328,7 @@ describe("BotInstance trackEnd — stale playback sessions", () => {
     await new Promise<void>(resolve => setImmediate(resolve));
   }
 
-  it.each(["netease", "bilibili"])("an old normal %s EOF never skips a pending replacement", async platform => {
+  it.each(["local", "youtube"])("an old normal %s EOF never skips a pending replacement", async platform => {
     const ctx = makeEndedCtx(platform, 1000);
     const replacement = Promise.resolve().then(() => ctx.replace());
     ctx.player.emit("trackEnd");
@@ -2077,7 +1338,7 @@ describe("BotInstance trackEnd — stale playback sessions", () => {
   });
 
   it("normal EOF still advances the ending track when no replacement arrives", async () => {
-    const ctx = makeEndedCtx("netease", 1000);
+    const ctx = makeEndedCtx("local", 1000);
     ctx.player.emit("trackEnd");
     await flushEvents();
     expect(ctx.advances).toEqual(["ended"]);
@@ -2100,7 +1361,7 @@ describe("BotInstance trackEnd — stale playback sessions", () => {
     ctx.provider.getSongUrl.mockReturnValue(lookup.promise);
     ctx.player.emit("trackEnd");
     ctx[action]();
-    lookup.resolve({ url: "fresh" });
+    lookup.resolve({ url: "https://cdn.test/fresh.m4a" });
     await flushEvents();
     expect(ctx.player.play).not.toHaveBeenCalled();
     expect(ctx.advances).toEqual([]);
@@ -2112,10 +1373,10 @@ describe("BotInstance trackEnd — stale playback sessions", () => {
     ctx.provider.getSongUrl.mockReturnValue(lookup.promise);
     ctx.player.emit("trackEnd");
     ctx.pause();
-    expect(ctx.player.getState()).toBe("idle"); // actual AudioPlayer.pause cannot pause idle
-    lookup.resolve({ url: "fresh" });
+    expect(ctx.player.getState()).toBe("idle");
+    lookup.resolve({ url: "https://cdn.test/fresh.m4a" });
     await flushEvents();
-    expect(ctx.player.play).toHaveBeenCalledWith("fresh", 1000, 10_000);
+    expect(ctx.player.play).toHaveBeenCalledWith("https://cdn.test/fresh.m4a", 1000, 10_000);
     expect(ctx.player.getState()).toBe("paused");
     expect(ctx.advances).toEqual([]);
     ctx.resume();
@@ -2130,7 +1391,7 @@ describe("BotInstance trackEnd — stale playback sessions", () => {
     ctx.player.emit("trackEnd");
     ctx.pause();
     ctx.resume();
-    lookup.resolve({ url: "fresh" });
+    lookup.resolve({ url: "https://cdn.test/fresh.m4a" });
     await flushEvents();
     expect(ctx.player.getState()).toBe("playing");
     expect(ctx.advances).toEqual([]);
@@ -2148,7 +1409,7 @@ describe("BotInstance trackEnd — stale playback sessions", () => {
     await flushEvents();
     expect(ctx.advances).toEqual([]);
     expect(ctx.provider.getSongUrl).toHaveBeenCalledTimes(1);
-    lookup.resolve({ url: "fresh" });
+    lookup.resolve({ url: "https://cdn.test/fresh.m4a" });
     await flushEvents();
     expect(ctx.player.getState()).toBe("playing");
     expect(ctx.streamRecovery?.attempts).toBe(1);
@@ -2173,11 +1434,11 @@ describe("BotInstance trackEnd — stale playback sessions", () => {
     ctx.pause();
     lookup.reject(new Error("temporary lookup failure"));
     await flushEvents();
-    ctx.provider.getSongUrl.mockResolvedValue({ url: "recovered" });
+    ctx.provider.getSongUrl.mockResolvedValue({ url: "https://cdn.test/recovered.m4a" });
     ctx.resume();
     await vi.advanceTimersByTimeAsync(1000);
     expect(ctx.player.getState()).toBe("playing");
-    expect(ctx.player.play).toHaveBeenCalledWith("recovered", 1000, 10_000);
+    expect(ctx.player.play).toHaveBeenCalledWith("https://cdn.test/recovered.m4a", 1000, 10_000);
     expect(ctx.advances).toEqual([]);
   });
 
@@ -2190,7 +1451,7 @@ describe("BotInstance trackEnd — stale playback sessions", () => {
     ctx.restartSameSong();
     lookup.reject(new Error("temporary lookup failure"));
     await flushEvents();
-    ctx.provider.getSongUrl.mockResolvedValue({ url: "new-recovery" });
+    ctx.provider.getSongUrl.mockResolvedValue({ url: "https://cdn.test/new-recovery.m4a" });
     ctx.player.emit("trackEnd");
     await flushEvents();
     expect(ctx.player.getState()).toBe("playing");
@@ -2312,14 +1573,12 @@ describe("BotInstance — OpenProtocol & command routing", () => {
       idlePollTimer: null,
       jellyfinPollTimer: null,
       snapshotTimer: null,
-      currentSourceIsSpotify: false,
       disconnectEmitted: false,
       _cancelIdleTimer: vi.fn(),
       _startIdlePoller: vi.fn(),
       _startJellyfinReportPoller: vi.fn(),
       unregisterManagedVoiceClient: vi.fn(),
       voiceDucking: { reset: vi.fn(), removeSpeaker: vi.fn(), handleVoiceActivity: vi.fn() },
-      spotifyController: { stop: vi.fn() },
       player: { stop: vi.fn() },
       jellyfinReporter: undefined,
       queue: { clear: vi.fn() },

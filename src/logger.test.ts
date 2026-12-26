@@ -16,15 +16,18 @@ describe("application log errors", () => {
         log.warn({ err }, "Provider failed");
         log.error({ reason: err }, "Unhandled rejection");
         log.error(new Error("ordinary error"));
+        log.error({ err: new Error("failed via socks5h://alice:proxy-secret@127.0.0.1:1080") }, "Proxy failed");
       `,
     ], { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8" });
 
     expect(child.status, child.stderr).toBe(0);
-    const [provider, rejection, ordinary] = child.stdout.trim().split("\n").map(line => JSON.parse(line));
+    const [provider, rejection, ordinary, proxyErr] = child.stdout.trim().split("\n").map(line => JSON.parse(line));
     const expected = { type: "AxiosError", code: "ERR_BAD_REQUEST", status: 400, upstreamCode: -460 };
     expect(provider.err).toMatchObject(expected);
     expect(rejection.reason).toMatchObject(expected);
     expect(child.stdout).not.toContain("sample-");
     expect(ordinary.err.message).toBe("ordinary error");
+    expect(proxyErr.err.message).toContain("socks5h://***@127.0.0.1:1080");
+    expect(child.stdout).not.toContain("proxy-secret");
   });
 });

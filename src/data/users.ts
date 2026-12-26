@@ -6,11 +6,9 @@ const BCRYPT_ROUNDS = 12;
 
 export type UserRole = "admin" | "member" | "guest";
 
-/** Reserved synthetic principal for login-less guest sessions. The username is
- *  non-ASCII so it can never collide with an API-created account (which is
- *  validated against ^[A-Za-z0-9_\-.]{3,32}$). */
+/** Reserved synthetic principal for login-less guest sessions. */
 export const GUEST_USER_ID = "__guest__";
-export const GUEST_USERNAME = "游客";
+export const GUEST_USERNAME = "Guest";
 
 export interface UserRow {
   id: string;

@@ -42,7 +42,7 @@ const fakeSong: QueuedSong = {
   name: "X",
   artist: "Y",
   album: "Z",
-  platform: "netease",
+  platform: "youtube",
   url: "u",
   coverUrl: "c",
   duration: 100,
@@ -394,7 +394,7 @@ describe("BotProfileManager checked TS6 profile lifecycle", () => {
     write.resolve({ status: 403, body: { status: { code: 2568, message: "insufficient client permissions" } } });
     await update;
     await pm.onSongChange(fakeSong);
-    expect(request).toHaveBeenLastCalledWith("POST", "/1/channeledit?sid=1", { cid: 9, channel_description: "♪ 正在播放: X - Y\n专辑: Z\n平台: netease" });
+    expect(request).toHaveBeenLastCalledWith("POST", "/1/channeledit?sid=1", { cid: 9, channel_description: "♪ Now Playing: X - Y\nAlbum: Z\nSource: youtube" });
   });
 
   it("resolves an unknown channel and sends raw newlines with one targeted description update", async () => {
@@ -405,7 +405,7 @@ describe("BotProfileManager checked TS6 profile lifecycle", () => {
     expect(request.mock.calls.filter((call) => call[1].includes("clientedit"))).toEqual([
       ["POST", "/1/clientedit?sid=1", { clid: 17, client_description: "X - Y [Z]" }],
     ]);
-    expect(request).toHaveBeenLastCalledWith("POST", "/1/channeledit?sid=1", { cid: 5, channel_description: "♪ 正在播放: X - Y\n专辑: Z\n平台: netease" });
+    expect(request).toHaveBeenLastCalledWith("POST", "/1/channeledit?sid=1", { cid: 5, channel_description: "♪ Now Playing: X - Y\nAlbum: Z\nSource: youtube" });
     expect(ts.execCommand).not.toHaveBeenCalled();
   });
 
@@ -439,7 +439,7 @@ describe("BotProfileManager checked TS6 profile lifecycle", () => {
     await pm.onSongChange(null);
     await pm.onSongChange(null);
     expect(commands).toHaveLength(1);
-    expect(commands[0]).toBe("clientupdate client_nickname=Bot client_away=1 client_away_message=等待播放");
+    expect(commands[0]).toBe("clientupdate client_nickname=Bot client_away=1 client_away_message=Idle");
     expect(request).not.toHaveBeenCalled();
     expect(logger.info.mock.calls.some((call: any[]) => call[1] === "Client properties updated (nickname + away)")).toBe(false);
     pm.onConnect();

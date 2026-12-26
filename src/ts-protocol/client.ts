@@ -23,6 +23,7 @@ import {
   type FileUploadInfo,
   type PluginCommandEvent,
   type PluginCommandTarget,
+  type PokeEvent,
   type TextMessageEvent,
   type VoiceDataEvent,
 } from "@honeybbq/teamspeak";
@@ -41,6 +42,8 @@ import {
 } from "./protocol-detect.js";
 import { TS6HttpQuery } from "./http-query.js";
 import {
+  formatVoiceAddress,
+  normalizeServerAddress,
   TrackingVoiceEndpointResolver,
   type ResolvedVoiceEndpoint,
 } from "./voice-endpoint.js";
@@ -99,6 +102,13 @@ export interface TS3PluginCommand {
   invokerId: number;
   invokerName: string;
   invokerUid: string;
+}
+
+export interface TS3PokeEvent {
+  invokerName: string;
+  invokerId: string;
+  invokerUid: string;
+  message: string;
 }
 
 /** Lightweight voice-packet signal used for activity detection. The encoded
@@ -172,6 +182,15 @@ export function toTS3PluginCommand(ev: PluginCommandEvent): TS3PluginCommand {
   };
 }
 
+export function toTS3PokeEvent(ev: PokeEvent): TS3PokeEvent {
+  return {
+    invokerName: ev.invokerName,
+    invokerId: String(ev.invokerID),
+    invokerUid: ev.invokerUID,
+    message: ev.message,
+  };
+}
+
 export class TS3Client extends EventEmitter {
   private client: TS3FullClient | null = null;
   private identity: Identity;
@@ -237,7 +256,8 @@ export class TS3Client extends EventEmitter {
       if (generation !== this.connectionGeneration) return;
     }
 
-    const addr = `${this.options.host}:${this.options.port}`;
+    const normalized = normalizeServerAddress(this.options.host, this.options.port);
+    const addr = formatVoiceAddress(normalized);
 
     // Detect or use forced protocol
     if (this.options.serverProtocol && this.options.serverProtocol !== "unknown") {
@@ -249,8 +269,8 @@ export class TS3Client extends EventEmitter {
     } else {
       this.logger.info({ addr }, "Detecting server protocol (TS3/TS6)...");
       const detection = await detectServerProtocol(
-        this.options.host,
-        this.options.port,
+        normalized.host,
+        normalized.port,
         3000,
         { ts3QueryPort: 10011, ts6HttpPort: 10080 },
       );
@@ -274,7 +294,7 @@ export class TS3Client extends EventEmitter {
     if (this.detectedProtocol === "ts6") {
       const queryPort = this.options.queryPort !== 10011 ? this.options.queryPort : 10080;
       this.httpQuery = new TS6HttpQuery({
-        host: this.options.host,
+        host: normalized.host,
         port: queryPort,
         apiKey: this.options.ts6ApiKey,
       });
@@ -341,6 +361,12 @@ export class TS3Client extends EventEmitter {
       if (!isCurrent()) return;
       if (msg.invokerID === this.clientId) return;
       this.emit("textMessage", toTS3TextMessage(msg));
+    });
+
+    sdkClient.on("poked", (ev: PokeEvent) => {
+      if (!isCurrent()) return;
+      if (Number(ev.invokerID) === this.clientId) return;
+      this.emit("poked", toTS3PokeEvent(ev));
     });
 
     sdkClient.on("pluginCommand", (ev: PluginCommandEvent) => {
@@ -583,9 +609,12 @@ export class TS3Client extends EventEmitter {
     await deleteFile(this.client, asChannelID(channelID), paths);
   }
 
-  /** The server host (needed for file transfer TCP connections). */
+  /** The resolved server host (needed for file transfer TCP connections). */
   getHost(): string {
-    return this.options.host;
+    return (
+      this.voiceEndpointResolver.getEndpoint()?.host ??
+      normalizeServerAddress(this.options.host, this.options.port).host
+    );
   }
 
   /** The current channel ID of this client. */

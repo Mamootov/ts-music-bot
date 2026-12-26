@@ -4,7 +4,6 @@ import { BotInstance } from "./instance.js";
 import { AudioPlayer } from "../audio/player.js";
 import { PlayQueue } from "../audio/queue.js";
 import type { Platform, SongUrlRequestOptions } from "../music/provider.js";
-import { BiliBiliProvider } from "../music/bilibili.js";
 import { ManagedVoiceClientRegistry } from "./managed-voice-clients.js";
 import { SHARED_QUEUE_OWNER } from "../data/database.js";
 
@@ -20,7 +19,7 @@ async function flush() {
 
 function makeBot() {
   const queue = new PlayQueue();
-  queue.add({ id: "BV1example", name: "Long", artist: "A", album: "", coverUrl: "", platform: "bilibili", duration: 10_000, url: "old" });
+  queue.add({ id: "yt-long-track", name: "Long", artist: "A", album: "", coverUrl: "", platform: "youtube", duration: 10_000, url: "https://cdn.test/old.m4a" });
   queue.playAt(0);
   const player = new EventEmitter() as any;
   player.state = "idle";
@@ -32,13 +31,10 @@ function makeBot() {
   player.getVolume = () => 50;
   player.pause = AudioPlayer.prototype.pause;
   player.resume = AudioPlayer.prototype.resume;
-  // The real pause()/resume() drive the de-click transport ramp
-  // (a0f0b49..6f165b5). A stub player must expose it too, or the prototype
-  // methods throw "setTransportRamp is not a function".
   player.setTransportRamp = vi.fn();
   player.play = vi.fn((_url: string, position: number) => { player.sessionId++; player.elapsed = position; player.state = "playing"; });
   player.stop = vi.fn(() => { player.sessionId++; player.state = "idle"; });
-  const provider = { getSongUrl: vi.fn(async (): Promise<{ url: string } | null> => ({ url: "fresh" })) };
+  const provider = { getSongUrl: vi.fn(async (): Promise<{ url: string } | null> => ({ url: "https://cdn.test/fresh.m4a" })) };
   const tsClient = new EventEmitter() as any;
   tsClient.getClientsInChannel = vi.fn(async () => [{ id: 1 }, { id: 2 }]);
   tsClient.getClientId = () => 1;
@@ -47,14 +43,12 @@ function makeBot() {
   tsClient.connect = vi.fn(async () => { tsClient.emit("connected"); });
   tsClient.disconnect = vi.fn(() => { tsClient.emit("disconnected"); });
   tsClient.getResolvedVoiceEndpoint = () => null;
-  const spotifyController = new EventEmitter() as any;
-  spotifyController.stop = vi.fn();
   const bot = Object.assign(Object.create(BotInstance.prototype), {
-    id: "bot", name: "Bot", queue, player, tsClient, provider, spotifyController,
+    id: "bot", name: "Bot", queue, player, tsClient, provider,
     connected: true, disconnectEmitted: false, effectiveDuration: 10_000,
     streamRecovery: null, lifecycleGeneration: 0, occupancyRequest: 0,
     config: { autoPauseOnEmpty: true, idleTimeoutMinutes: 1 }, autoPaused: false,
-    idleTimer: null, snapshotTimer: null, currentSourceIsSpotify: false,
+    idleTimer: null, snapshotTimer: null,
     localProvider: {}, voiceDucking: { reset: vi.fn(), removeSpeaker: vi.fn() },
     managedVoiceClients: new ManagedVoiceClientRegistry(),
     configuredVoiceServerScope: { host: "localhost", voicePort: 9987 },
@@ -76,13 +70,13 @@ function cancel(bot: any, action: string) {
   else if (action === "skip") { if (!bot.queue.next()) bot.queue.clear(); bot.player.stop(); }
   else if (action === "replace") {
     bot.queue.clear();
-    bot.queue.add({ id: "other", name: "Other", artist: "A", album: "", coverUrl: "", platform: "bilibili", duration: 10_000 });
+    bot.queue.add({ id: "other", name: "Other", artist: "A", album: "", coverUrl: "", platform: "youtube", duration: 10_000 });
     bot.queue.playAt(0);
-    bot.player.play("replacement", 0);
+    bot.player.play("https://cdn.test/replacement.m4a", 0);
   } else { bot.player.sessionId++; bot.player.state = "idle"; }
 }
 
-function makeMusicBot(platform: Platform = "netease") {
+function makeMusicBot(platform: Platform = "youtube") {
   const bot = makeBot();
   bot.queue.clear();
   bot.queue.add({
@@ -129,7 +123,7 @@ describe("shared saved queue autoplay", () => {
   function fixture() {
     const bot = makeMusicBot();
     bot.config.savedQueuesEnabled = true;
-    bot.config.enabledProviders = ["netease", "qq"];
+    bot.config.enabledProviders = ["youtube", "soundcloud"];
     bot.roomSettings = { fairQueue: false, autoplayQueueId: 2, loudnessNormalization: false };
     bot.voteSkipUsers = new Set();
     bot.sweepLocalAudio = vi.fn();
@@ -212,7 +206,7 @@ describe("shared saved queue autoplay", () => {
   it("bounds consecutive automatic failures and skips disabled sources", async () => {
     const { bot, station, song, ended } = fixture();
     station.songs = [
-      { ...song, platform: "youtube", id: "disabled" },
+      { ...song, platform: "jellyfin", id: "disabled" },
       ...Array.from({ length: 8 }, (_, index) => ({ ...song, id: String(index) })),
     ];
     bot.provider.getSongUrl.mockResolvedValue(null);
@@ -224,7 +218,7 @@ describe("shared saved queue autoplay", () => {
 
   it("starts the next shared track when the first is from a disabled source", async () => {
     const { bot, station, ended } = fixture();
-    station.songs[0].platform = "youtube";
+    station.songs[0].platform = "jellyfin";
     ended("clean-eof");
     await flush();
     expect(bot.provider.getSongUrl).toHaveBeenCalledTimes(1);
@@ -323,10 +317,9 @@ describe("finite music CDN recovery", () => {
     bot.subsonicProvider.getSongUrl = bot.provider.getSongUrl;
     bot.getProviderFor = BotInstance.prototype.getProviderFor;
     bot.config.commandPrefix = "!";
-    bot.config.spotify = { enabled: false };
-    bot.config.enabledProviders = ["netease"];
+    bot.config.enabledProviders = ["youtube"];
     expect(bot.cmdHelp()).not.toContain("-u=subsonic");
-    expect(() => bot.getProvider(new Set(["u"]))).toThrow(/未启用/);
+    expect(() => bot.getProvider(new Set(["u"]))).toThrow(/disabled/i);
     expect(await bot.resolveAndPlay(song)).toBe(false);
     expect(bot.subsonicProvider.getSongUrl).not.toHaveBeenCalled();
     bot.config.enabledProviders.push("subsonic");
@@ -452,7 +445,7 @@ describe("finite music CDN recovery", () => {
     expect(report.mock.calls).toEqual(counted ? [[false], [true]] : [[false]]);
   });
 
-  it.each(["netease", "qq", "kugou"] as const)("resumes %s at the real playback position", async platform => {
+  it.each(["youtube", "soundcloud"] as const)("resumes %s at the real playback position", async platform => {
     const bot = makeMusicBot(platform);
     bot.player.emit("trackEnd");
     await flush();
@@ -461,8 +454,8 @@ describe("finite music CDN recovery", () => {
   });
 
   it.each([
-    ["netease", "higher"],
-    ["qq", "320"],
+    ["youtube", "higher"],
+    ["soundcloud", "320"],
   ] as const)("renews %s with its successful %s quality only for that song", async (platform, fallback) => {
     const bot = makeMusicBot(platform);
     const song = bot.queue.current();
@@ -503,12 +496,8 @@ describe("finite music CDN recovery", () => {
     expect(bot.provider.getSongUrl).toHaveBeenLastCalledWith(next.id, undefined, { refresh: true });
   });
 
-  it.each(["preview", "zero progress", "infinite duration", "local URL"])("does not recover %s streams", async condition => {
+  it.each(["zero progress", "infinite duration", "local URL"])("does not recover %s streams", async condition => {
     const bot = makeMusicBot();
-    if (condition === "preview") {
-      const song = bot.queue.current();
-      bot.currentStream = { song, url: song.url, isTrial: true };
-    }
     if (condition === "zero progress") bot.player.elapsed = 0;
     if (condition === "infinite duration") bot.effectiveDuration = Infinity;
     if (condition === "local URL") bot.queue.current().url = "file:///example.wav";
@@ -518,9 +507,9 @@ describe("finite music CDN recovery", () => {
     expect(bot.playNext).toHaveBeenCalledTimes(1);
   });
 
-  it("does not resume a full track into a preview URL", async () => {
-    const bot = makeMusicBot("qq");
-    bot.provider.getSongUrl.mockResolvedValue({ url: "https://cdn.test/preview.wav", trialDuration: 30 });
+  it("does not resume a full track into a non-HTTP URL", async () => {
+    const bot = makeMusicBot("soundcloud");
+    bot.provider.getSongUrl.mockResolvedValue({ url: "file:///local.wav" });
     bot.player.emit("trackEnd");
     await flush();
     expect(bot.provider.getSongUrl).toHaveBeenCalledTimes(1);
@@ -529,7 +518,7 @@ describe("finite music CDN recovery", () => {
   });
 
   it("advances after exhausting the resume budget at the same position", async () => {
-    const bot = makeMusicBot("qq");
+    const bot = makeMusicBot("soundcloud");
     for (let i = 0; i < 4; i++) {
       bot.player.state = "idle";
       bot.player.emit("trackEnd");
@@ -540,7 +529,7 @@ describe("finite music CDN recovery", () => {
   });
 
   it.each(["stop", "disconnect"])("does not use a fresh URL after %s", async action => {
-    const bot = makeMusicBot("kugou");
+    const bot = makeMusicBot("youtube");
     const lookup = deferred<{ url: string }>();
     bot.provider.getSongUrl.mockReturnValueOnce(lookup.promise);
     bot.player.emit("trackEnd");
@@ -554,49 +543,11 @@ describe("finite music CDN recovery", () => {
   });
 });
 
-describe("Bilibili recovery retries transient URL failures", () => {
-  it("rotates to untried CDN hosts after a long stream ends repeatedly at the same point", async () => {
-    const bot = makeBot();
-    const song = bot.queue.current();
-    song.url = "https://upos-primary.bilivideo.com/audio.m4s?deadline=1";
-    bot.player.elapsed = 2220;
-    bot.effectiveDuration = 4020;
-    song.duration = 4020;
-    const primary = "https://upos-primary.bilivideo.com/audio.m4s?deadline=2";
-    const backup = "https://upos-backup.bilivideo.com/audio.m4s?deadline=2";
-    const edge = "https://fixture.szbdyd.com/audio.m4s?deadline=2";
-    const provider = new BiliBiliProvider() as any;
-    provider.cidCache.set(song.id, 42);
-    provider.api = {
-      get: vi.fn(async () => ({
-        data: { data: { dash: { audio: [{ bandwidth: 192000, baseUrl: primary, backupUrl: [edge, backup] }] } } },
-      })),
-    };
-    bot.getProviderFor = () => provider;
-
-    bot.player.emit("trackEnd");
-    await flush();
-    expect(bot.player.play).toHaveBeenLastCalledWith(backup, 2220, 4020);
-
-    bot.player.state = "idle";
-    bot.player.emit("trackEnd");
-    await flush();
-    expect(bot.player.play).toHaveBeenLastCalledWith(edge, 2220, 4020);
-
-    // Once playback advances, a previously failed host can be used again.
-    bot.player.elapsed += 31;
-    bot.player.state = "idle";
-    bot.player.emit("trackEnd");
-    await flush();
-    expect(bot.player.play).toHaveBeenLastCalledWith(primary, 2251, 4020);
-    expect(bot.queue.current()).toBe(song);
-    expect(bot.playNext).not.toHaveBeenCalled();
-  });
-
+describe("Stream recovery retries transient URL failures", () => {
   it("keeps the same queue and seek through a null lookup, then resumes after one second", async () => {
     const bot = makeBot();
     const song = bot.queue.current();
-    bot.provider.getSongUrl.mockResolvedValueOnce(null).mockResolvedValue({ url: "fresh" });
+    bot.provider.getSongUrl.mockResolvedValueOnce(null).mockResolvedValue({ url: "https://cdn.test/fresh.m4a" });
     bot.player.emit("trackEnd");
     await flush();
     expect(bot.queue.current()).toBe(song);
@@ -604,9 +555,9 @@ describe("Bilibili recovery retries transient URL failures", () => {
     await vi.advanceTimersByTimeAsync(999);
     expect(bot.player.play).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(bot.player.play).toHaveBeenCalledWith("fresh", 1000, 10_000);
+    expect(bot.player.play).toHaveBeenCalledWith("https://cdn.test/fresh.m4a", 1000, 10_000);
     expect(bot.queue.current()).toBe(song);
-    expect(bot.provider.getSongUrl.mock.calls.map((args: unknown[]) => args[0])).toEqual(["BV1example", "BV1example"]);
+    expect(bot.provider.getSongUrl.mock.calls.map((args: unknown[]) => args[0])).toEqual(["yt-long-track", "yt-long-track"]);
     expect(bot.streamRecovery.attempts).toBe(1);
   });
 
@@ -614,7 +565,7 @@ describe("Bilibili recovery retries transient URL failures", () => {
     const bot = makeBot();
     const secret = "SYNTHETIC_SIGNED_URL_AND_COOKIE";
     bot.provider.getSongUrl.mockRejectedValueOnce(new Error(`https://cdn.invalid/?token=${secret}`))
-      .mockResolvedValueOnce(null).mockResolvedValue({ url: "fresh" });
+      .mockResolvedValueOnce(null).mockResolvedValue({ url: "https://cdn.test/fresh.m4a" });
     bot.player.emit("trackEnd");
     await flush();
     expect(bot.playNext).not.toHaveBeenCalled();
@@ -623,11 +574,11 @@ describe("Bilibili recovery retries transient URL failures", () => {
     await vi.advanceTimersByTimeAsync(1999);
     expect(bot.provider.getSongUrl).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
-    expect(bot.player.play).toHaveBeenCalledWith("fresh", 1000, 10_000);
+    expect(bot.player.play).toHaveBeenCalledWith("https://cdn.test/fresh.m4a", 1000, 10_000);
     const logs = JSON.stringify(bot.logger.warn.mock.calls, (_key, value) => value instanceof Error ? { message: value.message, stack: value.stack } : value);
     expect(logs).not.toContain(secret);
     expect(bot.logger.warn.mock.calls.map((args: any[]) => args[0])).toContainEqual(expect.objectContaining({
-      platform: "bilibili", sessionId: 1, lookupAttempt: 1, reason: "lookup-error",
+      platform: "youtube", sessionId: 1, lookupAttempt: 1, reason: "lookup-error",
     }));
     expect(bot.playNext).not.toHaveBeenCalled();
   });
@@ -650,7 +601,7 @@ describe("Bilibili recovery retries transient URL failures", () => {
 
   it.each(["skip", "stop", "replace", "restart", "disconnect"])("does not retry or advance after %s during backoff", async action => {
     const bot = makeBot();
-    bot.provider.getSongUrl.mockResolvedValueOnce(null).mockResolvedValue({ url: "fresh" });
+    bot.provider.getSongUrl.mockResolvedValueOnce(null).mockResolvedValue({ url: "https://cdn.test/fresh.m4a" });
     bot.player.emit("trackEnd");
     await flush();
     cancel(bot, action);
@@ -671,7 +622,7 @@ describe("Bilibili recovery retries transient URL failures", () => {
     expect(bot.provider.getSongUrl).toHaveBeenCalledTimes(2);
     cancel(bot, action);
     bot.player.play.mockClear();
-    retry.resolve({ url: "stale" });
+    retry.resolve({ url: "https://cdn.test/stale.m4a" });
     await flush();
     expect(bot.player.play).not.toHaveBeenCalled();
     expect(bot.playNext).not.toHaveBeenCalled();
@@ -679,7 +630,7 @@ describe("Bilibili recovery retries transient URL failures", () => {
 
   it("cancels a backoff when a new connection lifecycle begins", async () => {
     const bot = makeBot();
-    bot.provider.getSongUrl.mockResolvedValueOnce(null).mockResolvedValue({ url: "stale" });
+    bot.provider.getSongUrl.mockResolvedValueOnce(null).mockResolvedValue({ url: "https://cdn.test/stale.m4a" });
     bot.player.emit("trackEnd");
     await flush();
     await bot.connect();
@@ -691,7 +642,7 @@ describe("Bilibili recovery retries transient URL failures", () => {
 
   it("shows pause intent in the snapshot during backoff and pauses the recovered stream", async () => {
     const bot = makeBot();
-    bot.provider.getSongUrl.mockResolvedValueOnce(null).mockResolvedValue({ url: "fresh" });
+    bot.provider.getSongUrl.mockResolvedValueOnce(null).mockResolvedValue({ url: "https://cdn.test/fresh.m4a" });
     bot.player.emit("trackEnd");
     await flush();
     bot.cmdPause();
@@ -714,18 +665,18 @@ describe("Bilibili recovery retries transient URL failures", () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(bot.playNext).not.toHaveBeenCalled();
     expect(bot.getStatus().paused).toBe(true);
-    bot.provider.getSongUrl.mockResolvedValue({ url: "fresh" });
+    bot.provider.getSongUrl.mockResolvedValue({ url: "https://cdn.test/fresh.m4a" });
     bot.cmdResume();
     await flush();
     expect(bot.player.getState()).toBe("playing");
-    expect(bot.player.play).toHaveBeenCalledWith("fresh", 1000, 10_000);
+    expect(bot.player.play).toHaveBeenCalledWith("https://cdn.test/fresh.m4a", 1000, 10_000);
     expect(bot.playNext).not.toHaveBeenCalled();
   });
 
   it("coalesces duplicate ends throughout a lookup and its backoff", async () => {
     const bot = makeBot();
     const lookup = deferred<{ url: string } | null>();
-    bot.provider.getSongUrl.mockReturnValueOnce(lookup.promise).mockResolvedValue({ url: "fresh" });
+    bot.provider.getSongUrl.mockReturnValueOnce(lookup.promise).mockResolvedValue({ url: "https://cdn.test/fresh.m4a" });
     bot.player.emit("trackEnd");
     bot.player.emit("trackEnd");
     lookup.resolve(null);
@@ -757,7 +708,7 @@ describe("Bilibili recovery retries transient URL failures", () => {
     expect(bot.provider.getSongUrl).toHaveBeenCalledTimes(4);
     expect(bot.queue.current()).toBe(song);
     expect(bot.playNext).not.toHaveBeenCalled();
-    retry.resolve({ url: "fresh" });
+    retry.resolve({ url: "https://cdn.test/fresh.m4a" });
     await flush();
     expect(bot.player.getState()).toBe("playing");
   });
@@ -765,11 +716,11 @@ describe("Bilibili recovery retries transient URL failures", () => {
   it("lookup retries do not consume the three actual decoder resume attempts", async () => {
     const bot = makeBot();
     for (let attempt = 0; attempt < 3; attempt++) {
-      bot.provider.getSongUrl.mockResolvedValueOnce(null).mockResolvedValueOnce({ url: `fresh-${attempt}` });
+      bot.provider.getSongUrl.mockResolvedValueOnce(null).mockResolvedValueOnce({ url: `https://cdn.test/fresh-${attempt}.m4a` });
       bot.player.state = "idle";
       bot.player.emit("trackEnd");
       await vi.advanceTimersByTimeAsync(1000);
-      expect(bot.queue.current()?.id).toBe("BV1example");
+      expect(bot.queue.current()?.id).toBe("yt-long-track");
     }
     bot.player.state = "idle";
     bot.player.emit("trackEnd");

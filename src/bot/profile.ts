@@ -376,7 +376,7 @@ export class BotProfileManager {
         rawProps.client_away = 0;
       } else {
         rawProps.client_away = 1;
-        rawProps.client_away_message = "等待播放";
+        rawProps.client_away_message = "Idle";
       }
     }
 
@@ -513,9 +513,9 @@ export class BotProfileManager {
       if (channelId <= 0n) return;
 
       const lines = [
-        `♪ 正在播放: ${song.name} - ${song.artist}`,
-        `专辑: ${song.album}`,
-        `平台: ${song.platform}`,
+        `♪ Now Playing: ${song.name} - ${song.artist}`,
+        `Album: ${song.album}`,
+        `Source: ${song.platform}`,
       ];
 
       // HTTP Query uses a normal JSON string, so use real newlines here.
@@ -559,7 +559,7 @@ export class BotProfileManager {
   private async sendNowPlayingMessage(song: QueuedSong): Promise<void> {
     if (!this.config.nowPlayingMsgEnabled || this.permDenied.nowPlayingMsg) return;
     try {
-      const text = `\u266A \u6B63\u5728\u64AD\u653E: ${song.name} - ${song.artist} [${song.album}]`;
+      const text = `\u266A Now Playing: ${song.name} - ${song.artist}${song.album ? ` [${song.album}]` : ""}`;
       await this.tsClient.sendTextMessage(text);
     } catch (err) {
       this.handleFeatureError("nowPlayingMsg", err);
@@ -589,20 +589,10 @@ export class BotProfileManager {
 
   /**
    * Append CDN resize parameters to get a thumbnail suitable for TS3 avatars.
-   * NetEase and QQ Music CDNs support URL-based image resizing.
-   * BiliBili and YouTube covers fall through to the size-check guard.
+   * Some CDNs support URL-based image resizing.
+   * Other covers (e.g. YouTube) fall through to the size-check guard.
    */
   private thumbnailUrl(url: string): string {
-    if (url.includes("music.126.net") || url.includes("netease")) {
-      return url.includes("?") ? url : `${url}?param=200y200`;
-    }
-    if (url.includes("qqmusic") || url.includes("qq.com")) {
-      return url.replace(/\/\d+$/, "/200");
-    }
-    if (url.includes("bilivideo") || url.includes("hdslb")) {
-      // BiliBili CDN supports @<w>w_<h>h suffix
-      return url.includes("@") ? url : `${url}@200w_200h`;
-    }
     return url;
   }
 

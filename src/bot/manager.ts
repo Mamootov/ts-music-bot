@@ -1,22 +1,25 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
-import path from "node:path";
 import {
   BotInstance,
   type BotInstanceOptions,
 } from "./instance.js";
 import type { MusicProvider } from "../music/provider.js";
 import type { SubsonicProvider } from "../music/subsonic.js";
-import { YouTubeProvider } from "../music/youtube.js";
-import type { BotDatabase } from "../data/database.js";
+import {
+  normalizeAllowedGroups,
+  normalizeAllowedUsers,
+  type BotDatabase,
+  type BotInstance as SavedBotInstance,
+} from "../data/database.js";
 import { saveConfig, type BotConfig } from "../data/config.js";
 import type { Logger } from "../logger.js";
-
 import type { ServerProtocol } from "../ts-protocol/client.js";
 import type { AvatarStore } from "../data/avatars.js";
 import type { PermissionStore } from "../data/permissions.js";
-import type { SpotifyOAuth } from "../music/spotify/spotify-oauth.js";
 import { ManagedVoiceClientRegistry } from "./managed-voice-clients.js";
+import { formatConnectionError } from "./connection-errors.js";
+import type { ProxyRuntime } from "../net/proxy.js";
 
 /**
  * Run bot.connect() with a hard deadline. If the handshake hangs (e.g. the
@@ -27,7 +30,8 @@ import { ManagedVoiceClientRegistry } from "./managed-voice-clients.js";
 async function connectWithTimeout(
   bot: BotInstance,
   ms: number,
-  logger: Logger
+  logger: Logger,
+  context?: { host?: string; port?: number },
 ): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
@@ -39,8 +43,9 @@ async function connectWithTimeout(
   try {
     await Promise.race([bot.connect(), timeout]);
   } catch (err) {
+    const formatted = formatConnectionError(err, context);
     logger.warn(
-      { err, botId: bot.id },
+      { err: formatted, botId: bot.id },
       "Connect failed or timed out — tearing down instance"
     );
     try {
@@ -48,7 +53,7 @@ async function connectWithTimeout(
     } catch {
       // ignore teardown errors
     }
-    throw err;
+    throw formatted;
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -64,102 +69,89 @@ export interface CreateBotParams {
   channelId?: string;
   channelPassword?: string;
   autoStart?: boolean;
-  /** Force TS3 or TS6 protocol; omit or "unknown" for auto-detect. */
-  serverProtocol?: ServerProtocol;
+  /** Force TS3 or TS6 protocol; omit, "", or "unknown" for auto-detect. */
+  serverProtocol?: ServerProtocol | "";
   /** API key for TS6 HTTP Query (port 10080/10443). */
   ts6ApiKey?: string;
   /** Password required to join the TS server. */
   serverPassword?: string;
+  /** TeamSpeak Server Group IDs allowed to control this bot via poke. */
+  allowedGroups?: number[];
+  /** TeamSpeak client UIDs allowed to control this bot via poke. */
+  allowedUsers?: string[];
+}
+
+export interface BotManagerOptions {
+  youtubeProvider: MusicProvider;
+  soundcloudProvider?: MusicProvider;
+  streamProvider?: MusicProvider;
+  localProvider?: MusicProvider;
+  jellyfinProvider?: MusicProvider;
+  subsonicProvider?: SubsonicProvider;
+  database: BotDatabase;
+  config: BotConfig;
+  logger: Logger;
+  avatarStore: AvatarStore;
+  permissions: PermissionStore;
+  configPath: string;
+  proxyRuntime?: ProxyRuntime;
 }
 
 export class BotManager extends EventEmitter {
   private bots = new Map<string, BotInstance>();
   private readonly managedVoiceClients = new ManagedVoiceClientRegistry();
-  private neteaseProvider: MusicProvider;
-  private qqProvider: MusicProvider;
-  private bilibiliProvider: MusicProvider;
   private youtubeProvider: MusicProvider;
-  private localProvider: MusicProvider;
-  private kugouProvider: MusicProvider;
-  private spotifyProvider: MusicProvider;
-  private jellyfinProvider: MusicProvider;
-  private spotifyDataDir: string;
-  private readonly spotifyOAuth?: SpotifyOAuth;
+  private soundcloudProvider?: MusicProvider;
+  private streamProvider?: MusicProvider;
+  private localProvider?: MusicProvider;
+  private jellyfinProvider?: MusicProvider;
+  private readonly subsonicProvider?: SubsonicProvider;
   private database: BotDatabase;
   private config: BotConfig;
   private logger: Logger;
   private avatarStore: AvatarStore;
   private permissions: PermissionStore;
   private configPath: string;
+  private proxyRuntime?: ProxyRuntime;
 
-  constructor(
-    neteaseProvider: MusicProvider,
-    qqProvider: MusicProvider,
-    bilibiliProvider: MusicProvider,
-    database: BotDatabase,
-    config: BotConfig,
-    logger: Logger,
-    avatarStore: AvatarStore,
-    permissions: PermissionStore,
-    configPath: string,
-    localProvider?: MusicProvider,
-    kugouProvider?: MusicProvider,
-    spotifyProvider?: MusicProvider,
-    spotifyDataDir?: string,
-    spotifyOAuth?: SpotifyOAuth,
-    jellyfinProvider?: MusicProvider,
-    private readonly subsonicProvider?: SubsonicProvider,
-  ) {
+  constructor(options: BotManagerOptions) {
     super();
-    this.neteaseProvider = neteaseProvider;
-    this.qqProvider = qqProvider;
-    this.bilibiliProvider = bilibiliProvider;
-    this.youtubeProvider = new YouTubeProvider();
-    this.localProvider = localProvider ?? neteaseProvider;
-    this.kugouProvider = kugouProvider ?? neteaseProvider;
-    this.spotifyProvider = spotifyProvider ?? neteaseProvider;
-    this.jellyfinProvider = jellyfinProvider ?? neteaseProvider;
-    this.spotifyDataDir = spotifyDataDir ?? path.join(process.cwd(), "data", "spotify");
-    this.spotifyOAuth = spotifyOAuth;
+    this.youtubeProvider = options.youtubeProvider;
+    this.soundcloudProvider = options.soundcloudProvider;
+    this.streamProvider = options.streamProvider;
+    this.localProvider = options.localProvider;
+    this.jellyfinProvider = options.jellyfinProvider;
+    this.subsonicProvider = options.subsonicProvider;
     // Let the local provider see which uploads are still referenced by any
     // bot's queue, so it never deletes a file another queue/bot still needs.
     const referenceable = this.localProvider as Partial<{
       setInUseResolver: (resolver: () => Set<string>) => void;
-    }>;
-    referenceable.setInUseResolver?.(() => this.getReferencedLocalSongIds());
-    this.database = database;
-    this.config = config;
-    this.logger = logger;
-    this.avatarStore = avatarStore;
-    this.permissions = permissions;
-    this.configPath = configPath;
+    }> | undefined;
+    referenceable?.setInUseResolver?.(() => this.getReferencedLocalSongIds());
+    this.database = options.database;
+    this.config = options.config;
+    this.logger = options.logger;
+    this.avatarStore = options.avatarStore;
+    this.permissions = options.permissions;
+    this.configPath = options.configPath;
+    this.proxyRuntime = options.proxyRuntime;
   }
 
-  async createBot(params: CreateBotParams): Promise<BotInstance> {
-    const id = crypto.randomUUID();
-
-    const bot = new BotInstance({
+  private buildBotInstance(
+    id: string,
+    name: string,
+    tsOptions: BotInstanceOptions["tsOptions"],
+    allowedGroups?: number[],
+    allowedUsers?: string[],
+  ): BotInstance {
+    return new BotInstance({
       id,
-      name: params.name,
-      tsOptions: {
-        host: params.serverAddress,
-        port: params.serverPort,
-        queryPort: params.queryPort ?? 10011,
-        nickname: params.nickname,
-        defaultChannel: params.defaultChannel,
-        channelId: params.channelId,
-        channelPassword: params.channelPassword,
-        serverPassword: params.serverPassword,
-        serverProtocol: params.serverProtocol,
-        ts6ApiKey: params.ts6ApiKey,
-      },
-      neteaseProvider: this.neteaseProvider,
-      qqProvider: this.qqProvider,
-      bilibiliProvider: this.bilibiliProvider,
+      name,
+      tsOptions,
       youtubeProvider: this.youtubeProvider,
+      soundcloudProvider: this.soundcloudProvider,
+      streamProvider: this.streamProvider,
       localProvider: this.localProvider,
-      kugouProvider: this.kugouProvider,
-      spotifyProvider: this.spotifyProvider,
       jellyfinProvider: this.jellyfinProvider,
       subsonicProvider: this.subsonicProvider,
       database: this.database,
@@ -167,9 +159,35 @@ export class BotManager extends EventEmitter {
       logger: this.logger,
       avatarStore: this.avatarStore,
       managedVoiceClients: this.managedVoiceClients,
-      spotifyDataDir: this.spotifyDataDir,
-      spotifyOAuth: this.spotifyOAuth,
+      allowedGroups: normalizeAllowedGroups(allowedGroups),
+      allowedUsers: normalizeAllowedUsers(allowedUsers),
+      proxyRuntime: this.proxyRuntime,
     });
+  }
+
+  async createBot(params: CreateBotParams): Promise<BotInstance> {
+    const id = crypto.randomUUID();
+    const allowedGroups = normalizeAllowedGroups(params.allowedGroups);
+    const allowedUsers = normalizeAllowedUsers(params.allowedUsers);
+
+    const bot = this.buildBotInstance(
+      id,
+      params.name,
+      {
+        host: params.serverAddress,
+        port: params.serverPort,
+        queryPort: params.queryPort ?? (params.serverProtocol === "ts6" ? 10080 : 10011),
+        nickname: params.nickname,
+        defaultChannel: params.defaultChannel,
+        channelId: params.channelId,
+        channelPassword: params.channelPassword,
+        serverPassword: params.serverPassword,
+        serverProtocol: (params.serverProtocol || undefined) as ServerProtocol | undefined,
+        ts6ApiKey: params.ts6ApiKey,
+      },
+      allowedGroups,
+      allowedUsers,
+    );
 
     this.bots.set(id, bot);
     this.emit("botInstance", bot);
@@ -187,6 +205,8 @@ export class BotManager extends EventEmitter {
       serverProtocol: params.serverProtocol ?? "",
       ts6ApiKey: params.ts6ApiKey ?? "",
       serverPassword: params.serverPassword ?? "",
+      allowedGroups,
+      allowedUsers,
     });
 
     this.logger.info({ botId: id, name: params.name }, "Bot instance created");
@@ -215,6 +235,13 @@ export class BotManager extends EventEmitter {
     const existing = instances.find((i) => i.id === id);
     if (!existing) throw new Error(`Bot ${id} not found`);
 
+    const allowedGroups = params.allowedGroups !== undefined
+      ? normalizeAllowedGroups(params.allowedGroups)
+      : normalizeAllowedGroups(existing.allowedGroups);
+    const allowedUsers = params.allowedUsers !== undefined
+      ? normalizeAllowedUsers(params.allowedUsers)
+      : normalizeAllowedUsers(existing.allowedUsers);
+
     this.database.saveBotInstance({
       ...existing,
       name: params.name ?? existing.name,
@@ -224,19 +251,27 @@ export class BotManager extends EventEmitter {
       defaultChannel: params.defaultChannel ?? existing.defaultChannel,
       channelId: params.channelId ?? existing.channelId,
       channelPassword: params.channelPassword ?? existing.channelPassword,
+      autoStart: params.autoStart ?? existing.autoStart,
       serverProtocol: params.serverProtocol ?? existing.serverProtocol,
       ts6ApiKey: params.ts6ApiKey ?? existing.ts6ApiKey,
       serverPassword: params.serverPassword ?? existing.serverPassword,
+      allowedGroups,
+      allowedUsers,
     });
-    // Update in-memory name immediately (other fields need reconnect)
+    // Update in-memory name and poke allow-lists immediately (connection changes need reconnect)
     const bot = this.bots.get(id);
-    if (bot && params.name) {
-      bot.name = params.name;
+    if (bot) {
+      if (params.name) {
+        bot.name = params.name;
+      }
+      if (params.allowedGroups !== undefined || params.allowedUsers !== undefined) {
+        bot.updateAllowLists(allowedGroups, allowedUsers);
+      }
     }
     this.logger.info({ botId: id }, "Bot instance config updated (connection changes need restart)");
   }
 
-  getBotConfig(id: string): import("../data/database.js").BotInstance | undefined {
+  getBotConfig(id: string): SavedBotInstance | undefined {
     return this.database.getBotInstances().find((i) => i.id === id);
   }
 
@@ -264,26 +299,16 @@ export class BotManager extends EventEmitter {
     const oldBot = this.bots.get(id);
     if (!oldBot) throw new Error(`Bot ${id} not found`);
 
-    // Always tear down the outgoing instance before creating a replacement.
-    // Covers three cases:
-    //   1. oldBot is fully connected (manual restart)
-    //   2. oldBot is mid-handshake from a prior rapid start (isConnected()
-    //      still returns false but the library client is live and will leak
-    //      a TS session if we abandon it)
-    //   3. oldBot was just created by createBot but never connected — the
-    //      disconnect call is a cheap no-op here.
-    // Calling disconnect() is idempotent (disconnectEmitted guards event
-    // emission), so this is safe in all states.
     oldBot.disconnect();
 
     // Reload config from database so updated settings (channel, nickname, etc.) take effect
     const saved = this.database.getBotInstances().find((i) => i.id === id);
     if (saved) {
       const proto = saved.serverProtocol as "ts3" | "ts6" | "" | undefined;
-      const bot = new BotInstance({
-        id: saved.id,
-        name: saved.name,
-        tsOptions: {
+      const bot = this.buildBotInstance(
+        saved.id,
+        saved.name,
+        {
           host: saved.serverAddress,
           port: saved.serverPort,
           queryPort: proto === "ts6" ? 10080 : 10011,
@@ -299,27 +324,16 @@ export class BotManager extends EventEmitter {
           serverProtocol: proto === "ts3" || proto === "ts6" ? proto : undefined,
           ts6ApiKey: saved.ts6ApiKey || undefined,
         },
-        neteaseProvider: this.neteaseProvider,
-        qqProvider: this.qqProvider,
-        bilibiliProvider: this.bilibiliProvider,
-        youtubeProvider: this.youtubeProvider,
-        localProvider: this.localProvider,
-        kugouProvider: this.kugouProvider,
-        spotifyProvider: this.spotifyProvider,
-        jellyfinProvider: this.jellyfinProvider,
-        subsonicProvider: this.subsonicProvider,
-        database: this.database,
-        config: this.config,
-        logger: this.logger,
-        avatarStore: this.avatarStore,
-        managedVoiceClients: this.managedVoiceClients,
-        spotifyDataDir: this.spotifyDataDir,
-        spotifyOAuth: this.spotifyOAuth,
-      });
+        saved.allowedGroups,
+        saved.allowedUsers,
+      );
       this.bots.set(id, bot);
       this.emit("botInstance", bot);
-      await connectWithTimeout(bot, 15_000, this.logger);
-      // Mark as autoStart so it reconnects on Docker restart, and persist identity
+      await connectWithTimeout(bot, 15_000, this.logger, {
+        host: saved.serverAddress,
+        port: saved.serverPort,
+      });
+      // Mark as autoStart so it reconnects on restart, and persist identity
       this.database.saveBotInstance({ ...saved, autoStart: true });
       this.persistBotIdentity(saved, bot);
     } else {
@@ -332,7 +346,7 @@ export class BotManager extends EventEmitter {
     if (!bot) throw new Error(`Bot ${id} not found`);
     bot.disconnect();
 
-    // Mark as not autoStart so it stays stopped on Docker restart
+    // Mark as not autoStart so it stays stopped on restart
     const saved = this.database.getBotInstances().find((i) => i.id === id);
     if (saved) {
       this.database.saveBotInstance({ ...saved, autoStart: false });
@@ -343,10 +357,10 @@ export class BotManager extends EventEmitter {
     const savedInstances = this.database.getBotInstances();
     for (const saved of savedInstances) {
       const proto = saved.serverProtocol as "ts3" | "ts6" | "" | undefined;
-      const bot = new BotInstance({
-        id: saved.id,
-        name: saved.name,
-        tsOptions: {
+      const bot = this.buildBotInstance(
+        saved.id,
+        saved.name,
+        {
           host: saved.serverAddress,
           port: saved.serverPort,
           queryPort: proto === "ts6" ? 10080 : 10011,
@@ -359,23 +373,9 @@ export class BotManager extends EventEmitter {
           serverProtocol: proto === "ts3" || proto === "ts6" ? proto : undefined,
           ts6ApiKey: saved.ts6ApiKey || undefined,
         },
-        neteaseProvider: this.neteaseProvider,
-        qqProvider: this.qqProvider,
-        bilibiliProvider: this.bilibiliProvider,
-        youtubeProvider: this.youtubeProvider,
-        localProvider: this.localProvider,
-        kugouProvider: this.kugouProvider,
-        spotifyProvider: this.spotifyProvider,
-        jellyfinProvider: this.jellyfinProvider,
-        subsonicProvider: this.subsonicProvider,
-        database: this.database,
-        config: this.config,
-        logger: this.logger,
-        avatarStore: this.avatarStore,
-        managedVoiceClients: this.managedVoiceClients,
-        spotifyDataDir: this.spotifyDataDir,
-        spotifyOAuth: this.spotifyOAuth,
-      });
+        saved.allowedGroups,
+        saved.allowedUsers,
+      );
 
       this.bots.set(saved.id, bot);
       this.emit("botInstance", bot);
@@ -390,9 +390,18 @@ export class BotManager extends EventEmitter {
             "Auto-connected saved bot"
           );
         }).catch((err) => {
+          const formatted = formatConnectionError(err, {
+            host: saved.serverAddress,
+            port: saved.serverPort,
+          });
+          try {
+            bot.disconnect();
+          } catch {
+            // ignore teardown errors
+          }
           this.logger.error(
-            { err, botId: saved.id, name: saved.name },
-            "Failed to auto-connect bot (start manually from Settings)"
+            { err: formatted, botId: saved.id, name: saved.name },
+            `Failed to auto-connect bot: ${formatted.message}`
           );
         });
 
@@ -412,7 +421,7 @@ export class BotManager extends EventEmitter {
     );
   }
 
-  private persistBotIdentity(saved: import("../data/database.js").BotInstance, bot: BotInstance): void {
+  private persistBotIdentity(saved: SavedBotInstance, bot: BotInstance): void {
     const identity = bot.getIdentityExport();
     if (identity && identity !== saved.identity) {
       this.database.saveBotInstance({ ...saved, identity });

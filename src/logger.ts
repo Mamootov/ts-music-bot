@@ -2,12 +2,23 @@ import pino from "pino";
 import { isAxiosError } from "axios";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { redactProxySecrets } from "./net/proxy.js";
 
 export type Logger = pino.Logger;
 
 function serializeHttpError(error: unknown): unknown {
   if (!isAxiosError<{ code?: unknown }>(error)) {
-    return error instanceof Error ? pino.stdSerializers.err(error) : error;
+    if (error instanceof Error) {
+      const serialized = pino.stdSerializers.err(error);
+      if (typeof serialized.message === "string") {
+        serialized.message = redactProxySecrets(serialized.message);
+      }
+      if (typeof serialized.stack === "string") {
+        serialized.stack = redactProxySecrets(serialized.stack);
+      }
+      return serialized;
+    }
+    return typeof error === "string" ? redactProxySecrets(error) : error;
   }
   const upstreamCode = error.response?.data?.code;
   return {

@@ -26,7 +26,7 @@ export class ListeningSession {
 
   sourceResult(platform: string, status: SourceStatus) {
     if (status === "resolving") this.generation++;
-    const known = [...GATEABLE_PROVIDERS, "local", "spotify"].includes(platform);
+    const known = [...GATEABLE_PROVIDERS, "local"].includes(platform);
     this.source = { platform: known ? platform : "", status };
   }
 

@@ -1,62 +1,98 @@
-import axios from "axios";
+import type { Platform } from "../music/provider.js";
 
 /**
- * Parsing helpers for picking an EXACT song in a !play / !add / !playnext query,
- * so same-name songs can be disambiguated instead of always getting the single
- * most-popular search hit (issue #90).
- *
- * Two mechanisms:
- *  - A song reference: an explicit id / platform URL → play that exact song.
- *  - A selection index: "#N" → the Nth result of the previous !search.
+ * Parsing helpers for picking an exact song or playlist in !play / !add /
+ * !playnext / !playlist queries:
+ *  - A song reference: an explicit `id <id>` / `id:<id>` or supported platform URL
+ *  - A selection index: "#N" referencing the Nth result of the previous !search
+ *  - A playlist reference: a supported playlist URL
  */
 
 export interface SongRef {
   id: string;
   /**
-   * Platform inferred from a URL. `null` means the platform wasn't encoded in
-   * the reference (e.g. a bare `id:`), so the caller should fall back to the
-   * command's flags / default provider.
+   * Platform inferred from a URL. `null` means the platform was not encoded in
+   * the reference (e.g. a bare `id:`), so the caller falls back to the
+   * command's source flag / default provider.
    */
-  platform: "netease" | "qq" | "bilibili" | null;
+  platform: Platform | null;
+}
+
+export interface PlaylistRef {
+  id: string;
+  platform: Platform;
+}
+
+/** Drop the [URL]...[/URL] or [URL=...]...[/URL] BBCode that TeamSpeak wraps around pasted links. */
+export function stripUrlBBCode(text: string): string {
+  return (text ?? "").replace(/\[\/?url(?:=[^\]]*)?\]/gi, " ");
 }
 
 /**
- * Could this token plausibly BE an id on a supported platform?
- *   - NetEase / Kugou numeric ids      → all digits
- *   - BiliBili                         → BV + 8-12 alphanumerics
- *   - QQ mid (14), YouTube (11), Spotify (22), Jellyfin GUID / Kugou hash (32)
- *                                      → 11+ chars from the id alphabet
- * Deliberately conservative: anything rejected here just stays an ordinary
- * search term, which is what it almost certainly was.
+ * Could this token plausibly be an explicit track ID on a supported source?
+ *   - Numeric IDs (e.g. Subsonic/Jellyfin numeric IDs)
+ *   - 11+ char alphanumeric/dash/underscore IDs (YouTube 11-char IDs, Jellyfin GUIDs)
  */
 function looksLikeSongId(token: string): boolean {
-  return /^(?:\d+|BV[0-9A-Za-z]{8,12}|[0-9A-Za-z_-]{11,})$/i.test(token);
+  return /^(?:\d+|[0-9A-Za-z_-]{11,})$/.test(token);
+}
+
+const YOUTUBE_ID_RE = /^[0-9A-Za-z_-]{11}$/;
+
+function extractHttpUrl(text: string): { raw: string; parsed: URL } | null {
+  const urlMatch = /https?:\/\/[^\s\]"'<>]+/i.exec(text);
+  if (!urlMatch) return null;
+  const cleaned = urlMatch[0].replace(/[.,;)\]]+$/, "");
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return { raw: cleaned, parsed };
+  } catch {
+    return null;
+  }
+}
+
+function isSoundCloudHost(host: string): boolean {
+  return host === "soundcloud.com" || host === "m.soundcloud.com" || host === "on.soundcloud.com";
+}
+
+function isSoundCloudSetUrl(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+  if (host !== "soundcloud.com" && host !== "m.soundcloud.com") return false;
+  return /^\/[^/]+\/sets\/[^/]+/i.test(parsed.pathname);
+}
+
+/** Extract a YouTube video ID from watch, short, music, shorts, live, or embed URLs. */
+function extractYouTubeVideoId(text: string): string | null {
+  const found = extractHttpUrl(text);
+  if (!found) return null;
+  const { parsed } = found;
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+  if (host === "youtu.be") {
+    const id = parsed.pathname.replace(/^\/+/, "").split("/")[0] ?? "";
+    return YOUTUBE_ID_RE.test(id) ? id : null;
+  }
+  if (host === "youtube.com" || host === "m.youtube.com" || host === "music.youtube.com") {
+    const v = parsed.searchParams.get("v") ?? "";
+    if (YOUTUBE_ID_RE.test(v)) return v;
+    const pathMatch = /^\/(?:shorts|embed|live|v)\/([0-9A-Za-z_-]{11})(?:[/?#]|$)/.exec(parsed.pathname);
+    if (pathMatch) return pathMatch[1];
+  }
+  return null;
 }
 
 /**
- * Detect an explicit song reference in a query. Recognizes:
- *   - `id <id>` / `id:<id>`             → platform from flags/default
- *   - NetEase song URL                  → music.163.com/song?id=N (also /#/song?id=N, /song/N)
- *   - QQ song URL                       → y.qq.com/.../songDetail/MID (or ?songmid=MID)
- *   - BiliBili BVID (bare or in a URL)  → bilibili.com/video/BVxxxx, b23.tv, or BVxxxx
- * Returns `null` for a plain search term (the common case).
+ * Detect an explicit song reference in a query:
+ *   - `id <id>` / `id:<id>` -> platform from flags/default (`null`)
+ *   - YouTube watch / short / music / shorts / embed URL -> `{ id, platform: "youtube" }`
+ *   - SoundCloud track / short URL -> `{ id: url, platform: "soundcloud" }`
+ *   - Any other HTTP(S) URL (direct stream, radio, Bandcamp, Vimeo, etc.) -> `{ id: url, platform: "stream" }`
+ * Returns `null` for plain search terms or non-HTTP(S) schemes.
  */
 export function parseSongRef(raw: string): SongRef | null {
-  const q = (raw ?? "").trim();
+  const q = stripUrlBBCode(raw).trim();
   if (!q) return null;
 
-  // Explicit id — platform decided by the command's flags/default. The
-  // separator is a colon or plain whitespace, so `id <id>` matches the
-  // `!<cmd> <sub> <arg>` shape of every other command (issue #139) while the
-  // older `id:<id>` keeps working. Strip trailing punctuation that tags along
-  // from a chat paste ("id:12345." / "id:12345)") — no supported id
-  // (numeric / BVID / mid) ends in those.
-  //
-  // The colon is an unambiguous sigil, so `id:<anything>` is always an id. A
-  // space is not: "ID 4" and "ID Bruno" are real track titles, and `id <url>`
-  // has to keep resolving as a URL. So the space form only claims tokens that
-  // could actually be an id; anything else falls through to the URL branches
-  // below and ultimately to a plain search.
   const idPrefix = /^id(:\s*|\s+)(\S+)$/i.exec(q);
   if (idPrefix) {
     const id = idPrefix[2].replace(/[.,;)\]]+$/, "");
@@ -65,30 +101,18 @@ export function parseSongRef(raw: string): SongRef | null {
     }
   }
 
-  // BiliBili BV id, bare or inside a bilibili URL (NetEase ids are numeric, so
-  // a "BV..." token never collides with them).
-  const bv = /BV[0-9A-Za-z]{8,12}/.exec(q);
-  if (bv && (/^BV[0-9A-Za-z]{8,12}$/.test(q) || /bilibili\.com|b23\.tv/i.test(q))) {
-    // Extract the query attached to this BV id, including in [URL=...] tags.
-    const suffix = q.slice(bv.index + bv[0].length);
-    const query = /^\/?\?([^#\s[\]]*)/.exec(suffix)?.[1];
-    const page = new URLSearchParams(query).get("p");
-    return { id: page && /^\d+$/.test(page) ? `${bv[0]}?p=${page}` : bv[0], platform: "bilibili" };
+  const ytId = extractYouTubeVideoId(q);
+  if (ytId) {
+    return { id: ytId, platform: "youtube" };
   }
 
-  // NetEase song URL. Only treat `id=N` as a SONG id when the URL is not a
-  // collection page (playlist/album/artist/toplist/djradio) — those reuse the
-  // same `id=` param but are NOT songs; getSongDetail() would 404 them into a
-  // confusing "no song" error instead of falling back to a normal search.
-  if (/music\.163\.com/i.test(q) && !/(playlist|album|artist|toplist|djradio)/i.test(q)) {
-    const m = /[?&#/]id=(\d+)/.exec(q) ?? /\/song\/(\d+)/.exec(q);
-    if (m) return { id: m[1], platform: "netease" };
-  }
-
-  // QQ song URL.
-  if (/y\.qq\.com/i.test(q)) {
-    const m = /songDetail\/([0-9A-Za-z]+)/.exec(q) ?? /[?&]songmid=([0-9A-Za-z]+)/i.exec(q);
-    if (m) return { id: m[1], platform: "qq" };
+  const httpUrl = extractHttpUrl(q);
+  if (httpUrl) {
+    const host = httpUrl.parsed.hostname.toLowerCase().replace(/^www\./, "");
+    if (isSoundCloudHost(host) && !isSoundCloudSetUrl(httpUrl.parsed)) {
+      return { id: httpUrl.raw, platform: "soundcloud" };
+    }
+    return { id: httpUrl.raw, platform: "stream" };
   }
 
   return null;
@@ -96,7 +120,7 @@ export function parseSongRef(raw: string): SongRef | null {
 
 /**
  * Detect a "#N" selection token (1-based) referencing the previous !search.
- * Returns the positive integer, or `null` when the query isn't a selection.
+ * Returns the positive integer, or `null` when the query is not a selection.
  */
 export function parseSelectionIndex(raw: string): number | null {
   const m = /^#\s*(\d+)$/.exec((raw ?? "").trim());
@@ -105,81 +129,34 @@ export function parseSelectionIndex(raw: string): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-export interface PlaylistRef {
-  id: string;
-  platform: "netease" | "qq" | "youtube";
-}
-
-/** Drop the [URL]…[/URL] BBCode the TeamSpeak client wraps around pasted links. */
-function stripUrlBBCode(text: string): string {
-  return text.replace(/\[\/?url(?:=[^\]]*)?\]/gi, " ");
-}
-
 /**
- * Detect a playlist URL (#160) — a web link, or the full link inside an app's
- * share text. The platform comes from the URL, so a QQ link works without
- * `-q`. Returns `null` for anything else (a playlist name or bare id), which
- * the caller handles as before.
+ * Detect a supported playlist URL (YouTube playlist or SoundCloud set, with or
+ * without TeamSpeak [URL] BBCode).
+ * Returns `null` for plain playlist names or bare IDs.
  */
 export function parsePlaylistRef(raw: string): PlaylistRef | null {
-  const q = stripUrlBBCode(raw ?? "").trim();
+  const q = stripUrlBBCode(raw).trim();
   if (!q) return null;
 
-  if (/music\.163\.com/i.test(q)) {
-    const m = /[?&#/]id=(\d+)/.exec(q) ?? /\/playlist\/(\d+)/.exec(q);
-    if (m) return { id: m[1], platform: "netease" };
+  const found = extractHttpUrl(q);
+  if (!found) return null;
+  const { raw: url, parsed } = found;
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+  if (
+    host === "youtube.com" ||
+    host === "m.youtube.com" ||
+    host === "music.youtube.com" ||
+    host === "youtu.be"
+  ) {
+    const list = parsed.searchParams.get("list") ?? "";
+    if (/^[\w-]+$/.test(list)) {
+      return { id: list, platform: "youtube" };
+    }
   }
 
-  if (/y\.qq\.com/i.test(q)) {
-    const m = /\/playlist\/(\d+)/.exec(q) ?? /[?&](?:id|disstid)=(\d+)/.exec(q);
-    if (m) return { id: m[1], platform: "qq" };
-  }
-
-  if (/youtube\.com|youtu\.be/i.test(q)) {
-    const m = /[?&]list=([\w-]+)/.exec(q);
-    if (m) return { id: m[1], platform: "youtube" };
+  if (isSoundCloudSetUrl(parsed)) {
+    return { id: url, platform: "soundcloud" };
   }
 
   return null;
-}
-
-/**
- * Find a NetEase (163cn.tv) or QQ Music (c6.y.qq.com/base/fcgi-bin/u) share
- * short link — what the phone apps copy. Only these hosts are recognized so
- * the bot never fetches an arbitrary user-supplied URL.
- */
-export function findShareShortLink(raw: string): string | null {
-  const q = stripUrlBBCode(raw ?? "");
-  const m =
-    /https?:\/\/163cn\.(?:tv|link)\/[0-9A-Za-z]+/i.exec(q) ??
-    /https?:\/\/c\d*\.y\.qq\.com\/base\/fcgi-bin\/u\?__=[0-9A-Za-z]+/i.exec(q);
-  return m ? m[0] : null;
-}
-
-type RedirectGet = (url: string) => Promise<{ status: number; location: string | undefined }>;
-
-const redirectGet: RedirectGet = async (url) => {
-  const res = await axios.get(url, {
-    maxRedirects: 0,
-    timeout: 5000,
-    validateStatus: () => true,
-    responseType: "stream",
-  });
-  res.data?.destroy?.();
-  const location = res.headers.location;
-  return { status: res.status, location: typeof location === "string" ? location : undefined };
-};
-
-/** Follow a share short link one hop. Returns the target URL, or null. */
-export async function resolveShareLink(
-  url: string,
-  get: RedirectGet = redirectGet,
-): Promise<string | null> {
-  try {
-    const { status, location } = await get(url);
-    if (status < 300 || status >= 400 || !location) return null;
-    return new URL(location, url).toString();
-  } catch {
-    return null;
-  }
 }

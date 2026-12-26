@@ -31,8 +31,8 @@ it("flushes normalized finite HTTP audio on EOF, advances once and honors stop",
     if (!address || typeof address === "string") throw new Error("Missing local test server");
     const url = "http://127.0.0.1:" + address.port + "/sample";
     const getSongUrl = vi.fn(async (_id: string) => ({ url }));
-    const provider = { platform: "netease", getSongUrl } as unknown as MusicProvider;
-    const song = { platform: "netease" as const, id: "one", name: "Test", artist: "", album: "", coverUrl: "", duration: 1.2 };
+    const provider = { platform: "youtube", getSongUrl } as unknown as MusicProvider;
+    const song = { platform: "youtube" as const, id: "one", name: "Test", artist: "", album: "", coverUrl: "", duration: 1.2 };
     const config = { ...getDefaultConfig(), savedQueuesEnabled: true };
     db.saveBotInstance({ id: "bot", name: "Test", nickname: "Test", serverAddress: "localhost", serverPort: 9987,
       defaultChannel: "", channelId: "", channelPassword: "", serverPassword: "", serverProtocol: "", ts6ApiKey: "", autoStart: false });
@@ -42,7 +42,7 @@ it("flushes normalized finite HTTP audio on EOF, advances once and honors stop",
       id: "bot", name: "Test", database: db, config, logger: pino({ level: "silent" }),
       tsOptions: { host: "localhost", port: 9987, nickname: "Test" } as BotInstanceOptions["tsOptions"],
       avatarStore: { read: () => null } as unknown as BotInstanceOptions["avatarStore"],
-      neteaseProvider: provider, qqProvider: provider, youtubeProvider: provider, bilibiliProvider: provider,
+      youtubeProvider: provider,
     });
     // Only the TeamSpeak connection and profile are simulated. Exercise the real
     // FFmpeg process, Opus encoder, event chain and persisted opt-in settings.

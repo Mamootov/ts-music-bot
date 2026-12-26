@@ -3,7 +3,7 @@ import { ListeningSession } from "./listening.js";
 import { BotInstance } from "./instance.js";
 import { createOpusEncoder } from "../audio/encoder.js";
 
-const song = { name: "Echo", id: "1", album: "", platform: "qq" as const, artist: "Sol", duration: 1, coverUrl: "" };
+const song = { name: "Echo", id: "1", album: "", platform: "youtube" as const, artist: "Sol", duration: 1, coverUrl: "" };
 afterEach(() => { vi.useRealTimers(); });
 
 it("stops a tone on channel change and never sends during lookup", async () => {
@@ -20,12 +20,12 @@ it("stops a tone on channel change and never sends during lookup", async () => {
   await vi.runAllTimersAsync();
   expect(await test).toBe("interrupted");
   expect(sendVoiceData).toHaveBeenCalledTimes(1);
-  listening.sourceResult("qq", "resolving");
+  listening.sourceResult("youtube", "resolving");
   expect(await bot.testTone()).toBe("busy");
   listening.finish("stopped");
   expect(listening.snapshot().source.status).toBe("unchecked");
   const next = bot.testTone();
-  listening.sourceResult("qq", "resolving");
+  listening.sourceResult("youtube", "resolving");
   await vi.runAllTimersAsync();
   expect(await next).toBe("interrupted");
   expect(sendVoiceData).toHaveBeenCalledTimes(2);

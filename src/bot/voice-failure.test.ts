@@ -7,20 +7,28 @@ import { PlayQueue } from "../audio/queue.js";
 import { PCM_FRAME_BYTES } from "../audio/encoder.js";
 import { TS3Client } from "../ts-protocol/client.js";
 
-function makeHarness(platform: "bilibili" | "spotify" = "bilibili") {
+function makeHarness(platform: "youtube" | "subsonic" = "youtube") {
   const logger = pino({ level: "silent" });
   const player = new AudioPlayer(logger);
   const queue = new PlayQueue();
-  queue.add({ id: "offline-fixture", name: "67-minute fixture", artist: "fixture", album: "", coverUrl: "", platform, duration: 4020 });
+  queue.add({
+    id: "offline-fixture",
+    name: "67-minute fixture",
+    artist: "fixture",
+    album: "",
+    coverUrl: "",
+    platform,
+    duration: 4020,
+    url: "https://offline.invalid/initial.m4s",
+  });
   queue.play();
   Object.assign(player, { state: "playing", framesPlayed: 111000 });
   const tsClient = new TS3Client({ host: "localhost", port: 9987, queryPort: 10011, nickname: "OfflineFixture" }, logger);
-  let sidecarPauses = 0;
   const bot = Object.assign(new EventEmitter(), {
     logger, player, queue, tsClient, connected: true, autoPaused: true,
+    config: { enabledProviders: ["youtube", "subsonic"] },
     playResolvedStream: BotInstance.prototype["playResolvedStream"],
     streamRecovery: null, lifecycleGeneration: 0,
-    spotifyController: Object.assign(new EventEmitter(), { pause: async () => { sidecarPauses++; } }),
   });
   const methods = BotInstance.prototype as unknown as {
     setupTsEvents(this: typeof bot): void;
@@ -28,13 +36,13 @@ function makeHarness(platform: "bilibili" | "spotify" = "bilibili") {
   };
   Object.assign(bot, { cmdPause: methods.cmdPause });
   methods.setupTsEvents.call(bot);
-  return { bot, player, queue, tsClient, sidecarPauses: () => sidecarPauses };
+  return { bot, player, queue, tsClient };
 }
 
 afterEach(() => { vi.clearAllTimers(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("BotInstance persistent voice send failure", () => {
-  it.each(["bilibili", "spotify"] as const)("pauses %s while retaining the song and playback position", platform => {
+  it.each(["youtube", "subsonic"] as const)("pauses %s while retaining the song and playback position", platform => {
     const h = makeHarness(platform);
     const song = h.queue.current();
     let changes = 0;
@@ -47,7 +55,6 @@ describe("BotInstance persistent voice send failure", () => {
       expect(h.queue.size()).toBe(1);
       expect(h.bot.autoPaused).toBe(false);
       expect(changes).toBe(1);
-      expect(h.sidecarPauses()).toBe(platform === "spotify" ? 1 : 0);
       h.tsClient.emit("voiceSendFailed", { consecutiveFailures: 200, durationMs: 4000 });
       expect(changes).toBe(1);
     } finally { h.player.stop(); }
@@ -66,10 +73,6 @@ describe("BotInstance persistent voice send failure", () => {
       expect(frames).toBe(50);
       h.tsClient.emit("voiceSendFailed", { consecutiveFailures: 100, durationMs: 2000 });
       vi.advanceTimersByTime(3000);
-      // Pausing emits a short de-click fade tail (pauseFrames) so the last
-      // audible frames ramp down instead of cutting off (a0f0b49). What this
-      // test guards is what happens AFTER that: the scheduler must go quiet
-      // and elapsed must stop advancing.
       expect(h.player.getState()).toBe("paused");
       const framesAfterFade = frames;
       const elapsedAfterFade = h.player.getElapsed();
@@ -98,8 +101,6 @@ describe("BotInstance persistent voice send failure", () => {
     let resolve!: (result: { url: string }) => void;
     const lookup = new Promise<{ url: string }>(done => { resolve = done; });
     Object.assign(h.bot, { getProviderFor: () => ({ getSongUrl: () => lookup }) });
-    // Isolate only process creation; the actual stop, seek, state, session,
-    // recovery method and pause method remain in use.
     vi.spyOn(h.player, "play").mockImplementation((_url, seek, duration) => {
       h.player.stop();
       Object.assign(h.player, { state: "playing", seekOffset: seek, currentSongDuration: duration });
