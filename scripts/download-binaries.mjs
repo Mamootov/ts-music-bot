@@ -2,8 +2,8 @@
 
 /**
  * Verify / download / repair the native binaries used by TSMusicBot
- * (ffmpeg-static + @discordjs/opus + better-sqlite3), preferring the
- * npmmirror CDN so China users never have to reach GitHub.
+ * (ffmpeg-static + @discordjs/opus + better-sqlite3) from official GitHub
+ * release URLs (or an optional mirror base URL passed on the command line).
  *
  * Called by setup.bat / setup.sh after `npm install --ignore-scripts`.
  *
@@ -58,7 +58,7 @@ const NODE_MODULES = join(ROOT, "node_modules");
 const BACKUP_DIR = join(NODE_MODULES, ".tsmusicbot-backup");
 const STAMP_FILE = join(NODE_MODULES, ".tsmusicbot-abi");
 
-const CDN = process.argv[2] || "https://cdn.npmmirror.com/binaries";
+const CUSTOM_MIRROR = (process.argv[2] || "").replace(/\/+$/, "");
 const PLATFORM = process.platform;
 const ARCH = process.arch;
 const NODE_ABI = process.versions.modules;
@@ -195,7 +195,7 @@ function loadTar() {
     tarModule = createRequire(import.meta.url)("tar");
   } catch {
     throw new Error(
-      "'tar' module not available / 找不到 tar 模块 — run `npm install tar` in the project root and retry",
+      "'tar' module not available — run `npm install tar` in the project root and retry",
     );
   }
   return tarModule;
@@ -428,14 +428,13 @@ function explainMissingPrebuild(name, version, err) {
   if (!/HTTP 404/.test(err.message)) return;
   log(`${name}: ${name}@${version} ships no prebuilt binary for Node ${NODE_MAJOR} (ABI ${NODE_ABI})`);
   log(
-    `${name}: Node ${TESTED_NODE_MAJOR} LTS has one — switching Node is usually much quicker than ` +
-      `setting up a compiler (换用 Node ${TESTED_NODE_MAJOR} LTS 通常比装编译环境快得多)`,
+    `${name}: Node ${TESTED_NODE_MAJOR} LTS has a prebuild — switching to Node ${TESTED_NODE_MAJOR} LTS is usually much quicker than setting up a C++ compiler.`,
   );
 }
 
 function buildToolsHint() {
   log("Install build tools first:");
-  log("  Windows: npm install --global windows-build-tools  (或安装 Visual Studio Build Tools + Python)");
+  log("  Windows: install Visual Studio Build Tools (Desktop development with C++) + Python");
   log("  Ubuntu/Debian: sudo apt install build-essential python3");
   log("  CentOS/RHEL:   sudo yum groupinstall 'Development Tools'");
 }
@@ -476,11 +475,13 @@ async function ensureFfmpeg() {
     log(`${name}: ffmpeg binary missing, downloading...`);
   }
 
-  const url = `${CDN}/ffmpeg-static/b6.1.1/ffmpeg-${PLATFORM}-${ARCH}.gz`;
+  const url = CUSTOM_MIRROR
+    ? `${CUSTOM_MIRROR}/ffmpeg-static/b6.1.1/ffmpeg-${PLATFORM}-${ARCH}.gz`
+    : `https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-${PLATFORM}-${ARCH}.gz`;
   const backup = stash(ffDest);
   const tmpDest = `${ffDest}.tsmb-tmp-${process.pid}`;
   try {
-    log(`${name}: GET ${url}  (~80 MB, 这一步比较慢,请耐心等待)`);
+    log(`${name}: GET ${url}  (~80 MB, this may take a moment)`);
     const buf = await download(url);
     await pipeline(Readable.from(buf), createGunzip(), createWriteStream(tmpDest));
     ensureExecutable(tmpDest);
@@ -530,10 +531,12 @@ async function ensureOpus() {
   log(`${name}: unusable — ${describeProbe(before)}`);
   log(`${name}: installing a build for ABI ${NODE_ABI}...`);
 
-  const version = readInstalledVersion(name) || "0.10.0";
-  const url =
-    `${CDN}/@discordjs/opus/v${version}/opus-v${version}` +
-    `-node-v${NODE_ABI}-napi-v3-${PLATFORM}-${ARCH}-unknown-unknown.tar.gz`;
+  const version = readInstalledVersion(name) || "0.11.0";
+  const url = CUSTOM_MIRROR
+    ? `${CUSTOM_MIRROR}/@discordjs/opus/v${version}/opus-v${version}` +
+      `-node-v${NODE_ABI}-napi-v3-${PLATFORM}-${ARCH}-unknown-unknown.tar.gz`
+    : `https://github.com/discordjs/opus/releases/download/v${version}/opus-v${version}` +
+      `-node-v${NODE_ABI}-napi-v3-${PLATFORM}-${ARCH}-unknown-unknown.tar.gz`;
 
   const backup = stash(destDir);
   let staging = null;
@@ -552,9 +555,9 @@ async function ensureOpus() {
       renameSync(staged, destDir); // atomic swap, same volume
       log(`${name}: prebuilt binary installed`);
     } catch (cdnErr) {
-      log(`${name}: CDN install failed (${cdnErr.message})`);
+      log(`${name}: download failed (${cdnErr.message})`);
       explainMissingPrebuild(name, version, cdnErr);
-      log(`${name}: falling back to a source build — 'npm rebuild ${name}' (可能需要几分钟)`);
+      log(`${name}: falling back to a source build — 'npm rebuild ${name}' (this may take a few minutes)`);
       buildFromSource(`npm rebuild ${name}`);
     }
 
@@ -604,7 +607,9 @@ async function ensureBetterSqlite3() {
   log(`${name}: replacing the native binary with a build for ABI ${NODE_ABI}...`);
 
   const version = readInstalledVersion(name) || "12.11.1";
-  const url = `${CDN}/${name}/v${version}/${name}-v${version}-node-v${NODE_ABI}-${PLATFORM}-${ARCH}.tar.gz`;
+  const url = CUSTOM_MIRROR
+    ? `${CUSTOM_MIRROR}/${name}/v${version}/${name}-v${version}-node-v${NODE_ABI}-${PLATFORM}-${ARCH}.tar.gz`
+    : `https://github.com/WiseLibs/better-sqlite3/releases/download/v${version}/${name}-v${version}-node-v${NODE_ABI}-${PLATFORM}-${ARCH}.tar.gz`;
 
   const backup = stash(dest);
   let staging = null;
@@ -623,9 +628,9 @@ async function ensureBetterSqlite3() {
       renameSync(staged, dest); // atomic swap, same volume
       log(`${name}: prebuilt binary installed (${humanSize(dest)})`);
     } catch (cdnErr) {
-      log(`${name}: CDN install failed (${cdnErr.message})`);
+      log(`${name}: download failed (${cdnErr.message})`);
       explainMissingPrebuild(name, version, cdnErr);
-      log(`${name}: falling back to a source build — 'npm rebuild ${name} --build-from-source' (可能需要几分钟)`);
+      log(`${name}: falling back to a source build — 'npm rebuild ${name} --build-from-source' (this may take a few minutes)`);
       buildFromSource(`npm rebuild ${name} --build-from-source`);
     }
 
@@ -685,7 +690,7 @@ const STEPS = [
 ];
 
 try {
-  log(`Node ${process.version} (ABI ${NODE_ABI}), ${PLATFORM}-${ARCH}, CDN ${CDN}`);
+  log(`Node ${process.version} (ABI ${NODE_ABI}), ${PLATFORM}-${ARCH}, source ${CUSTOM_MIRROR || "GitHub releases"}`);
 
   recoverOrphanedBackups();
 
@@ -739,7 +744,7 @@ try {
   if (broken.length > 0) {
     log("");
     log(`ERROR: required native module(s) unusable: ${broken.map((r) => r.name).join(", ")}`);
-    log("必需的原生模块不可用,机器人无法启动 —— 请查看上面的错误信息。");
+    log("Required native modules are unavailable; the bot cannot start — see details above.");
     process.exitCode = 1;
   } else {
     log("All required native modules are ready.");

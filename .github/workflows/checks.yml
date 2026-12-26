@@ -1,7 +1,9 @@
-name: Pull request checks
+name: CI checks
 on:
+  push:
+    branches: [main, global-music-bot]
   pull_request:
-    branches: [main]
+    branches: [main, global-music-bot]
   workflow_dispatch:
 
 permissions:

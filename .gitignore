@@ -2,6 +2,7 @@ node_modules/
 dist/
 /data/
 *.db
+*.log
 .env
 config.json
 cookies/
@@ -9,6 +10,6 @@ cookies/
 .worktrees/
 .claude/
 .gemini/
-setup.log
 /bin/
-scripts/navbar_bigger.png
+.DS_Store
+Thumbs.db

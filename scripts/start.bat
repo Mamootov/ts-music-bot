@@ -23,17 +23,13 @@ if not exist "node_modules" (
 )
 
 :: Check if build output exists
-if not exist "dist" (
+if not exist "dist\index.js" (
     echo Build not found. Please run scripts\setup.bat first.
     pause
     exit /b 1
 )
 
-:: Preflight: do the compiled native modules match THIS Node version?
-:: Switching Node majors after setup leaves node_modules built for the old ABI;
-:: without this check the bot dies mid-startup with a NODE_MODULE_VERSION stack.
-:: check-native.mjs prints the bilingual explanation itself; keep the lines in
-:: this block pure ASCII (cmd.exe garbles multi-byte text inside blocks).
+:: Preflight: verify native modules match this Node.js ABI
 node scripts\check-native.mjs
 if errorlevel 1 (
     echo.
@@ -42,19 +38,10 @@ if errorlevel 1 (
     exit /b 1
 )
 
-:: Ensure PowerShell is in PATH (fix for jdymusic CDN playback on some systems)
-where powershell >nul 2>&1
-if errorlevel 1 (
-    if exist "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" (
-        set "PATH=%PATH%;C:\Windows\System32\WindowsPowerShell\v1.0\"
-    )
-)
-
 :: Start the application
-echo WebUI: http://localhost:3000
+echo WebUI: http://127.0.0.1:19300
 echo Press Ctrl+C to stop.
 echo.
 node dist/index.js
 
 pause
-

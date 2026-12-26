@@ -116,34 +116,29 @@ function report() {
   out("");
   out("============================================================");
   if (mismatch) {
-    out("  [ERROR] 原生模块与当前 Node 版本不匹配");
-    out("          Native modules do not match this Node version");
+    out("  [ERROR] Native modules do not match this Node.js version");
   } else {
-    out("  [ERROR] 原生模块无法加载 / native module failed to load");
+    out("  [ERROR] Required native module failed to load");
   }
   out("============================================================");
-  out(`  本机 Node / running Node : ${process.version}  (ABI ${NODE_ABI})`);
+  out(`  Running Node : ${process.version}  (ABI ${NODE_ABI})`);
   if (stamp && stamp.abi) {
-    out(`  安装时 Node / built with : ${stamp.nodeVersion || "?"}  (ABI ${stamp.abi})`);
-    out(`                             ← node_modules/.tsmusicbot-abi, ${stamp.updatedAt || "?"}`);
+    out(`  Built with   : ${stamp.nodeVersion || "?"}  (ABI ${stamp.abi})`);
+    out(`                 <- node_modules/.tsmusicbot-abi, ${stamp.updatedAt || "?"}`);
   }
   out("");
   for (const b of broken) {
     if (b.abiMismatch) {
-      out(`  x ${b.spec}: 本机 Node ${process.version} (ABI ${NODE_ABI}),`);
-      out(`      但 node_modules 里的原生模块是给 ABI ${b.compiledAbi} 编译的。`);
-      out(`      built for ABI ${b.compiledAbi}, this Node needs ABI ${NODE_ABI}.`);
+      out(`  x ${b.spec}: built for ABI ${b.compiledAbi}, but this Node (${process.version}) needs ABI ${NODE_ABI}.`);
     } else {
       out(`  x ${b.spec}: ${b.error}`);
     }
   }
   out("");
-  out("  怎么修 / How to fix:");
-  out(`    1) 重新运行安装脚本 / re-run setup:  ${setupCmd}`);
-  out("       (它会自动为当前 Node 版本重新安装原生模块)");
-  out("       (setup now repairs the native modules for whatever Node you run)");
-  out("    2) 或者换回安装时用的 Node 版本 / or switch back to the Node version");
-  out("       you installed with, then start again.");
+  out("  How to fix:");
+  out(`    1) Re-run setup or rebuild native modules: ${setupCmd}`);
+  out("       or run: npm rebuild");
+  out("    2) Or switch back to the Node.js version you installed with (Node 22 LTS recommended).");
   out("============================================================");
   out("");
 }
