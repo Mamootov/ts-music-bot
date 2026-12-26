@@ -26,7 +26,7 @@ export function useSavedQueues() {
         disabled.value = true;
         queues.value = [];
       } else {
-        error.value = '加载已保存队列失败';
+        error.value = 'Failed to load saved queues';
       }
     } finally {
       loading.value = false;

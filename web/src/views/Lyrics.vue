@@ -3,7 +3,7 @@
     <div class="lyrics-overlay" />
     <button class="back-btn" @click="goBack">
       <Icon icon="mdi:arrow-left" />
-      返回
+      Back
     </button>
 
     <div v-if="currentSong" class="lyrics-content">
@@ -16,8 +16,8 @@
       </div>
 
       <div class="lyrics-right" :class="{ 'lyrics-untimed': unsynced }">
-        <div v-if="loading" class="lyrics-loading">加载歌词中...</div>
-        <div v-else-if="lines.length === 0" class="lyrics-empty">暂无歌词</div>
+        <div v-if="loading" class="lyrics-loading">Loading lyrics...</div>
+        <div v-else-if="lines.length === 0" class="lyrics-empty">No lyrics available</div>
         <div v-else-if="unsynced" class="lyrics-plain">{{ plainLyrics }}</div>
         <div v-else class="lyrics-scroll" ref="scrollContainer">
           <div class="lyrics-inner" :style="{ transform: `translateY(${scrollOffset}px)`, transition: 'transform 0.6s cubic-bezier(0.25, 0.1, 0.25, 1)' }">
@@ -40,7 +40,7 @@
     </div>
 
     <div v-else class="no-song">
-      当前没有正在播放的歌曲
+      Nothing is currently playing
     </div>
   </div>
 </template>

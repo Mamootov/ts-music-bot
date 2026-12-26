@@ -1,9 +1,9 @@
 <template>
   <div class="library-page">
-    <h1 class="page-title">音乐库</h1>
+    <h1 class="page-title">Library</h1>
 
     <section v-if="subsonicAlbums.length > 0" class="section">
-      <h2 class="section-title">Subsonic 最近添加</h2>
+      <h2 class="section-title">Recently Added (Subsonic)</h2>
       <div class="playlist-grid">
         <RouterLink
           v-for="album in subsonicAlbums"
@@ -18,11 +18,11 @@
       </div>
     </section>
 
-    <!-- 我的收藏 -->
+    <!-- Favorites -->
     <section class="section" v-if="store.favoritedPlaylists.length > 0">
       <h2 class="section-title">
         <Icon icon="mdi:heart" style="color: var(--color-primary)" />
-        我的收藏
+        Favorites
         <span class="section-count">{{ store.favoritedPlaylists.length }}</span>
       </h2>
       <div class="playlist-grid">
@@ -34,15 +34,15 @@
         >
           <CoverArt :url="fav.coverUrl" :size="160" :radius="10" :show-shadow="true" />
           <div class="playlist-name">{{ fav.name }}</div>
-          <div class="playlist-count">{{ fav.songCount }} 首</div>
+          <div class="playlist-count">{{ fav.songCount }} tracks</div>
         </RouterLink>
       </div>
     </section>
 
-    <!-- 我的歌单 -->
+    <!-- User Playlists -->
     <section class="section" v-if="userAvailable.length > 0">
       <h2 class="section-title">
-        我的歌单
+        My Playlists
         <span v-if="currentUserPlaylists.length > 0" class="section-count">{{ currentUserPlaylists.length }}</span>
         <SourceTabs :model-value="userSourceSafe" @update:model-value="userSource = $event" :sources="userAvailable" />
       </h2>
@@ -55,18 +55,19 @@
         >
           <CoverArt :url="pl.coverUrl" :size="160" :radius="10" :show-shadow="true" />
           <div class="playlist-name">{{ pl.name }}</div>
-          <div class="playlist-count">{{ pl.songCount }} 首</div>
+          <div class="playlist-count">{{ pl.songCount }} tracks</div>
         </RouterLink>
       </div>
     </section>
 
-    <!-- 最近播放 -->
+    <!-- Recently Played -->
     <section class="section">
-      <h2 class="section-title">最近播放
-        <RouterLink class="history-link" to="/history">播放历史与回顾 <Icon icon="mdi:chevron-right" /></RouterLink>
+      <h2 class="section-title">
+        Recently Played
+        <RouterLink class="history-link" to="/history">View all <Icon icon="mdi:chevron-right" /></RouterLink>
       </h2>
-      <div v-if="historyLoading" class="loading">加载中...</div>
-      <div v-else-if="history.length === 0" class="empty">暂无播放记录</div>
+      <div v-if="historyLoading" class="loading">Loading...</div>
+      <div v-else-if="history.length === 0" class="empty">No tracks played yet</div>
       <div v-else class="song-list">
         <SongCard
           v-for="(song, i) in history.slice(0, 10)"
@@ -74,16 +75,16 @@
           :song="song"
           :index="i + 1"
           :active="store.currentSong?.id === song.id"
-          @play="store.play(song.name, song.platform)"
+          @play="store.playSong(song)"
           @playNext="store.playNextSong(song)"
-          @add="store.addToQueue(song.name, song.platform)"
+          @add="store.addSong(song)"
         />
       </div>
     </section>
 
     <div v-if="!historyLoading && subsonicAlbums.length === 0 && userAvailable.length === 0 && history.length === 0" class="empty-state">
       <Icon icon="mdi:music-box-outline" class="empty-icon" />
-      <div>登录网易云或QQ音乐后，这里将显示你的歌单和播放记录</div>
+      <div>Search YouTube, SoundCloud, or paste a stream URL to build your listening library.</div>
     </div>
   </div>
 </template>
@@ -106,14 +107,13 @@ const history = ref<Song[]>([]);
 const historyLoading = ref(true);
 
 const userAvailable = computed<Source[]>(() => store.availableSources);
-
-const userSource = ref<Source>(loadTabSource('library.user'));
+const userSource = ref<Source>(loadTabSource('library.user', 'jellyfin'));
 watch(userSource, (v) => saveTabSource('library.user', v));
 
 const userSourceSafe = computed<Source>(() =>
   userAvailable.value.includes(userSource.value)
     ? userSource.value
-    : userAvailable.value[0] ?? 'netease'
+    : userAvailable.value[0] ?? 'jellyfin',
 );
 
 const currentUserPlaylists = computed(() => store.userPlaylists[userSourceSafe.value] ?? []);

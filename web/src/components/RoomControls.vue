@@ -1,43 +1,44 @@
 <template>
   <details class="room" @toggle="toggle">
-    <summary>房间播放设置{{ isAdmin ? '与诊断' : '' }}</summary>
+    <summary>Room Playback Settings{{ isAdmin ? ' & Diagnostics' : '' }}</summary>
     <div v-if="room" class="options">
       <label>
         <input type="checkbox" v-model="room.settings.fairQueue" />
-        <span>公平点歌<small>按点歌人轮流排队，手动插入下一首优先。</small></span>
+        <span>Fair Queue<small>Round-robin requests per user; Play Next insertions keep priority.</small></span>
       </label>
       <label>
         <input type="checkbox" v-model="room.settings.loudnessNormalization" />
-        <span>响度均衡<small>使用 FFmpeg 调整不同曲目的响度，从下次解码起生效。可能增加 CPU 占用，Spotify 直通音频除外。</small></span>
+        <span>Loudness Normalization (EBU R128)<small>Uses FFmpeg to balance loudness across tracks starting on the next decode. Slightly increases CPU usage.</small></span>
       </label>
       <label class="autoplay">
-        <span>播完后自动续播<small>{{ room.savedQueuesEnabled ? '选择共享播放清单。主动停止时不会续播。' : '请先在「播放与音质」开启保存/加载播放清单。' }}</small></span>
+        <span>Autoplay When Queue Ends<small>{{ room.savedQueuesEnabled ? 'Select a shared saved queue to play when the queue finishes. Manual stop does not trigger autoplay.' : 'Enable Saved Queues in Playback Settings first.' }}</small></span>
         <select v-model="room.settings.autoplayQueueId" :disabled="!room.savedQueuesEnabled">
-          <option :value="null">关闭</option>
-          <option v-for="q in room.queues" :key="q.id" :value="q.id">{{ q.name }} · {{ q.songCount }} 首</option>
+          <option :value="null">Off</option>
+          <option v-for="q in room.queues" :key="q.id" :value="q.id">{{ q.name }} · {{ q.songCount }} tracks</option>
         </select>
       </label>
       <div class="actions">
-        <button class="primary" :disabled="busy" @click="save">保存房间设置</button>
-        <button v-if="isAdmin" :disabled="busy" @click="check">检查播放状态</button>
-        <button :disabled="busy" @click="load">重新加载</button>
+        <button class="primary" :disabled="busy" @click="save">Save Room Settings</button>
+        <button v-if="isAdmin" :disabled="busy" @click="check">Run Diagnostics</button>
+        <button :disabled="busy" @click="load">Reload</button>
       </div>
     </div>
     <div v-if="report && isAdmin" class="report">
       <strong>{{ diagnose(report) }}</strong>
       <div class="stats">
-        <span>TeamSpeak · {{ report.connected ? '已连接' : '未连接' }}</span>
-        <span>FFmpeg · {{ report.ffmpegAvailable ? '可用' : '异常' }}</span>
-        <span>最近音源 · {{ report.source.platform || '未检查' }}</span>
-        <span>语音加密 · {{ report.encryptedVoice ? '已开' : '未开' }}</span>
-        <span>音量 · {{ report.volume }}%</span>
-        <span>近 10 秒 · 解码 {{ report.last10s.decoded }} 帧 / 提交 {{ report.last10s.accepted }} 帧</span>
+        <span>TeamSpeak · {{ report.connected ? 'Connected' : 'Disconnected' }}</span>
+        <span>FFmpeg · {{ report.ffmpegAvailable ? 'Ready' : 'Missing' }}</span>
+        <span>yt-dlp · {{ report.ytdlpAvailable === true ? 'Ready' : report.ytdlpAvailable === false ? 'Missing' : 'Unknown' }}</span>
+        <span>Last Source · {{ report.source.platform || 'None' }} ({{ report.source.status || 'idle' }})</span>
+        <span>Voice Encryption · {{ report.encryptedVoice ? 'On' : 'Off' }}</span>
+        <span>Volume · {{ report.volume }}%</span>
+        <span>Last 10s · Decoded {{ report.last10s.decoded }} / Sent {{ report.last10s.accepted }} frames</span>
       </div>
       <div class="actions">
-        <button :disabled="busy || !report.connected || report.playing || report.paused || report.toneActive" @click="testTone">发送 3 秒测试音</button>
-        <button @click="copy">复制脱敏报告</button>
+        <button :disabled="busy || !report.connected || report.playing || report.paused || report.toneActive" @click="testTone">Send 3s Test Tone</button>
+        <button @click="copy">Copy Sanitized Report</button>
       </div>
-      <details><summary>预览报告</summary><pre>{{ preview }}</pre></details>
+      <details><summary>Inspect JSON Report</summary><pre>{{ preview }}</pre></details>
     </div>
     <p v-if="notice" role="status">{{ notice }}</p>
   </details>
@@ -48,13 +49,16 @@ import { computed, ref } from 'vue';
 import axios from 'axios';
 import { useSession } from '../composables/useSession.js';
 import { diagnose, type Report } from './roomDiagnostics.js';
+
 const props = defineProps<{ botId: string; name: string }>();
 const { isAdmin } = useSession();
+
 type Room = {
   settings: { fairQueue: boolean; loudnessNormalization: boolean; autoplayQueueId: number | null };
   savedQueuesEnabled: boolean;
   queues: { id: number; name: string; songCount: number }[];
 };
+
 const room = ref<Room>();
 const busy = ref(false);
 const notice = ref('');
@@ -65,6 +69,7 @@ const preview = computed(() => JSON.stringify(report.value, null, 2));
 function toggle(event: Event) {
   if ((event.target as HTMLDetailsElement).open && !busy.value) void load();
 }
+
 async function load() {
   busy.value = true;
   notice.value = '';
@@ -73,39 +78,61 @@ async function load() {
     const { data } = await axios.get<Room>(url);
     if (!data.savedQueuesEnabled) data.settings.autoplayQueueId = null;
     room.value = data;
-  } catch { room.value = undefined; notice.value = '无法读取设置，请重新加载。'; }
-  finally { busy.value = false; }
+  } catch {
+    room.value = undefined;
+    notice.value = 'Failed to load room settings. Try reloading.';
+  } finally {
+    busy.value = false;
+  }
 }
+
 async function save() {
   if (!room.value) return;
   busy.value = true;
   try {
     room.value = (await axios.put<Room>(url, room.value.settings)).data;
-    notice.value = '已保存到「' + props.name + '」。';
-  } catch { notice.value = '无法保存，请检查权限和共享清单是否有效。'; }
-  finally { busy.value = false; }
+    notice.value = `Saved room settings for "${props.name}".`;
+  } catch {
+    notice.value = 'Failed to save room settings. Check permissions and selected saved queue.';
+  } finally {
+    busy.value = false;
+  }
 }
+
 async function check() {
   busy.value = true;
   notice.value = '';
   report.value = undefined;
-  try { report.value = (await axios.get<Report>(url + '/diagnostics')).data; }
-  catch { notice.value = '暂时无法检查播放状态。'; }
-  finally { busy.value = false; }
+  try {
+    report.value = (await axios.get<Report>(url + '/diagnostics')).data;
+  } catch {
+    notice.value = 'Unable to load playback diagnostics right now.';
+  } finally {
+    busy.value = false;
+  }
 }
+
 async function testTone() {
-  if (!confirm('在「' + props.name + '」所在频道发送 3 秒低音量测试音？频道内所有人都可能听到。')) return;
+  if (!confirm(`Play a 3-second quiet test tone in "${props.name}"'s TeamSpeak channel? Everyone in the channel will hear it.`)) return;
   busy.value = true;
-  notice.value = '正在试音…';
+  notice.value = 'Sending test tone...';
   try {
     await axios.post(url + '/test-tone', { confirmed: true });
-    notice.value = '已发送，请让频道中的听众确认是否听到。';
-  } catch { notice.value = '试音未完成，请确认机器人已连接且空闲，重新检查播放状态。'; }
-  finally { busy.value = false; }
+    notice.value = 'Test tone sent. Ask a listener in the channel to confirm they heard it.';
+  } catch {
+    notice.value = 'Test tone did not play. Ensure the bot is connected and idle, then re-run diagnostics.';
+  } finally {
+    busy.value = false;
+  }
 }
+
 async function copy() {
-  try { await navigator.clipboard.writeText(preview.value); notice.value = '已复制脱敏报告。'; }
-  catch { notice.value = '请展开预览，手动复制报告。'; }
+  try {
+    await navigator.clipboard.writeText(preview.value);
+    notice.value = 'Copied sanitized diagnostics report.';
+  } catch {
+    notice.value = 'Expand the JSON report preview to copy manually.';
+  }
 }
 </script>
 

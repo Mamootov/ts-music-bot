@@ -1,17 +1,17 @@
 <template>
   <div class="auth-page">
     <form class="auth-card" @submit.prevent="submit">
-      <h1>登录 TSMusicBot</h1>
+      <h1>Sign in to TSMusicBot</h1>
       <label>
-        <span>用户名</span>
+        <span>Username</span>
         <input v-model="username" type="text" autocomplete="username" autofocus required />
       </label>
       <label>
-        <span>密码</span>
+        <span>Password</span>
         <input v-model="password" type="password" autocomplete="current-password" required />
       </label>
       <p v-if="error" class="auth-error">{{ error }}</p>
-      <button type="submit" :disabled="loading">{{ loading ? '登录中…' : '登录' }}</button>
+      <button type="submit" :disabled="loading">{{ loading ? 'Signing in...' : 'Sign In' }}</button>
     </form>
     <button
       v-if="session.guestAllowed.value"
@@ -20,7 +20,7 @@
       :disabled="loading"
       @click="enterAsGuest"
     >
-      以游客身份进入
+      Continue as Guest
     </button>
   </div>
 </template>

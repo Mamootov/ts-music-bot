@@ -1,13 +1,13 @@
 <template>
   <div class="queue-panel" :class="{ open }">
     <div class="queue-header">
-      <h3 class="queue-title">播放队列</h3>
-      <span class="queue-count">{{ botQueue.length }} 首</span>
+      <h3 class="queue-title">Play Queue</h3>
+      <span class="queue-count">{{ botQueue.length }} {{ botQueue.length === 1 ? 'track' : 'tracks' }}</span>
       <button
         v-if="botQueue.length > 0 && (store.canUsePlayback('player.queue') || guestCan('removeClear'))"
         class="clear-btn"
         @click="clearAndStop"
-        title="清空队列并停止播放"
+        title="Clear queue"
       >
         <Icon icon="mdi:stop-circle-outline" />
       </button>
@@ -17,7 +17,7 @@
     </div>
 
     <div v-if="botQueue.length === 0" class="queue-empty">
-      队列为空
+      Queue is empty
     </div>
 
     <div v-else class="queue-list">
@@ -34,7 +34,7 @@
           <div class="queue-song-name">{{ song.name }}</div>
           <div class="queue-song-artist">{{ song.artist }}</div>
         </div>
-        <button v-if="store.canUsePlayback('player.queue') || guestCan('removeClear')" class="remove-btn" @click.stop="removeSong(i)" title="移除">
+        <button v-if="store.canUsePlayback('player.queue') || guestCan('removeClear')" class="remove-btn" @click.stop="removeSong(i)" title="Remove">
           <Icon icon="mdi:close" />
         </button>
       </div>

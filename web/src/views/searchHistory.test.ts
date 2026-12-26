@@ -24,7 +24,7 @@ function memoryStorage(seed: Record<string, string> = {}) {
   };
 }
 
-const entry = (q: string, platform = "netease", at = 1): SearchHistoryEntry => ({ q, platform, at });
+const entry = (q: string, platform = "youtube", at = 1): SearchHistoryEntry => ({ q, platform, at });
 
 describe("search history", () => {
   let storage: ReturnType<typeof memoryStorage>;
@@ -34,39 +34,39 @@ describe("search history", () => {
   });
 
   describe("pushHistory", () => {
-    it("prepends the newest query", () => {
-      const list = pushHistory([entry("old")], "new", "netease", 2);
-      expect(list.map((e) => e.q)).toEqual(["new", "old"]);
+    it("prepends the newest query including UTF-8 queries", () => {
+      const list = pushHistory([entry("old")], "همایون شجریان", "youtube", 2);
+      expect(list.map((e) => e.q)).toEqual(["همایون شجریان", "old"]);
     });
 
     it("trims the query and ignores blank input", () => {
-      expect(pushHistory([], "  hello  ", "netease", 2)[0].q).toBe("hello");
-      expect(pushHistory([entry("keep")], "   ", "netease", 2)).toEqual([entry("keep")]);
-      expect(pushHistory([], "", "netease", 2)).toEqual([]);
+      expect(pushHistory([], "  hello  ", "youtube", 2)[0].q).toBe("hello");
+      expect(pushHistory([entry("keep")], "   ", "youtube", 2)).toEqual([entry("keep")]);
+      expect(pushHistory([], "", "youtube", 2)).toEqual([]);
     });
 
     it("moves a repeated query to the front instead of duplicating it", () => {
-      const list = pushHistory([entry("b", "netease", 2), entry("a", "netease", 1)], "a", "netease", 3);
+      const list = pushHistory([entry("b", "youtube", 2), entry("a", "youtube", 1)], "a", "youtube", 3);
       expect(list.map((e) => e.q)).toEqual(["a", "b"]);
       expect(list[0].at).toBe(3);
     });
 
     it("matches repeated queries case-insensitively", () => {
-      const list = pushHistory([entry("Hello", "netease", 1)], "hello", "netease", 2);
+      const list = pushHistory([entry("Hello", "youtube", 1)], "hello", "youtube", 2);
       expect(list).toHaveLength(1);
       expect(list[0].q).toBe("hello");
     });
 
     it("keeps the same query from a different source as its own entry", () => {
-      const list = pushHistory([entry("hello", "netease", 1)], "hello", "qq", 2);
+      const list = pushHistory([entry("hello", "youtube", 1)], "hello", "soundcloud", 2);
       expect(list).toHaveLength(2);
-      expect(list.map((e) => e.platform)).toEqual(["qq", "netease"]);
+      expect(list.map((e) => e.platform)).toEqual(["soundcloud", "youtube"]);
     });
 
     it("caps the list at SEARCH_HISTORY_MAX, dropping the oldest", () => {
       let list: SearchHistoryEntry[] = [];
       for (let i = 1; i <= SEARCH_HISTORY_MAX + 3; i++) {
-        list = pushHistory(list, `q${i}`, "netease", i);
+        list = pushHistory(list, `q${i}`, "youtube", i);
       }
       expect(list).toHaveLength(SEARCH_HISTORY_MAX);
       expect(list[0].q).toBe(`q${SEARCH_HISTORY_MAX + 3}`);
@@ -75,36 +75,36 @@ describe("search history", () => {
 
     it("does not mutate the input list", () => {
       const list = [entry("a")];
-      pushHistory(list, "b", "netease", 2);
+      pushHistory(list, "b", "youtube", 2);
       expect(list.map((e) => e.q)).toEqual(["a"]);
     });
   });
 
   describe("removeHistory", () => {
     it("removes only the matching query+source pair", () => {
-      const list = [entry("a", "netease"), entry("a", "qq"), entry("b", "netease")];
-      expect(removeHistory(list, "a", "netease").map((e) => `${e.platform}:${e.q}`)).toEqual([
-        "qq:a",
-        "netease:b",
+      const list = [entry("a", "youtube"), entry("a", "soundcloud"), entry("b", "youtube")];
+      expect(removeHistory(list, "a", "youtube").map((e) => `${e.platform}:${e.q}`)).toEqual([
+        "soundcloud:a",
+        "youtube:b",
       ]);
     });
 
     it("is case-insensitive on the query", () => {
-      expect(removeHistory([entry("Hello")], "hello", "netease")).toEqual([]);
+      expect(removeHistory([entry("Hello")], "hello", "youtube")).toEqual([]);
     });
   });
 
   describe("historyForPlatform", () => {
     it("returns only the selected source, newest first", () => {
-      const list = [entry("a", "qq", 3), entry("b", "netease", 2), entry("c", "netease", 1)];
-      expect(historyForPlatform(list, "netease").map((e) => e.q)).toEqual(["b", "c"]);
-      expect(historyForPlatform(list, "bilibili")).toEqual([]);
+      const list = [entry("a", "soundcloud", 3), entry("b", "youtube", 2), entry("c", "youtube", 1)];
+      expect(historyForPlatform(list, "youtube").map((e) => e.q)).toEqual(["b", "c"]);
+      expect(historyForPlatform(list, "local")).toEqual([]);
     });
   });
 
   describe("parse/serialize", () => {
     it("round-trips a list", () => {
-      const list = [entry("a"), entry("b", "qq", 5)];
+      const list = [entry("a"), entry("b", "soundcloud", 5)];
       expect(parseHistory(serializeHistory(list))).toEqual(list);
     });
 
@@ -117,10 +117,10 @@ describe("search history", () => {
 
     it("drops entries that are missing required fields", () => {
       const raw = JSON.stringify([
-        { q: "ok", platform: "netease", at: 1 },
-        { q: "", platform: "netease", at: 2 },
+        { q: "ok", platform: "youtube", at: 1 },
+        { q: "", platform: "youtube", at: 2 },
         { q: "no-platform", platform: "", at: 3 },
-        { q: "no-time", platform: "qq" },
+        { q: "no-time", platform: "soundcloud" },
         { q: "not-an-object", platform: 5, at: 4 },
       ]);
       expect(parseHistory(raw).map((e) => e.q)).toEqual(["ok"]);
@@ -128,7 +128,7 @@ describe("search history", () => {
 
     it("truncates over-long stored payloads to the cap", () => {
       const raw = JSON.stringify(
-        Array.from({ length: SEARCH_HISTORY_MAX + 5 }, (_, i) => entry(`q${i}`, "netease", i)),
+        Array.from({ length: SEARCH_HISTORY_MAX + 5 }, (_, i) => entry(`q${i}`, "youtube", i)),
       );
       expect(parseHistory(raw)).toHaveLength(SEARCH_HISTORY_MAX);
     });
@@ -136,8 +136,8 @@ describe("search history", () => {
 
   describe("storage helpers", () => {
     it("round-trips through the injected storage", () => {
-      saveHistory([entry("persisted", "qq", 9)], storage);
-      expect(loadHistory(storage)).toEqual([entry("persisted", "qq", 9)]);
+      saveHistory([entry("persisted", "soundcloud", 9)], storage);
+      expect(loadHistory(storage)).toEqual([entry("persisted", "soundcloud", 9)]);
       expect(Object.keys(storage.dump())).toEqual([SEARCH_HISTORY_STORAGE_KEY]);
     });
 
@@ -182,8 +182,8 @@ describe("search history", () => {
 
   describe("sameEntry", () => {
     it("compares platform and case-insensitive query", () => {
-      expect(sameEntry(entry("Hello", "qq"), " hello ", "qq")).toBe(true);
-      expect(sameEntry(entry("Hello", "qq"), "hello", "netease")).toBe(false);
+      expect(sameEntry(entry("Hello", "soundcloud"), " hello ", "soundcloud")).toBe(true);
+      expect(sameEntry(entry("Hello", "soundcloud"), "hello", "youtube")).toBe(false);
     });
   });
 });

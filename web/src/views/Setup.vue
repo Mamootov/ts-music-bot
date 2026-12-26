@@ -8,108 +8,107 @@
     </div>
 
     <div v-if="currentStep === 0" class="step-content">
-      <h2>欢迎使用 TSMusicBot</h2>
-      <p class="subtitle">请设置管理员密码以保护你的 WebUI</p>
+      <h2>Welcome to TSMusicBot</h2>
+      <p class="subtitle">Choose your preferred appearance before connecting your first TeamSpeak bot.</p>
       <div class="form-group">
-        <label>管理员密码</label>
-        <input type="password" v-model="adminPassword" placeholder="设置密码" class="input" />
-      </div>
-      <div class="form-group">
-        <label>语言</label>
-        <select v-model="locale" class="input">
-          <option value="zh">中文</option>
-          <option value="en">English</option>
+        <label>Theme</label>
+        <select v-model="theme" class="input" @change="applyTheme">
+          <option value="system">Follow System</option>
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
         </select>
       </div>
-      <div class="form-group">
-        <label>主题</label>
-        <select v-model="theme" class="input">
-          <option value="dark">深色</option>
-          <option value="light">浅色</option>
-        </select>
-      </div>
-      <button class="btn-primary" @click="currentStep = 1">下一步</button>
+      <button class="btn-primary" @click="currentStep = 1">Next</button>
     </div>
 
     <div v-if="currentStep === 1" class="step-content">
-      <h2>连接 TeamSpeak 服务器</h2>
+      <h2>Connect to TeamSpeak Server</h2>
       <div class="form-group">
-        <label>服务器地址</label>
-        <input v-model="serverAddress" placeholder="ts.example.com" class="input" />
+        <label>Server Address</label>
+        <input v-model="serverAddress" placeholder="ts.example.com or 127.0.0.1" class="input" />
       </div>
       <div class="form-group">
-        <label>端口</label>
-        <input v-model.number="serverPort" type="number" placeholder="9987" class="input" />
+        <label>Voice Port</label>
+        <input v-model.number="serverPort" type="number" min="1" max="65535" placeholder="9987" class="input" />
       </div>
       <div class="form-group">
-        <label>机器人昵称</label>
+        <label>Server Protocol</label>
+        <select v-model="serverProtocol" class="input">
+          <option value="">Auto-detect (TS3 / TS6)</option>
+          <option value="ts3">TeamSpeak 3</option>
+          <option value="ts6">TeamSpeak 6</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Bot Nickname</label>
         <input v-model="nickname" placeholder="MusicBot" class="input" />
       </div>
       <div class="form-group">
-        <label>默认频道名称（可选）</label>
-        <input v-model="defaultChannel" :disabled="!!channelId" placeholder="音乐频道" class="input" :class="{ disabled: !!channelId }" />
+        <label>Default Channel Name (optional)</label>
+        <input v-model="defaultChannel" :disabled="!!channelId" placeholder="Music" class="input" :class="{ disabled: !!channelId }" />
       </div>
       <div class="form-group">
-        <label>默认频道ID（可选）</label>
-        <input v-model="channelId" :disabled="!!defaultChannel" placeholder="如 12" class="input" :class="{ disabled: !!defaultChannel }" />
+        <label>Default Channel ID (optional)</label>
+        <input v-model="channelId" :disabled="!!defaultChannel" placeholder="e.g. 12" class="input" :class="{ disabled: !!defaultChannel }" />
       </div>
+      <p v-if="botError" class="test-message">{{ botError }}</p>
       <div class="btn-row">
-        <button class="btn-secondary" @click="currentStep = 0">上一步</button>
-        <button class="btn-primary" @click="createBotAndNext">下一步</button>
+        <button class="btn-secondary" @click="currentStep = 0">Back</button>
+        <button class="btn-primary" @click="createBotAndNext">Next</button>
       </div>
     </div>
 
     <div v-if="currentStep === 2" class="step-content">
-      <h2>连接 Jellyfin (可选)</h2>
-      <p class="subtitle">连接自建 Jellyfin 服务器作为额外音源；保存后自动启用，也可稍后在「设置」中配置</p>
+      <h2>Connect Jellyfin (Optional)</h2>
+      <p class="subtitle">Connect a self-hosted Jellyfin server as an extra source, or skip to use YouTube, SoundCloud, Direct Streams, and Local Audio right away.</p>
       <div class="form-group">
-        <label>服务器地址</label>
+        <label>Server URL</label>
         <input v-model="jellyfin.serverUrl" placeholder="https://jellyfin.example.com" class="input" />
       </div>
       <div class="form-group">
-        <label>认证方式</label>
+        <label>Authentication Mode</label>
         <select v-model="jellyfin.authMode" class="input">
-          <option value="userpass">账号密码</option>
+          <option value="userpass">Username &amp; Password</option>
           <option value="apikey">API Key</option>
         </select>
       </div>
       <template v-if="jellyfin.authMode === 'userpass'">
         <div class="form-group">
-          <label>用户名</label>
-          <input v-model="jellyfin.username" placeholder="Jellyfin 用户名" class="input" />
+          <label>Username</label>
+          <input v-model="jellyfin.username" placeholder="Jellyfin username" class="input" />
         </div>
         <div class="form-group">
-          <label>密码</label>
-          <input v-model="jellyfin.password" type="password" placeholder="Jellyfin 密码" class="input" />
+          <label>Password</label>
+          <input v-model="jellyfin.password" type="password" placeholder="Jellyfin password" class="input" />
         </div>
       </template>
       <template v-else>
         <div class="form-group">
           <label>API Key</label>
-          <input v-model="jellyfin.apiKey" type="password" placeholder="Jellyfin API Key" class="input" />
+          <input v-model="jellyfin.apiKey" type="password" placeholder="Jellyfin API key" class="input" />
         </div>
         <div class="form-group">
-          <label>用户 ID</label>
-          <input v-model="jellyfin.userId" placeholder="该 Key 使用的用户 ID" class="input" />
+          <label>User ID</label>
+          <input v-model="jellyfin.userId" placeholder="Jellyfin user ID for this key" class="input" />
         </div>
       </template>
       <p v-if="jellyfinTestMessage" class="test-message" :class="{ ok: jellyfinTestOk }">{{ jellyfinTestMessage }}</p>
       <div class="btn-row">
-        <button class="btn-secondary" @click="currentStep = 1">上一步</button>
-        <button class="btn-secondary" @click="currentStep = 3">跳过</button>
+        <button class="btn-secondary" @click="currentStep = 1">Back</button>
+        <button class="btn-secondary" @click="currentStep = 3">Skip</button>
         <button class="btn-secondary" :disabled="jellyfinTesting" @click="testJellyfin">
-          {{ jellyfinTesting ? '测试中…' : '测试连接' }}
+          {{ jellyfinTesting ? 'Testing...' : 'Test Connection' }}
         </button>
         <button class="btn-primary" :disabled="jellyfinSaving" @click="saveJellyfinAndNext">
-          {{ jellyfinSaving ? '保存中…' : '保存并继续' }}
+          {{ jellyfinSaving ? 'Saving...' : 'Save & Continue' }}
         </button>
       </div>
     </div>
 
     <div v-if="currentStep === 3" class="step-content done-step">
-      <h2>设置完成!</h2>
-      <p class="subtitle">TSMusicBot 已准备就绪</p>
-      <button class="btn-primary" @click="$router.push('/')">开始使用</button>
+      <h2>Setup Complete</h2>
+      <p class="subtitle">TSMusicBot is ready to stream audio to your TeamSpeak channel.</p>
+      <button class="btn-primary" @click="$router.push('/')">Get Started</button>
     </div>
   </div>
 </template>
@@ -117,21 +116,26 @@
 <script setup lang="ts">
 import { ref, reactive } from 'vue';
 import axios from 'axios';
+import { usePlayerStore } from '../stores/player.js';
+import type { ThemePreference } from '../styles/theme.js';
 
+const store = usePlayerStore();
 const currentStep = ref(0);
-const stepLabels = ['欢迎', 'TS 服务器', 'Jellyfin', '完成'];
+const stepLabels = ['Welcome', 'TeamSpeak', 'Jellyfin', 'Done'];
 
-const adminPassword = ref('');
-const locale = ref('zh');
-const theme = ref('dark');
+const theme = ref<ThemePreference>(store.themePreference);
 const serverAddress = ref('');
 const serverPort = ref(9987);
+const serverProtocol = ref<'' | 'ts3' | 'ts6'>('');
 const nickname = ref('MusicBot');
 const defaultChannel = ref('');
 const channelId = ref('');
+const botError = ref('');
 
-// Jellyfin — optional self-hosted music source. Skipping leaves it
-// configurable later in Settings; saving here also enables it.
+function applyTheme() {
+  store.setThemePreference(theme.value);
+}
+
 const jellyfin = reactive({
   serverUrl: '',
   authMode: 'userpass' as 'userpass' | 'apikey',
@@ -146,19 +150,26 @@ const jellyfinTestOk = ref(false);
 const jellyfinTestMessage = ref('');
 
 async function createBotAndNext() {
+  botError.value = '';
+  if (!serverAddress.value.trim()) {
+    botError.value = 'Server address is required.';
+    return;
+  }
   try {
     await axios.post('/api/bot', {
-      name: `Bot - ${serverAddress.value}`,
-      serverAddress: serverAddress.value,
-      serverPort: serverPort.value,
-      nickname: nickname.value,
-      defaultChannel: defaultChannel.value,
+      name: `Bot - ${serverAddress.value.trim()}`,
+      serverAddress: serverAddress.value.trim(),
+      serverPort: serverPort.value || 9987,
+      serverProtocol: serverProtocol.value,
+      nickname: nickname.value.trim() || 'MusicBot',
+      defaultChannel: defaultChannel.value || undefined,
       channelId: channelId.value || undefined,
       autoStart: true,
     });
+    await store.fetchBots();
     currentStep.value = 2;
-  } catch (err) {
-    alert('Failed to create bot: ' + (err as Error).message);
+  } catch (err: any) {
+    botError.value = err?.response?.data?.error || (err as Error).message || 'Failed to create bot';
   }
 }
 
@@ -169,11 +180,11 @@ async function testJellyfin() {
     const res = await axios.post('/api/auth/jellyfin/test', { ...jellyfin });
     jellyfinTestOk.value = Boolean(res.data?.ok);
     jellyfinTestMessage.value = res.data?.ok
-      ? `连接成功：${res.data.serverName ?? 'Jellyfin'} ${res.data.version ?? ''}`
-      : `连接失败：${res.data?.error ?? '未知错误'}`;
+      ? `Connected: ${res.data.serverName ?? 'Jellyfin'} ${res.data.version ?? ''}`
+      : `Connection failed: ${res.data?.error ?? 'Unknown error'}`;
   } catch {
     jellyfinTestOk.value = false;
-    jellyfinTestMessage.value = '测试请求失败，请检查地址后重试';
+    jellyfinTestMessage.value = 'Test request failed. Check the server URL and try again.';
   } finally {
     jellyfinTesting.value = false;
   }
@@ -182,10 +193,6 @@ async function testJellyfin() {
 async function saveJellyfinAndNext() {
   jellyfinSaving.value = true;
   try {
-    // Jellyfin is opt-in (not in the default enabledProviders), so completing
-    // this step also enables the source — a configured-but-dark Jellyfin would
-    // be baffling. enabledProviders is full-replace: fetch the current list
-    // and append. Only do this when a server URL was actually entered.
     const payload: Record<string, unknown> = { jellyfin: { ...jellyfin } };
     if (jellyfin.serverUrl.trim()) {
       const cur = await axios.get('/api/bot/settings');
@@ -198,7 +205,7 @@ async function saveJellyfinAndNext() {
     currentStep.value = 3;
   } catch {
     jellyfinTestOk.value = false;
-    jellyfinTestMessage.value = '保存失败，请稍后在「设置」中重试';
+    jellyfinTestMessage.value = 'Failed to save Jellyfin settings. You can configure it later in Settings.';
   } finally {
     jellyfinSaving.value = false;
   }

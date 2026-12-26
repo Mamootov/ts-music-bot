@@ -2,60 +2,60 @@
   <div class="saved-queues-page">
     <button class="back-btn" @click="$router.back()">
       <Icon icon="mdi:arrow-left" />
-      返回
+      Back
     </button>
-    <h1 class="page-title">已保存队列</h1>
+    <h1 class="page-title">Saved Queues</h1>
 
     <div v-if="disabled" class="empty">
-      此功能未启用。请在「设置 → 行为设置」中开启「保存/加载播放清单」。
+      Saved queues are disabled. Enable "Saved Queues" in Settings &rarr; Playback to use this page.
     </div>
 
     <template v-else>
       <!-- Save current queue -->
       <section class="save-card">
-        <div class="save-title">保存当前队列</div>
+        <div class="save-title">Save Current Queue</div>
         <div class="save-hint">
-          将机器人 <strong>{{ activeBotName }}</strong> 当前的播放队列保存为一份清单，稍后可加载或追加。
+          Save <strong>{{ activeBotName }}</strong>'s current queue as a reusable list to load or append later.
         </div>
         <div class="save-row">
           <input
             v-model="newName"
             class="input"
             type="text"
-            placeholder="清单名称"
+            placeholder="Queue name"
             maxlength="80"
             @keyup.enter="onSave"
           />
           <label class="shared-check">
             <input v-model="newShared" type="checkbox" />
-            共享
+            Shared
           </label>
           <button class="btn-primary" :disabled="!canSave || saving" @click="onSave">
-            {{ saving ? '保存中…' : '保存' }}
+            {{ saving ? 'Saving...' : 'Save' }}
           </button>
         </div>
       </section>
 
-      <div v-if="loading" class="loading">加载中...</div>
-      <div v-else-if="queues.length === 0" class="empty">还没有已保存的队列</div>
+      <div v-if="loading" class="loading">Loading...</div>
+      <div v-else-if="queues.length === 0" class="empty">No saved queues yet</div>
 
       <div v-else class="queue-list">
         <div v-for="q in queues" :key="q.id" class="queue-row">
           <div class="queue-info">
             <span class="queue-name">{{ q.name }}</span>
-            <span v-if="isShared(q)" class="badge shared">共享</span>
-            <span v-else class="badge private">私有</span>
-            <span class="queue-count">{{ q.songCount }} 首</span>
+            <span v-if="isShared(q)" class="badge shared">Shared</span>
+            <span v-else class="badge private">Private</span>
+            <span class="queue-count">{{ q.songCount }} {{ q.songCount === 1 ? 'track' : 'tracks' }}</span>
           </div>
           <div class="queue-actions">
             <button class="btn-sm primary" :disabled="!canReplace || busyId === q.id" @click="onLoad(q, 'replace')">
-              加载
+              Load
             </button>
             <button class="btn-sm" :disabled="!canAppend || busyId === q.id" @click="onLoad(q, 'append')">
-              追加
+              Append
             </button>
             <button class="btn-sm danger" :disabled="busyId === q.id" @click="onDelete(q)">
-              删除
+              Delete
             </button>
           </div>
         </div>
@@ -82,7 +82,7 @@ const saving = ref(false);
 const busyId = ref<number | null>(null);
 
 const activeBotId = computed(() => store.activeBotId);
-const activeBotName = computed(() => store.activeBot?.name ?? '（未选择）');
+const activeBotName = computed(() => store.activeBot?.name ?? '(none selected)');
 const canSave = computed(() => !!activeBotId.value && canControlBot(activeBotId.value) && newName.value.trim().length > 0);
 const canAppend = computed(() => store.canUsePlayback('player.queue'));
 const canReplace = computed(() => canAppend.value && store.canUsePlayback('player.control'));
@@ -92,12 +92,12 @@ async function onSave() {
   saving.value = true;
   try {
     await save(activeBotId.value!, newName.value.trim(), newShared.value);
-    store.notify(`已保存「${newName.value.trim()}」`, 'info');
+    store.notify(`Saved "${newName.value.trim()}"`, 'info');
     newName.value = '';
     newShared.value = false;
   } catch (e: unknown) {
     const msg = (e as { response?: { data?: { error?: string } } })?.response?.data?.error;
-    store.notify(msg || '保存失败', 'error');
+    store.notify(msg || 'Failed to save queue', 'error');
   } finally {
     saving.value = false;
   }
@@ -109,12 +109,12 @@ async function onLoad(q: SavedQueueMeta, mode: 'replace' | 'append') {
   try {
     const res = await load(q.id, activeBotId.value, mode);
     store.notify(
-      mode === 'append' ? `已追加「${q.name}」（${res.loaded} 首）` : `已加载「${q.name}」（${res.loaded} 首）`,
+      mode === 'append' ? `Appended "${q.name}" (${res.loaded} tracks)` : `Loaded "${q.name}" (${res.loaded} tracks)`,
       'info',
     );
     store.fetchQueue();
   } catch {
-    store.notify('加载失败', 'error');
+    store.notify('Failed to load queue', 'error');
   } finally {
     busyId.value = null;
   }
@@ -124,9 +124,9 @@ async function onDelete(q: SavedQueueMeta) {
   busyId.value = q.id;
   try {
     await remove(q.id);
-    store.notify(`已删除「${q.name}」`, 'info');
+    store.notify(`Deleted "${q.name}"`, 'info');
   } catch {
-    store.notify('删除失败', 'error');
+    store.notify('Failed to delete queue', 'error');
   } finally {
     busyId.value = null;
   }

@@ -7,7 +7,6 @@
     <Player />
     <Toast />
     <Queue class="mobile-queue" :open="mobileQueueOpen" @close="mobileQueueOpen = false" />
-    <BilibiliPartModal />
 
     <!-- Mobile mini player -->
     <div v-if="currentSong" class="m-player" @click="onPlayerRowClick">
@@ -72,19 +71,19 @@
     <nav class="m-tabbar">
       <RouterLink to="/" class="m-tab" :class="{ active: route.path === '/' }">
         <Icon icon="mdi:home" class="tab-icon" />
-        <span class="tab-label">发现</span>
+        <span class="tab-label">Home</span>
       </RouterLink>
       <RouterLink to="/search" class="m-tab" :class="{ active: route.path === '/search' }">
         <Icon icon="mdi:magnify" class="tab-icon" />
-        <span class="tab-label">搜索</span>
+        <span class="tab-label">Search</span>
       </RouterLink>
       <RouterLink to="/library" class="m-tab" :class="{ active: route.path === '/library' }">
         <Icon icon="mdi:music-box-multiple" class="tab-icon" />
-        <span class="tab-label">音乐库</span>
+        <span class="tab-label">Library</span>
       </RouterLink>
       <RouterLink to="/settings" class="m-tab" :class="{ active: route.path.startsWith('/settings') }">
         <Icon icon="mdi:cog" class="tab-icon" />
-        <span class="tab-label">设置</span>
+        <span class="tab-label">Settings</span>
       </RouterLink>
     </nav>
   </div>
@@ -104,7 +103,6 @@ import Player from './components/Player.vue';
 import CoverArt from './components/CoverArt.vue';
 import Toast from './components/Toast.vue';
 import Queue from './components/Queue.vue';
-import BilibiliPartModal from './components/BilibiliPartModal.vue';
 
 const playerStore = usePlayerStore();
 const session = useSession();

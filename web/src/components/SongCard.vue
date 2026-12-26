@@ -8,11 +8,11 @@
         <span
           class="platform-badge"
           :class="`badge-${song.platform}`"
-        >{{ platformNames[song.platform] || '网易云' }}</span>
+        >{{ platformNames[song.platform] || 'YouTube' }}</span>
         <span
           v-if="song.requestedBy"
           class="requester-badge"
-          :class="{ 'requester-badge-guest': song.requestedBy === '游客' }"
+          :class="{ 'requester-badge-guest': song.requestedBy === 'Guest' }"
         >{{ song.requestedBy }}</span>
       </div>
       <div class="song-artist">{{ song.artist }}</div>
@@ -20,13 +20,13 @@
     <div class="song-album">{{ song.album }}</div>
     <div class="song-duration">{{ formatDuration(song.duration) }}</div>
     <div class="song-actions">
-      <button v-if="showPlay" class="action-btn" @click.stop="$emit('play')" title="播放">
+      <button v-if="showPlay" class="action-btn" @click.stop="$emit('play')" title="Play now">
         <Icon icon="mdi:play" />
       </button>
-      <button v-if="showPlayNext" class="action-btn" @click.stop="$emit('playNext')" title="下一首播放">
+      <button v-if="showPlayNext" class="action-btn" @click.stop="$emit('playNext')" title="Play next">
         <Icon icon="mdi:playlist-play" />
       </button>
-      <button v-if="showAdd" class="action-btn" @click.stop="$emit('add')" title="添加到队列">
+      <button v-if="showAdd" class="action-btn" @click.stop="$emit('add')" title="Add to queue">
         <Icon icon="mdi:playlist-plus" />
       </button>
     </div>
@@ -41,8 +41,12 @@ import { usePlayerStore, type Song } from '../stores/player.js';
 import { useSession } from '../composables/useSession.js';
 
 const platformNames: Record<Song['platform'], string> = {
-  netease: '网易云', qq: 'QQ', bilibili: 'B站', youtube: 'YouTube', local: '本地',
-  kugou: '酷狗', spotify: 'Spotify', jellyfin: 'Jellyfin', subsonic: 'Subsonic',
+  youtube: 'YouTube',
+  soundcloud: 'SoundCloud',
+  stream: 'Stream',
+  local: 'Local',
+  jellyfin: 'Jellyfin',
+  subsonic: 'Subsonic',
 };
 
 defineProps<{
@@ -93,8 +97,9 @@ function onRowClick(e: MouseEvent) {
 }
 
 function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 'Live';
   const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
+  const s = Math.floor(seconds % 60);
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 </script>
@@ -175,39 +180,24 @@ function formatDuration(seconds: number): string {
   color: rgba(156, 163, 175, 0.95);
 }
 
-.badge-netease {
-  background: var(--brand-netease-15);
-  color: var(--brand-netease);
-}
-
-.badge-qq {
-  background: var(--brand-qq-15);
-  color: var(--brand-qq);
-}
-
-.badge-bilibili {
-  background: var(--brand-bilibili-15);
-  color: var(--brand-bilibili);
-}
-
 .badge-youtube {
   background: var(--brand-youtube-12);
   color: var(--brand-youtube);
 }
 
+.badge-soundcloud {
+  background: var(--brand-soundcloud-12);
+  color: var(--brand-soundcloud);
+}
+
+.badge-stream {
+  background: var(--brand-stream-12);
+  color: var(--brand-stream);
+}
+
 .badge-local {
   background: var(--color-primary-10);
   color: var(--color-primary);
-}
-
-.badge-kugou {
-  background: var(--brand-kugou-12);
-  color: var(--brand-kugou);
-}
-
-.badge-spotify {
-  background: var(--brand-spotify-12);
-  color: var(--brand-spotify);
 }
 
 .badge-jellyfin {

@@ -2,7 +2,7 @@
   <div class="search-page">
     <button class="back-btn" @click="$router.back()">
       <Icon icon="mdi:arrow-left" />
-      返回
+      Back
     </button>
     <div class="search-header">
       <div class="search-input-wrap">
@@ -11,21 +11,19 @@
           ref="searchInput"
           v-model="query"
           class="search-input"
-          placeholder="搜索歌曲、歌手、专辑..."
+          placeholder="Search YouTube, SoundCloud, or paste a URL..."
           @focus="historyOpen = true"
           @blur="historyOpen = false"
           @keyup.enter="doSearch"
           autofocus
         />
-        <button v-if="query" class="search-clear" aria-label="清空搜索" @click="clearSearch()">
+        <button v-if="query" class="search-clear" aria-label="Clear search" @click="clearSearch()">
           <Icon icon="mdi:close-circle" />
         </button>
-        <!-- Recent searches for this browser. mousedown.prevent keeps the input
-             focused so blur doesn't close the list before the click lands. -->
         <div v-if="historyOpen && historyEntries.length" class="history-dropdown">
           <div class="history-dropdown-head">
-            <span>搜索历史</span>
-            <button class="history-clear-btn" @mousedown.prevent @click="clearAllHistory">清空</button>
+            <span>Recent Searches</span>
+            <button class="history-clear-btn" @mousedown.prevent @click="clearAllHistory">Clear</button>
           </div>
           <div
             v-for="h in historyEntries"
@@ -43,6 +41,36 @@
         </div>
       </div>
 
+      <div class="url-play-bar">
+        <Icon icon="mdi:link-variant" class="url-icon" />
+        <input
+          v-model="directUrl"
+          class="url-input"
+          placeholder="Paste YouTube, SoundCloud, HTTP/HLS radio, or Bandcamp/public URL..."
+          @keyup.enter="playDirectUrl(false)"
+        />
+        <button class="url-btn" :disabled="urlBusy || !directUrl.trim()" @click="resolveDirectUrl">
+          {{ urlBusy ? 'Working...' : 'Resolve' }}
+        </button>
+        <button
+          class="url-btn primary"
+          :disabled="urlBusy || !directUrl.trim() || !store.activeBotId"
+          @click="playDirectUrl(false)"
+        >
+          <Icon icon="mdi:play" />
+          Play URL
+        </button>
+        <button
+          class="url-btn"
+          :disabled="urlBusy || !directUrl.trim() || !store.activeBotId"
+          @click="playDirectUrl(true)"
+        >
+          <Icon icon="mdi:playlist-plus" />
+          Enqueue
+        </button>
+      </div>
+      <div v-if="urlFeedback" class="upload-message" :class="urlFeedbackType" role="status">{{ urlFeedback }}</div>
+
       <div
         v-if="canUpload"
         class="local-upload"
@@ -54,11 +82,11 @@
       >
         <Icon icon="mdi:tray-arrow-up" class="upload-icon" />
         <div class="upload-copy">
-          <div class="upload-title">拖拽本地音频 / 视频到这里上传</div>
-          <div class="upload-subtitle">音频支持 mp3、flac、wav、m4a、ogg、opus、aac、webm 等，视频支持 mp4、mov、avi、mkv、flv、wmv 等（仅提取音轨）。播放和加入队列需要相应权限。</div>
+          <div class="upload-title">Drag &amp; drop local audio or video files here</div>
+          <div class="upload-subtitle">Supports mp3, flac, wav, m4a, ogg, opus, aac, webm, and common video containers (audio track extracted automatically).</div>
         </div>
         <button class="upload-btn" :disabled="uploading" @click="fileInput?.click()">
-          {{ uploading ? '上传中...' : '选择文件' }}
+          {{ uploading ? 'Uploading...' : 'Choose Files' }}
         </button>
         <input
           ref="fileInput"
@@ -72,35 +100,57 @@
       <div v-else-if="hasUploadPermission && store.enabledProviders.length" class="local-upload disabled">
         <Icon icon="mdi:music-off" class="upload-icon" />
         <div class="upload-copy">
-          <div class="upload-title">本地音频播放已关闭</div>
-          <div class="upload-subtitle">管理员可在「设置 → 播放与音质 → 本地音频播放」中开启。</div>
+          <div class="upload-title">Local audio playback is disabled</div>
+          <div class="upload-subtitle">An admin can enable it under Settings &rarr; Playback &rarr; Local Audio Playback.</div>
         </div>
       </div>
-      <div v-if="uploadStopped" class="upload-message error" role="alert">上传已停止，请检查登录状态和上传权限。</div>
+      <div v-if="uploadStopped" class="upload-message error" role="alert">Upload stopped. Check your sign-in status and upload permissions.</div>
       <div v-else-if="canUpload && uploadMessage" class="upload-message" :class="uploadMessageType">{{ uploadMessage }}</div>
     </div>
 
-    <div v-if="loading" class="loading" role="status">搜索中...</div>
+    <div v-if="loading" class="loading" role="status">Searching...</div>
 
     <div v-if="!loading && (visibleSourceStatuses.length || searchError)" class="search-source-statuses">
-      <ul v-if="visibleSourceStatuses.length" aria-label="各音源搜索状态" aria-live="polite">
+      <ul v-if="visibleSourceStatuses.length" aria-label="Source search status" aria-live="polite">
         <li v-for="source in visibleSourceStatuses" :key="source.platform" :class="source.status">
           <strong>{{ badgeLabel(source.platform) }}</strong>
-          <span v-if="source.status === 'success'">{{ resultCount(source) }} 条</span>
-          <span v-else>{{ source.status === 'timeout' ? '超时' : '失败' }}</span>
+          <span v-if="source.status === 'success'">{{ resultCount(source) }} results</span>
+          <span v-else>{{ statusLabel(source.status) }}</span>
           <span>{{ source.elapsedMs }} ms</span>
         </li>
       </ul>
       <button v-if="retryableSources.length" type="button" class="source-btn" :disabled="retrying" @click="retryFailedSources">
-        {{ retrying ? '重试中...' : '仅重试失败音源' }}
+        {{ retrying ? 'Retrying...' : 'Retry Failed Sources' }}
       </button>
       <div v-if="searchError" role="status" class="search-error">{{ searchError }}</div>
     </div>
 
     <template v-if="!loading && (allSongs.length || allAlbums.length || allPlaylists.length || allArtists.length)">
-      <!-- Only enabled sources are offered (enabledProviders gate); Jellyfin
-           (opt-in) comes first when enabled. -->
       <div class="source-bar">
+        <button
+          v-if="sourceEnabled('youtube')"
+          class="source-btn"
+          :class="{ active: selectedSource === 'youtube' }"
+          @click="selectedSource = 'youtube'"
+        >YouTube</button>
+        <button
+          v-if="sourceEnabled('soundcloud')"
+          class="source-btn"
+          :class="{ active: selectedSource === 'soundcloud' }"
+          @click="selectedSource = 'soundcloud'"
+        >SoundCloud</button>
+        <button
+          v-if="hasStreamSongs"
+          class="source-btn"
+          :class="{ active: selectedSource === 'stream' }"
+          @click="selectedSource = 'stream'"
+        >Stream</button>
+        <button
+          v-if="hasLocalSongs"
+          class="source-btn"
+          :class="{ active: selectedSource === 'local' }"
+          @click="selectedSource = 'local'"
+        >Local</button>
         <button
           v-if="sourceEnabled('jellyfin')"
           class="source-btn"
@@ -113,36 +163,6 @@
           :class="{ active: selectedSource === 'subsonic' }"
           @click="selectedSource = 'subsonic'"
         >Subsonic</button>
-        <button
-          v-if="sourceEnabled('netease')"
-          class="source-btn"
-          :class="{ active: selectedSource === 'netease' }"
-          @click="selectedSource = 'netease'"
-        >网易云</button>
-        <button
-          v-if="sourceEnabled('qq')"
-          class="source-btn"
-          :class="{ active: selectedSource === 'qq' }"
-          @click="selectedSource = 'qq'"
-        >QQ</button>
-        <button
-          v-if="sourceEnabled('bilibili')"
-          class="source-btn"
-          :class="{ active: selectedSource === 'bilibili' }"
-          @click="selectedSource = 'bilibili'"
-        >B站</button>
-        <button
-          v-if="sourceEnabled('kugou')"
-          class="source-btn"
-          :class="{ active: selectedSource === 'kugou' }"
-          @click="selectedSource = 'kugou'"
-        >酷狗</button>
-        <button
-          v-if="hasLocalSongs"
-          class="source-btn"
-          :class="{ active: selectedSource === 'local' }"
-          @click="selectedSource = 'local'"
-        >本地</button>
       </div>
 
       <section v-if="filteredArtists.length" class="artist-row">
@@ -164,7 +184,7 @@
             <Icon icon="mdi:account-music" />
           </div>
           <div class="artist-card-name">{{ ar.name }}</div>
-          <div v-if="ar.songCount" class="artist-card-sub">{{ ar.songCount }} 首歌</div>
+          <div v-if="ar.songCount" class="artist-card-sub">{{ ar.songCount }} tracks</div>
         </router-link>
       </section>
 
@@ -174,23 +194,23 @@
           :class="{ active: activeTab === 'songs' }"
           @click="activeTab = 'songs'"
         >
-          单曲<span class="tab-count">{{ filteredSongs.length }}</span>
+          Tracks<span class="tab-count">{{ filteredSongs.length }}</span>
         </button>
         <button
-          v-if="selectedSource !== 'bilibili' && selectedSource !== 'local' && selectedSource !== 'kugou'"
+          v-if="supportsCollections"
           class="tab"
           :class="{ active: activeTab === 'albums' }"
           @click="activeTab = 'albums'"
         >
-          专辑<span class="tab-count">{{ filteredAlbums.length }}</span>
+          Albums<span class="tab-count">{{ filteredAlbums.length }}</span>
         </button>
         <button
-          v-if="selectedSource !== 'bilibili' && selectedSource !== 'local' && selectedSource !== 'kugou'"
+          v-if="supportsCollections"
           class="tab"
           :class="{ active: activeTab === 'playlists' }"
           @click="activeTab = 'playlists'"
         >
-          歌单<span class="tab-count">{{ filteredPlaylists.length }}</span>
+          Playlists<span class="tab-count">{{ filteredPlaylists.length }}</span>
         </button>
       </div>
 
@@ -252,14 +272,14 @@
       <div v-if="showLoadMore" class="load-more-wrap">
         <button class="load-more-btn" :disabled="currentLoadingMore" @click="loadMore">
           <Icon v-if="currentLoadingMore" icon="mdi:loading" class="spin" />
-          {{ currentLoadingMore ? '加载中...' : '加载更多' }}
+          {{ currentLoadingMore ? 'Loading...' : 'Load More' }}
         </button>
       </div>
     </template>
 
     <div v-else-if="!loading && !searched" class="search-intro">
       <template v-if="historyEntries.length">
-        <div class="history-tags-title">最近搜索</div>
+        <div class="history-tags-title">Recent Searches</div>
         <div class="history-tags">
           <button
             v-for="h in historyEntries"
@@ -272,10 +292,17 @@
           </button>
         </div>
       </template>
-      <div v-else class="search-intro-text">搜索歌曲、歌手或专辑，歌手支持专属页面</div>
+      <div v-else class="search-intro-text">Search tracks across YouTube, SoundCloud, or self-hosted libraries (UTF-8 supported).</div>
+
+      <section v-if="localAudioEnabled && storedLocalSongs.length" class="local-library-section">
+        <div class="history-tags-title">Uploaded Local Audio ({{ storedLocalSongs.length }})</div>
+        <div class="song-list">
+          <SongCard v-for="(s, i) in storedLocalSongs" :key="`local-${s.id}`" :song="s" :index="i" />
+        </div>
+      </section>
     </div>
 
-    <div v-else-if="!loading && !searchError && !retryableSources.length" class="empty">未找到相关结果</div>
+    <div v-else-if="!loading && !searchError && !retryableSources.length" class="empty">No matching results found</div>
   </div>
 </template>
 
@@ -284,14 +311,19 @@ import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
-import { usePlayerStore } from '../stores/player.js';
+import { usePlayerStore, type Song } from '../stores/player.js';
 import { useSession } from '../composables/useSession.js';
-import type { Song } from '../stores/player.js';
 import SongCard from '../components/SongCard.vue';
 import CoverArt from '../components/CoverArt.vue';
 import { useLocalUpload } from './useLocalUpload.js';
 import { mergeDedup, hasMore, nextOffset } from './searchPagination.js';
-import { createSearchRequests, failedSearchSources, updateSearchSourceStatuses, type SearchSource, type SearchSourceStatus } from './searchRequest.js';
+import {
+  createSearchRequests,
+  failedSearchSources,
+  updateSearchSourceStatuses,
+  type SearchSource,
+  type SearchSourceStatus,
+} from './searchRequest.js';
 import {
   clearStoredHistory,
   loadHistory,
@@ -309,15 +341,14 @@ const route = useRoute();
 const router = useRouter();
 
 const SOURCE_STORAGE_KEY = 'search-source';
-
-const SEARCH_SOURCES: SearchSource[] = ['jellyfin', 'subsonic', 'netease', 'qq', 'bilibili', 'local', 'kugou'];
+const SEARCH_SOURCES: SearchSource[] = ['youtube', 'soundcloud', 'stream', 'local', 'jellyfin', 'subsonic'];
 
 function loadSource(): SearchSource {
   try {
     const stored = localStorage.getItem(SOURCE_STORAGE_KEY);
     if (SEARCH_SOURCES.includes(stored as SearchSource)) return stored as SearchSource;
   } catch { /* localStorage blocked */ }
-  return 'netease';
+  return 'youtube';
 }
 
 type TabType = 'songs' | 'albums' | 'playlists';
@@ -340,10 +371,7 @@ interface UnifiedSearchResult {
 const allSongs = ref<Song[]>([]);
 const allAlbums = ref<Album[]>([]);
 const allPlaylists = ref<Playlist[]>([]);
-// "加载更多" 分页状态：hasMore 按 (类型, 音源) 记录，loadingMore 按类型记录。
 const allArtists = ref<Artist[]>([]);
-// Search history lives in localStorage (see searchHistory.ts) — loaded on mount
-// so SSR/blocked-storage environments simply start empty.
 const historyEntries = ref<SearchHistoryEntry[]>([]);
 const historyOpen = ref(false);
 const hasMoreMap = ref<Record<string, boolean>>({});
@@ -359,37 +387,41 @@ const uploadStopped = ref(false);
 const uploadMessage = ref('');
 const uploadMessageType = ref<'info' | 'error'>('info');
 const fileInput = ref<HTMLInputElement | null>(null);
-// Guests cannot read /api/bot/settings. The providers list includes the global local switch.
+const directUrl = ref('');
+const urlBusy = ref(false);
+const urlFeedback = ref('');
+const urlFeedbackType = ref<'info' | 'error'>('info');
+const storedLocalSongs = ref<Song[]>([]);
 const localAudioEnabled = computed(() => store.enabledProviders.includes('local'));
 const { hasUploadPermission, canUpload, isDragging, handleDrop, handleFileSelect } =
   useLocalUpload(localAudioEnabled, uploadLocalFiles);
 
 const filteredSongs = computed(() =>
-  allSongs.value.filter((s) => s.platform === selectedSource.value)
+  allSongs.value.filter((s) => s.platform === selectedSource.value),
 );
-
 const filteredAlbums = computed(() =>
-  allAlbums.value.filter((a) => a.platform === selectedSource.value)
+  allAlbums.value.filter((a) => a.platform === selectedSource.value),
 );
-
 const filteredPlaylists = computed(() =>
-  allPlaylists.value.filter((p) => p.platform === selectedSource.value)
+  allPlaylists.value.filter((p) => p.platform === selectedSource.value),
 );
-
 const filteredArtists = computed(() =>
-  allArtists.value.filter((a) => a.platform === selectedSource.value)
+  allArtists.value.filter((a) => a.platform === selectedSource.value),
 );
 
 const hasLocalSongs = computed(() => localAudioEnabled.value && allSongs.value.some((s) => s.platform === 'local'));
+const hasStreamSongs = computed(() => allSongs.value.some((s) => s.platform === 'stream'));
+const supportsCollections = computed(() =>
+  selectedSource.value === 'jellyfin' || selectedSource.value === 'subsonic',
+);
 
-// A slow or failed /providers request must never advertise a private library.
 function sourceEnabled(p: string): boolean {
   if (p === 'subsonic' || p === 'jellyfin') return store.enabledProviders.includes(p);
   return store.enabledProviders.length === 0 || store.enabledProviders.includes(p);
 }
 
 const visibleSourceStatuses = computed(() => sourceStatuses.value.filter(({ platform }) =>
-  platform === 'local' ? localAudioEnabled.value : sourceEnabled(platform)
+  platform === 'local' ? localAudioEnabled.value : sourceEnabled(platform),
 ));
 const retryableSources = computed(() => failedSearchSources(visibleSourceStatuses.value));
 
@@ -397,16 +429,25 @@ function resultCount({ counts }: SearchSourceStatus): number {
   return counts.songs + counts.albums + counts.playlists + counts.artists;
 }
 
-/** Snap a disabled/stale selection to the configured default (or first enabled). */
+function statusLabel(status: SearchSourceStatus['status']): string {
+  if (status === 'timeout') return 'Timed out';
+  if (status === 'proxy_error') return 'Proxy error';
+  return 'Failed';
+}
+
 function fixupSelectedSource() {
+  const fromQuery = typeof route.query.platform === 'string' ? route.query.platform : '';
+  if (SEARCH_SOURCES.includes(fromQuery as SearchSource) && sourceEnabled(fromQuery)) {
+    selectedSource.value = fromQuery as SearchSource;
+    return;
+  }
   if (sourceEnabled(selectedSource.value)) return;
   const def = store.defaultSource as SearchSource;
   selectedSource.value = SEARCH_SOURCES.includes(def) && sourceEnabled(def)
     ? def
-    : SEARCH_SOURCES.find((s) => s !== 'local' && sourceEnabled(s)) ?? 'netease';
+    : SEARCH_SOURCES.find((s) => s !== 'local' && s !== 'stream' && sourceEnabled(s)) ?? 'youtube';
 }
 
-// ---- 分页 / 加载更多 ----
 function pageKey(type: TabType, source: string): string {
   return `${type}:${source}`;
 }
@@ -418,12 +459,9 @@ const currentItems = computed(() => {
 });
 
 const currentLoadingMore = computed(() => loadingMore.value[activeTab.value]);
-
 const currentHasMore = computed(
-  () => hasMoreMap.value[pageKey(activeTab.value, selectedSource.value)] ?? false
+  () => hasMoreMap.value[pageKey(activeTab.value, selectedSource.value)] ?? false,
 );
-
-// 有结果、还有下一页时才显示按钮；加载中时按钮保留但禁用并显示 spinner。
 const showLoadMore = computed(() => currentItems.value.length > 0 && currentHasMore.value);
 
 function resetPagination() {
@@ -431,7 +469,6 @@ function resetPagination() {
   loadingMore.value = { songs: false, albums: false, playlists: false };
 }
 
-// 记录某个 (类型, 音源) 是否还有更多：返回条数 === PAGE_SIZE 视为还有下一页。
 function setHasMore(type: TabType, source: string, returnedCount: number) {
   hasMoreMap.value = {
     ...hasMoreMap.value,
@@ -439,7 +476,6 @@ function setHasMore(type: TabType, source: string, returnedCount: number) {
   };
 }
 
-// 初始 /search/all 返回的是各音源合并的首页，按音源分组统计每种类型的条数。
 function recordInitialHasMore(items: { platform: string }[], type: TabType) {
   const counts: Record<string, number> = {};
   for (const it of items) counts[it.platform] = (counts[it.platform] ?? 0) + 1;
@@ -455,8 +491,7 @@ async function loadMore() {
   if (!request) return;
   const type = activeTab.value;
   const source = selectedSource.value;
-  if (loadingMore.value[type]) return;
-  if (!currentHasMore.value) return;
+  if (loadingMore.value[type] || !currentHasMore.value) return;
   const offset = nextOffset(currentItems.value.length, PAGE_SIZE);
   loadingMore.value = { ...loadingMore.value, [type]: true };
   try {
@@ -479,20 +514,15 @@ async function loadMore() {
       setHasMore(type, source, incoming.length);
     }
   } catch {
-    // 保留 hasMore 现状，允许用户重试。
+    // Keep hasMore unchanged so the user can retry.
   } finally {
     if (!request.signal.aborted) loadingMore.value = { ...loadingMore.value, [type]: false };
   }
 }
 
-// Persist source preference
 watch(selectedSource, (src) => {
   try { localStorage.setItem(SOURCE_STORAGE_KEY, src); } catch { /* ignore */ }
-});
-
-// B站 / 本地上传没有专辑和歌单页签，切换时强制回到单曲。
-watch(selectedSource, (src) => {
-  if ((src === 'bilibili' || src === 'local' || src === 'kugou') && activeTab.value !== 'songs') {
+  if (!supportsCollections.value && activeTab.value !== 'songs') {
     activeTab.value = 'songs';
   }
 });
@@ -516,9 +546,94 @@ async function toggleFavPlaylist(pl: { id: string; platform: string; name: strin
   }
 }
 
+async function loadLocalSongs() {
+  if (!localAudioEnabled.value) {
+    storedLocalSongs.value = [];
+    return;
+  }
+  try {
+    const { data } = await axios.get<{ songs?: Song[] }>('/api/music/local/list');
+    storedLocalSongs.value = Array.isArray(data?.songs) ? data.songs : [];
+  } catch {
+    storedLocalSongs.value = [];
+  }
+}
+
+async function resolveUrlIntoResults(targetUrl: string) {
+  const { data } = await axios.post<{ platform: SearchSource; songs: Song[]; song?: Song }>(
+    '/api/music/resolve-url',
+    { url: targetUrl },
+  );
+  const songs = Array.isArray(data.songs) ? data.songs : data.song ? [data.song] : [];
+  allSongs.value = mergeDedup(songs, allSongs.value);
+  if (songs.length > 0 && SEARCH_SOURCES.includes(songs[0].platform as SearchSource)) {
+    selectedSource.value = songs[0].platform as SearchSource;
+  }
+  activeTab.value = 'songs';
+  searched.value = true;
+  return songs;
+}
+
+async function resolveDirectUrl() {
+  const url = directUrl.value.trim();
+  if (!url || urlBusy.value) return;
+  urlBusy.value = true;
+  urlFeedback.value = '';
+  try {
+    const songs = await resolveUrlIntoResults(url);
+    urlFeedbackType.value = 'info';
+    urlFeedback.value = `Resolved ${songs.length} track${songs.length === 1 ? '' : 's'}. Click a track to play or enqueue.`;
+  } catch (err: any) {
+    urlFeedbackType.value = 'error';
+    urlFeedback.value = err?.response?.data?.error || 'Could not resolve URL.';
+  } finally {
+    urlBusy.value = false;
+  }
+}
+
+async function playDirectUrl(enqueue: boolean) {
+  const url = directUrl.value.trim();
+  const botId = store.activeBotId;
+  if (!url || !botId || urlBusy.value) return;
+  urlBusy.value = true;
+  urlFeedback.value = '';
+  try {
+    const { data } = await axios.post<{ ok?: boolean; message?: string }>(
+      `/api/player/${botId}/play-url`,
+      { url, enqueue },
+    );
+    const ok = data?.ok !== false;
+    urlFeedbackType.value = ok ? 'info' : 'error';
+    urlFeedback.value = data?.message || (enqueue ? 'Added URL to queue' : 'Playing URL');
+    store.notify(urlFeedback.value, ok ? 'info' : 'error');
+    if (ok) {
+      directUrl.value = '';
+      void store.fetchQueue();
+    }
+  } catch (err: any) {
+    urlFeedbackType.value = 'error';
+    urlFeedback.value = err?.response?.data?.error || 'Failed to play URL.';
+    store.notify(urlFeedback.value, 'error');
+  } finally {
+    urlBusy.value = false;
+  }
+}
+
 async function doSearch() {
   const keyword = query.value.trim();
   if (!keyword) return;
+  if (/^https?:\/\//i.test(keyword)) {
+    loading.value = true;
+    searchError.value = '';
+    try {
+      await resolveUrlIntoResults(keyword);
+    } catch (err: any) {
+      searchError.value = err?.response?.data?.error || 'Unsupported URL or no playable audio stream found.';
+    } finally {
+      loading.value = false;
+    }
+    return;
+  }
   const request = searchRequests.start(keyword);
   recordHistory();
   resetSearchResults();
@@ -528,13 +643,19 @@ async function doSearch() {
   if (route.query.q !== keyword) void router.replace({ query: { q: keyword } });
   try {
     const { data } = await axios.get<UnifiedSearchResult>('/api/music/search/all', {
-      params: { q: request.query, limit: PAGE_SIZE }, signal: request.signal,
+      params: { q: request.query, limit: PAGE_SIZE },
+      signal: request.signal,
     });
     if (request.signal.aborted) return;
     sourceStatuses.value = data.sources ?? [];
     appendSearchResults(data);
+    // Auto-switch tab to first source with results if current tab has none
+    if (filteredSongs.value.length === 0 && (data.songs?.length ?? 0) > 0) {
+      const firstPlatform = data.songs![0].platform as SearchSource;
+      if (SEARCH_SOURCES.includes(firstPlatform)) selectedSource.value = firstPlatform;
+    }
   } catch {
-    if (!request.signal.aborted) searchError.value = '搜索失败，请稍后再试';
+    if (!request.signal.aborted) searchError.value = 'Search failed. Please try again.';
   } finally {
     if (!request.signal.aborted) loading.value = false;
   }
@@ -548,11 +669,12 @@ async function retryFailedSources() {
   searchError.value = '';
   try {
     const { data } = await axios.get<UnifiedSearchResult>('/api/music/search/all', {
-      params: { q: request.query, limit: PAGE_SIZE, sources: sources.join(',') }, signal: request.signal,
+      params: { q: request.query, limit: PAGE_SIZE, sources: sources.join(',') },
+      signal: request.signal,
     });
     if (request.signal.aborted) return;
     if (!data.sources) {
-      searchError.value = '暂时无法重试失败音源';
+      searchError.value = 'Unable to retry failed sources right now.';
       return;
     }
     const retried = new Set<string>(data.sources
@@ -566,7 +688,7 @@ async function retryFailedSources() {
       artists: data.artists?.filter((item) => retried.has(item.platform)),
     });
   } catch {
-    if (!request.signal.aborted) searchError.value = '重试失败，请稍后再试';
+    if (!request.signal.aborted) searchError.value = 'Retry failed. Please try again.';
   } finally {
     if (!request.signal.aborted) retrying.value = false;
   }
@@ -613,13 +735,11 @@ watch(() => route.query.q, (value) => {
   }
 });
 
-// ---- 搜索历史 ----
 function recordHistory() {
   historyEntries.value = pushHistory(historyEntries.value, query.value, selectedSource.value);
   saveHistory(historyEntries.value);
 }
 
-/** Re-run a stored search, restoring the source it was made from. */
 function applyHistory(entry: SearchHistoryEntry) {
   historyOpen.value = false;
   query.value = entry.q;
@@ -639,14 +759,9 @@ function clearAllHistory() {
   clearStoredHistory();
 }
 
-
-/** Must match LOCAL_UPLOAD_LIMIT in src/web/api/music.ts. */
 const UPLOAD_MAX_MB = 500;
 const UPLOAD_MAX_BYTES = UPLOAD_MAX_MB * 1024 * 1024;
 
-// Video is accepted too (#149) — the server keeps only the audio track.
-// Keep the extension list in sync with AUDIO_EXTENSIONS / VIDEO_EXTENSIONS in
-// src/music/local.ts; the server re-validates, this just avoids a round-trip.
 function isMediaFile(file: File): boolean {
   return file.type.startsWith('audio/')
     || file.type.startsWith('video/')
@@ -659,45 +774,35 @@ async function uploadLocalFiles(fileList: File[]) {
   const candidates = fileList.filter(isMediaFile);
   if (candidates.length === 0) {
     uploadMessageType.value = 'error';
-    uploadMessage.value = '没有找到可上传的音频 / 视频文件';
+    uploadMessage.value = 'No supported audio or video files selected';
     return;
   }
 
-  // Reject oversize files before spending minutes uploading them (#149).
-  // The server enforces the same cap (LOCAL_UPLOAD_LIMIT in
-  // src/web/api/music.ts) and answers 413 — this only saves the round-trip,
-  // which matters now that a single video can be hundreds of megabytes.
   const files = candidates.filter((f) => f.size <= UPLOAD_MAX_BYTES);
   const oversize = candidates.filter((f) => f.size > UPLOAD_MAX_BYTES);
   if (files.length === 0) {
     uploadMessageType.value = 'error';
-    uploadMessage.value = `文件太大，单个文件上限 ${UPLOAD_MAX_MB} MB：${oversize[0].name}`;
+    uploadMessage.value = `File too large (max ${UPLOAD_MAX_MB} MB per file): ${oversize[0].name}`;
     return;
   }
 
   uploading.value = true;
   uploadMessageType.value = 'info';
-  uploadMessage.value = `正在上传 ${files.length} 个文件...`;
+  uploadMessage.value = `Uploading ${files.length} file${files.length === 1 ? '' : 's'}...`;
 
   const uploaded: Song[] = [];
-  const failed: string[] = oversize.map((f) => `${f.name}: 超过 ${UPLOAD_MAX_MB} MB 上限`);
+  const failed: string[] = oversize.map((f) => `${f.name}: exceeds ${UPLOAD_MAX_MB} MB limit`);
   for (const [i, file] of files.entries()) {
-    // The session may have refreshed while the previous file was uploading.
     if (!canUpload.value) {
       uploadStopped.value = true;
       break;
     }
-    // Videos are orders of magnitude bigger than the audio files this used to
-    // handle (#149), so a silent "正在上传..." can sit there for minutes and
-    // look hung. Report per-file percentage while the bytes are in flight, and
-    // switch to a processing note once the server takes over (it still has to
-    // probe the file and remux the audio track out).
-    const label = files.length > 1 ? `（${i + 1}/${files.length}）` : '';
+    const label = files.length > 1 ? ` (${i + 1}/${files.length})` : '';
     const setProgress = (text: string) => {
       uploadMessageType.value = 'info';
-      uploadMessage.value = `${text}${label}：${file.name}`;
+      uploadMessage.value = `${text}${label}: ${file.name}`;
     };
-    setProgress('正在上传');
+    setProgress('Uploading');
     try {
       const res = await axios.post('/api/music/local/upload', file, {
         headers: {
@@ -708,19 +813,18 @@ async function uploadLocalFiles(fileList: File[]) {
         onUploadProgress: (e) => {
           if (!e.total) return;
           const pct = Math.round((e.loaded / e.total) * 100);
-          setProgress(pct >= 100 ? '服务端处理中' : `正在上传 ${pct}%`);
+          setProgress(pct >= 100 ? 'Processing on server' : `Uploading ${pct}%`);
         },
       });
       if (res.data?.song) uploaded.push(res.data.song as Song);
     } catch (err: any) {
       if (err?.response?.status === 401 || err?.response?.status === 403) {
-        // Stop sending the rest of the batch even if the session refresh fails.
         uploadStopped.value = true;
         void refreshPermissions().catch(() => {});
         void store.fetchProviders();
         break;
       }
-      failed.push(`${file.name}: ${err?.response?.data?.error || '上传失败'}`);
+      failed.push(`${file.name}: ${err?.response?.data?.error || 'Upload failed'}`);
     }
   }
 
@@ -735,36 +839,35 @@ async function uploadLocalFiles(fileList: File[]) {
     searched.value = true;
     uploadMessageType.value = failed.length ? 'error' : 'info';
     uploadMessage.value = failed.length
-      ? `已上传 ${uploaded.length} 个，失败 ${failed.length} 个：${failed[0]}`
-      : `已上传 ${uploaded.length} 个本地音频`;
+      ? `Uploaded ${uploaded.length}, failed ${failed.length}: ${failed[0]}`
+      : `Uploaded ${uploaded.length} local audio track${uploaded.length === 1 ? '' : 's'}`;
+    void loadLocalSongs();
   } else {
     uploadMessageType.value = 'error';
-    uploadMessage.value = failed[0] || '上传失败';
+    uploadMessage.value = failed[0] || 'Upload failed';
   }
 
   uploading.value = false;
 }
 
 function badgeLabel(platform: string): string {
-  if (platform === 'qq') return 'QQ';
-  if (platform === 'bilibili') return 'B站';
   if (platform === 'youtube') return 'YouTube';
-  if (platform === 'local') return '本地';
-  if (platform === 'kugou') return '酷狗';
+  if (platform === 'soundcloud') return 'SoundCloud';
+  if (platform === 'stream') return 'Stream';
+  if (platform === 'local') return 'Local';
   if (platform === 'jellyfin') return 'Jellyfin';
   if (platform === 'subsonic') return 'Subsonic';
-  return '网易云';
+  return platform;
 }
 
 function badgeClass(platform: string): string {
-  if (platform === 'qq') return 'badge-qq';
-  if (platform === 'bilibili') return 'badge-bilibili';
   if (platform === 'youtube') return 'badge-youtube';
+  if (platform === 'soundcloud') return 'badge-soundcloud';
+  if (platform === 'stream') return 'badge-stream';
   if (platform === 'local') return 'badge-local';
-  if (platform === 'kugou') return 'badge-kugou';
   if (platform === 'jellyfin') return 'badge-jellyfin';
   if (platform === 'subsonic') return 'badge-subsonic';
-  return 'badge-netease';
+  return 'badge-youtube';
 }
 
 onMounted(async () => {
@@ -772,6 +875,7 @@ onMounted(async () => {
   if (query.value) doSearch();
   await store.fetchProviders();
   fixupSelectedSource();
+  void loadLocalSongs();
 });
 
 onBeforeUnmount(() => searchRequests.cancel());
@@ -791,6 +895,62 @@ onBeforeUnmount(() => searchRequests.cancel());
 
 .search-header {
   margin-bottom: 24px;
+}
+
+.url-play-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+
+  .url-icon {
+    font-size: 18px;
+    color: var(--color-primary);
+    flex-shrink: 0;
+  }
+
+  .url-input {
+    flex: 1 1 240px;
+    min-width: 160px;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text-primary);
+    font-size: 14px;
+  }
+
+  .url-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 7px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    font-weight: 500;
+    background: var(--bg-hover);
+    color: var(--text-primary);
+    cursor: pointer;
+
+    &.primary {
+      background: var(--color-primary);
+      color: #fff;
+    }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+  }
+}
+
+.local-library-section {
+  margin-top: 24px;
 }
 
 .local-upload {
@@ -1120,7 +1280,7 @@ onBeforeUnmount(() => searchRequests.cancel());
   }
 
   strong { color: var(--text-primary); }
-  li.error span:first-of-type, li.timeout span:first-of-type, .search-error { color: var(--danger, #d46666); }
+  li.error span:first-of-type, li.timeout span:first-of-type, li.proxy_error span:first-of-type, .search-error { color: var(--danger, #d46666); }
   button:disabled { opacity: 0.6; cursor: default; }
 }
 
@@ -1131,16 +1291,11 @@ onBeforeUnmount(() => searchRequests.cancel());
   font-size: 14px;
 }
 
-.results {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .source-bar {
   display: flex;
   gap: 8px;
   margin-bottom: 12px;
+  flex-wrap: wrap;
 }
 
 .source-btn {
@@ -1246,11 +1401,13 @@ onBeforeUnmount(() => searchRequests.cancel());
 @keyframes load-more-spin {
   to { transform: rotate(360deg); }
 }
+
 .card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
   gap: 16px 28px;
 }
+
 .card {
   position: relative;
   display: flex;
@@ -1272,34 +1429,24 @@ onBeforeUnmount(() => searchRequests.cancel());
   line-height: 1.4;
 }
 
-.badge-netease {
-  background: var(--brand-netease-15);
-  color: var(--brand-netease);
-}
-
-.badge-qq {
-  background: var(--brand-qq-15);
-  color: var(--brand-qq);
-}
-
-.badge-bilibili {
-  background: var(--brand-bilibili-15);
-  color: var(--brand-bilibili);
-}
-
 .badge-youtube {
   background: var(--brand-youtube-12);
   color: var(--brand-youtube);
 }
 
+.badge-soundcloud {
+  background: var(--brand-soundcloud-12);
+  color: var(--brand-soundcloud);
+}
+
+.badge-stream {
+  background: var(--brand-stream-12);
+  color: var(--brand-stream);
+}
+
 .badge-local {
   background: var(--color-primary-10);
   color: var(--color-primary);
-}
-
-.badge-kugou {
-  background: var(--brand-kugou-12);
-  color: var(--brand-kugou);
 }
 
 .badge-jellyfin {

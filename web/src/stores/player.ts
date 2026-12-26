@@ -5,6 +5,9 @@ import { useSession } from '../composables/useSession.js';
 import { DEFAULT_ACCENT, normalizeAccent, readGuestAccent, saveGuestAccent } from '../styles/accent.js';
 import { applyDocumentTheme, observeSystemTheme, readThemePreference, resolveTheme, type ThemePreference } from '../styles/theme.js';
 
+export type Platform = 'youtube' | 'soundcloud' | 'stream' | 'local' | 'jellyfin' | 'subsonic';
+export type Source = Platform;
+
 export interface Song {
   id: string;
   name: string;
@@ -12,29 +15,16 @@ export interface Song {
   album: string;
   duration: number;
   coverUrl: string;
-  platform: 'netease' | 'qq' | 'bilibili' | 'youtube' | 'local' | 'kugou' | 'spotify' | 'jellyfin' | 'subsonic';
+  platform: Platform;
   requestedBy?: string;
   playedAt?: string;
 }
 
-export type Source = 'jellyfin' | 'subsonic' | 'netease' | 'qq' | 'kugou' | 'spotify';
-
-export interface BiliPart {
-  part: number;
-  cid: number;
-  title: string;
-  duration: number;
-}
-
-export interface BiliPartModalState {
-  open: boolean;
-  song: Song | null;
-  action: 'play' | 'playNext' | 'add';
-  bvid: string;
-  title: string;
-  coverUrl: string;
-  artist: string;
-  parts: BiliPart[];
+export interface ProviderStatusInfo {
+  platform: Platform;
+  enabled: boolean;
+  available: boolean;
+  statusMessage: string;
 }
 
 export interface AlbumItem {
@@ -93,22 +83,13 @@ function defaultTiming(): TimingState {
 
 /**
  * Interpolate the live elapsed seconds from the last server anchor.
- *
- * This is a PURE function (its only time source is `Date.now()`), deliberately
- * kept OUT of the Pinia getter so it can be called fresh every animation frame.
- * The `elapsed` getter is a Vue `computed` and caches its result until a
- * REACTIVE dependency changes — but `Date.now()` is not reactive, so a getter
- * only re-runs on a WebSocket push / server poll (every few seconds). Reading
- * the getter from a requestAnimationFrame loop therefore returns a frozen value
- * and the clock appears to jump ~3s at a time (issue #107). Per-frame consumers
- * must call this helper (via the `liveElapsed` action) instead.
+ * Kept out of Pinia getters so per-frame animation loops always get a fresh clock.
  */
 export function interpolateElapsed(
   timing: TimingState,
   isPaused: boolean,
   maxDuration: number,
 ): number {
-  // No live anchor yet, or paused: report the frozen server position.
   if (!timing.wasPlaying || timing.serverSyncTime === 0 || isPaused) {
     return Math.min(timing.serverElapsed, maxDuration);
   }
@@ -122,58 +103,30 @@ export const usePlayerStore = defineStore('player', {
   state: () => ({
     bots: [] as BotStatus[],
     activeBotId: null as string | null,
-    /** When set, the UI is locked to a single bot (dedicated link, from ?bot).
-     * Source of truth is the URL — never persisted to localStorage. */
     scopedBotId: null as string | null,
-    /** Per-bot queues keyed by botId */
     queues: {} as Record<string, Song[]>,
-    /** Per-bot timing state keyed by botId */
     timings: {} as Record<string, TimingState>,
     themePreference: readThemePreference(),
     theme: resolveTheme(readThemePreference()),
     accentColor: DEFAULT_ACCENT,
 
-    // Which sources the server has enabled (GET /api/music/providers) and the
-    // configured default. Empty until fetched — sections stay hidden briefly.
     enabledProviders: [] as string[],
-    defaultSource: 'netease' as string,
-
-    // Whether the admin enabled save/load queues (#119). Gates the nav entry
-    // and the /saved-queues page. Fetched from /api/bot/settings (non-guest).
+    providerStatuses: [] as ProviderStatusInfo[],
+    defaultSource: 'youtube' as string,
     savedQueuesEnabled: false,
 
-    // Home page cache, split by source
-    recommendPlaylists: { netease: [] as PlaylistItem[], qq: [] as PlaylistItem[], kugou: [] as PlaylistItem[], spotify: [] as PlaylistItem[] },
-    dailySongs:         { netease: [] as Song[],         qq: [] as Song[],         kugou: [] as Song[], spotify: [] as Song[] },
-    userPlaylists:      { jellyfin: [] as PlaylistItem[], subsonic: [] as PlaylistItem[], netease: [] as PlaylistItem[], qq: [] as PlaylistItem[], kugou: [] as PlaylistItem[], spotify: [] as PlaylistItem[] },
-    bilibiliPopular: [] as Song[],
-    // Jellyfin home sections (shown only when the optional source is enabled)
+    // Optional self-hosted media server caches
+    userPlaylists: { jellyfin: [] as PlaylistItem[], subsonic: [] as PlaylistItem[] } as Record<string, PlaylistItem[]>,
     jellyfinLatestAlbums: [] as AlbumItem[],
     jellyfinMostPlayed: [] as Song[],
     jellyfinFavorites: [] as Song[],
     jellyfinGenres: [] as { id: string; name: string }[],
     subsonicLatestAlbums: [] as AlbumItem[],
-    authStatus: { jellyfin: false, subsonic: false, netease: false, qq: false, kugou: false, spotify: false },
+    authStatus: { jellyfin: false, subsonic: false } as Record<string, boolean>,
     lastFetchTime: 0,
 
-    // Favorited playlists (fetched from server, isolated per WebUI user)
     favoritedPlaylists: [] as FavoritePlaylist[],
-
-    // Transient notification for surfacing failures (e.g., "song not playable")
-    // to a global Toast. Bumped `id` triggers re-render of the same message.
     notification: null as { id: number; message: string; type: 'error' | 'info' } | null,
-
-    // Bilibili 多P分P选择弹窗状态
-    biliPartModal: {
-      open: false,
-      song: null,
-      action: 'play',
-      bvid: '',
-      title: '',
-      coverUrl: '',
-      artist: '',
-      parts: [] as BiliPart[],
-    } as BiliPartModalState,
   }),
 
   getters: {
@@ -183,7 +136,6 @@ export const usePlayerStore = defineStore('player', {
     activeBot(): BotStatus | null {
       return this.bots.find((b) => b.id === this.activeBotId) ?? this.bots[0] ?? null;
     },
-    /** True when the UI is locked to a single bot via a dedicated link. */
     isScoped(): boolean {
       return this.scopedBotId !== null;
     },
@@ -196,19 +148,11 @@ export const usePlayerStore = defineStore('player', {
     isPaused(): boolean {
       return this.activeBot?.paused ?? false;
     },
-    /** Queue for the currently active bot */
     queue(): Song[] {
       const botId = this.activeBotId ?? this.bots[0]?.id;
       if (!botId) return [];
       return this.queues[botId] ?? [];
     },
-    /**
-     * Interpolated elapsed for the active bot. NOTE: as a Pinia getter this is
-     * a Vue `computed` and is CACHED — it only re-runs when a reactive
-     * dependency changes, so it does NOT tick every second on its own. Use it
-     * for one-off reactive reads; per-frame consumers (progress bar, lyrics)
-     * must call the `liveElapsed` action so the clock advances smoothly (#107).
-     */
     elapsed(): number {
       const botId = this.activeBotId ?? this.bots[0]?.id;
       if (!botId || !this.activeBot?.currentSong) return 0;
@@ -216,31 +160,18 @@ export const usePlayerStore = defineStore('player', {
       const maxDuration = this.activeBot.currentSong.duration || Infinity;
       return interpolateElapsed(timing, this.isPaused, maxDuration);
     },
-    /** Sources that are currently logged in. Jellyfin (when enabled) leads. */
     availableSources(): Source[] {
       const s: Source[] = [];
-      if (this.authStatus.jellyfin) s.push('jellyfin');
+      if (this.enabledProviders.includes('jellyfin') && this.authStatus.jellyfin) s.push('jellyfin');
       if (this.enabledProviders.includes('subsonic') && this.authStatus.subsonic) s.push('subsonic');
-      if (this.authStatus.netease) s.push('netease');
-      if (this.authStatus.qq) s.push('qq');
-      if (this.authStatus.kugou) s.push('kugou');
-      if (this.authStatus.spotify) s.push('spotify');
       return s;
     },
-    /** Whether a source is enabled server-side (enabledProviders gate). */
     sourceEnabled(): (platform: string) => boolean {
       return (platform: string) => this.enabledProviders.includes(platform);
     },
   },
 
   actions: {
-    /**
-     * Live elapsed seconds for the active bot, recomputed on every call. Unlike
-     * the `elapsed` getter (a cached computed), this is an action, so it is NOT
-     * memoised — call it from requestAnimationFrame / interval loops so the
-     * progress bar and lyrics advance every frame instead of jumping on each
-     * server push (#107).
-     */
     liveElapsed(): number {
       const botId = this.activeBotId ?? this.bots[0]?.id;
       if (!botId || !this.activeBot?.currentSong) return 0;
@@ -266,21 +197,16 @@ export const usePlayerStore = defineStore('player', {
     },
 
     setActiveBotId(id: string) {
-      // While scoped to a dedicated link, switching bots is blocked.
       if (this.scopedBotId !== null && id !== this.scopedBotId) return;
       this.activeBotId = id;
-      // Fetch queue for newly active bot if we don't have it yet
       if (!this.queues[id]) {
         this.fetchQueue();
       }
     },
 
-    /** Lock the UI to a single bot (dedicated link). Sets scope first so the
-     * setActiveBotId guard does not block the switch to the scoped bot. */
     setScope(id: string) {
       this.scopedBotId = id;
       this.activeBotId = id;
-      // Lazily fetch this bot's queue, mirroring setActiveBotId.
       if (!this.queues[id]) {
         this.fetchQueue();
       }
@@ -290,8 +216,6 @@ export const usePlayerStore = defineStore('player', {
       this.scopedBotId = null;
     },
 
-    /** Reconcile the scope with the desired id from the URL (?bot). A stale or
-     * forbidden id resolves to null and clears the scope rather than locking. */
     applyScopeFromQuery(requestedId: string | null) {
       const r = resolveScopedBot(requestedId, this.bots.map((b) => b.id));
       if (r) {
@@ -312,7 +236,6 @@ export const usePlayerStore = defineStore('player', {
         this.bots.push(status);
       }
 
-      // Sync elapsed from server status — always per-bot
       if (status.elapsed !== undefined) {
         this._setTiming(botId, {
           serverElapsed: status.elapsed,
@@ -322,7 +245,6 @@ export const usePlayerStore = defineStore('player', {
         });
       }
 
-      // Song changed — reset timing for this bot
       if (status.currentSong?.id !== prevSongId) {
         this._setTiming(botId, {
           serverElapsed: status.elapsed ?? 0,
@@ -337,8 +259,6 @@ export const usePlayerStore = defineStore('player', {
       this.bots = this.bots.filter((b) => b.id !== botId);
       delete this.queues[botId];
       delete this.timings[botId];
-      // If the bot we were locked to is gone, drop the scope so the UI does not
-      // stay 'locked' onto a phantom (activeBot would silently fall back to bots[0]).
       if (this.scopedBotId === botId) {
         this.clearScope();
       }
@@ -350,7 +270,7 @@ export const usePlayerStore = defineStore('player', {
 
     setThemePreference(preference: ThemePreference) {
       this.themePreference = preference;
-      try { localStorage.setItem('theme', preference); } catch { /* Keep the selection for this session if storage is unavailable. */ }
+      try { localStorage.setItem('theme', preference); } catch { /* ignore */ }
       this.theme = resolveTheme(preference);
       applyDocumentTheme(this.theme);
     },
@@ -397,7 +317,6 @@ export const usePlayerStore = defineStore('player', {
       if (!this.activeBotId && this.bots.length > 0) {
         this.activeBotId = this.bots[0].id;
       }
-      // Sync elapsed from each bot's status
       for (const bot of this.bots) {
         if (bot.elapsed !== undefined) {
           this._setTiming(bot.id, {
@@ -410,14 +329,12 @@ export const usePlayerStore = defineStore('player', {
       }
     },
 
-    /** Poll the same bot for authoritative elapsed time. */
     async syncElapsed(botId?: string) {
       botId ??= this.activeBotId ?? undefined;
       if (!botId || !this.bots.some(bot => bot.id === botId && bot.playing && !bot.paused)) return;
       const timing = this.timings[botId];
       try {
         const res = await axios.get(`/api/player/${botId}/elapsed`);
-        // A newer WebSocket update or poll supersedes this result.
         if (this.timings[botId] !== timing) return;
         const elapsed = res.data.elapsed;
         if (!Number.isFinite(elapsed)) return;
@@ -451,7 +368,6 @@ export const usePlayerStore = defineStore('player', {
         serverSyncTime: Date.now(),
         wasPlaying: true,
       });
-      // Sync from server after a short delay for accuracy
       setTimeout(() => this.syncElapsed(), 500);
     },
 
@@ -463,14 +379,32 @@ export const usePlayerStore = defineStore('player', {
       if (res.data?.ok === true) void this.syncElapsed(botId);
     },
 
-    async play(query: string, platform = 'netease') {
+    async play(query: string, platform: Platform = 'youtube') {
       if (!this.activeBotId) return;
       await axios.post(`/api/player/${this.activeBotId}/play`, { query, platform });
       this._setTiming(this.activeBotId, { serverElapsed: 0 });
       this._syncAfterAction();
     },
 
-    async playById(songId: string, platform = 'netease') {
+    async playUrl(url: string) {
+      const botId = this.activeBotId;
+      if (!botId) return;
+      try {
+        const res = await axios.post(`/api/player/${botId}/play-url`, { url });
+        if (res.data?.message) {
+          this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
+        }
+        if (res.data?.ok === true) {
+          void this.syncElapsed(botId);
+          void this.fetchQueueForBot(botId);
+        }
+      } catch (e: any) {
+        const msg = e?.response?.data?.error || e?.response?.data?.message || 'Failed to play URL';
+        this.notify(msg, 'error');
+      }
+    },
+
+    async playById(songId: string, platform: Platform = 'youtube') {
       if (!this.activeBotId) return;
       await axios.post(`/api/player/${this.activeBotId}/play-by-id`, { songId, platform });
       this._setTiming(this.activeBotId, { serverElapsed: 0 });
@@ -481,77 +415,9 @@ export const usePlayerStore = defineStore('player', {
       this.notification = { id: Date.now(), message, type };
     },
 
-    /**
-     * 检查 B站视频是否为多P，若为多P则弹窗询问，单P则直接修正时长并继续
-     */
-    async checkBilibiliMultiPart(song: Song, action: 'play' | 'playNext' | 'add'): Promise<boolean> {
-      try {
-        const cleanBvid = song.id.split('?')[0].split(':')[0];
-        const res = await axios.get('/api/music/bilibili/parts', { params: { bvid: cleanBvid } });
-        const parts: BiliPart[] = res.data?.parts ?? [];
-        if (parts.length > 1) {
-          this.biliPartModal = {
-            open: true,
-            song,
-            action,
-            bvid: cleanBvid,
-            title: res.data.title || song.name,
-            coverUrl: res.data.coverUrl || song.coverUrl,
-            artist: res.data.artist || song.artist,
-            parts,
-          };
-          return true; // 弹窗接管
-        }
-        if (parts.length === 1) {
-          song.duration = parts[0].duration;
-        }
-      } catch {
-        // 网络请求异常则降级为正常播放
-      }
-      return false;
-    },
-
-    selectBilibiliPart(part: BiliPart) {
-      if (!this.biliPartModal.open || !this.biliPartModal.song) return;
-      const { song, action, bvid, title, artist, coverUrl } = this.biliPartModal;
-      this.biliPartModal.open = false;
-
-      const partTitle = part.title && part.title !== title
-        ? `${title} - P${part.part} ${part.title}`
-        : `${title} (P${part.part})`;
-
-      const partSong: Song = {
-        ...song,
-        id: `${bvid}?p=${part.part}`,
-        name: partTitle,
-        artist: artist || song.artist,
-        coverUrl: coverUrl || song.coverUrl,
-        duration: part.duration,
-      };
-
-      if (action === 'play') {
-        this.playSong(partSong, true);
-      } else if (action === 'playNext') {
-        this.playNextSong(partSong, true);
-      } else if (action === 'add') {
-        this.addSong(partSong, true);
-      }
-    },
-
-    closeBilibiliPartModal() {
-      this.biliPartModal.open = false;
-      this.biliPartModal.song = null;
-    },
-
-    async playSong(song: Song, skipPartCheck = false) {
+    async playSong(song: Song) {
       const botId = this.activeBotId;
       if (!botId) return;
-      if (!skipPartCheck && song.platform === 'bilibili' && !song.id.includes('?p=')) {
-        const handled = await this.checkBilibiliMultiPart(song, 'play');
-        if (handled) return;
-      }
-      // Guests use the non-destructive "play now" (insert-next + skip) so they
-      // can't wipe everyone else's queue; members/admins keep the normal behavior.
       const endpoint = useSession().isGuest.value ? 'play-now-song' : 'play-song';
       const res = await axios.post(`/api/player/${botId}/${endpoint}`, { song });
       if (res.data?.ok === false && res.data?.message) {
@@ -560,41 +426,32 @@ export const usePlayerStore = defineStore('player', {
       if (res.data?.ok === true) void this.syncElapsed(botId);
     },
 
-    async playNextSong(song: Song, skipPartCheck = false) {
+    async playNextSong(song: Song) {
       if (!this.activeBotId) return;
-      if (!skipPartCheck && song.platform === 'bilibili' && !song.id.includes('?p=')) {
-        const handled = await this.checkBilibiliMultiPart(song, 'playNext');
-        if (handled) return;
-      }
       const res = await axios.post(`/api/player/${this.activeBotId}/play-next-song`, { song });
       if (res.data?.message) {
         this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
       }
-      // Refresh queue so the inserted item shows up in the side panel
       this.fetchQueue();
     },
 
-    async addToQueue(query: string, platform = 'netease') {
+    async addToQueue(query: string, platform: Platform = 'youtube') {
       if (!this.activeBotId) return;
       await axios.post(`/api/player/${this.activeBotId}/add`, { query, platform });
     },
 
-    async addToQueueById(songId: string, platform = 'netease') {
+    async addToQueueById(songId: string, platform: Platform = 'youtube') {
       if (!this.activeBotId) return;
       await axios.post(`/api/player/${this.activeBotId}/add-by-id`, { songId, platform });
     },
 
-    async addSong(song: Song, skipPartCheck = false) {
+    async addSong(song: Song) {
       if (!this.activeBotId) return;
-      if (!skipPartCheck && song.platform === 'bilibili' && !song.id.includes('?p=')) {
-        const handled = await this.checkBilibiliMultiPart(song, 'add');
-        if (handled) return;
-      }
       const res = await axios.post(`/api/player/${this.activeBotId}/add-song`, { song });
       if (res.data?.ok === false && res.data?.message) this.notify(res.data.message, 'error');
     },
 
-    async playPlaylist(playlistId: string, platform = 'netease') {
+    async playPlaylist(playlistId: string, platform: Platform = 'youtube') {
       const botId = this.activeBotId;
       if (!botId) return;
       try {
@@ -604,13 +461,14 @@ export const usePlayerStore = defineStore('player', {
         }
         if (res.data?.ok === true) void this.syncElapsed(botId);
       } catch (e: any) {
-        // A 403 here means a guest lacks the "play entire collection" permission
-        // (issue #103) — surface it instead of failing silently.
-        this.notify(e?.response?.status === 403 ? '没有权限播放整个歌单' : '播放歌单失败', 'error');
+        this.notify(
+          e?.response?.status === 403 ? 'No permission to play an entire playlist' : 'Failed to play playlist',
+          'error',
+        );
       }
     },
 
-    async playAlbum(albumId: string, platform = 'netease') {
+    async playAlbum(albumId: string, platform: Platform = 'youtube') {
       const botId = this.activeBotId;
       if (!botId) return;
       try {
@@ -620,19 +478,17 @@ export const usePlayerStore = defineStore('player', {
         }
         if (res.data?.ok === true) void this.syncElapsed(botId);
       } catch (e: any) {
-        this.notify(e?.response?.status === 403 ? '没有权限播放整个专辑' : '播放专辑失败', 'error');
+        this.notify(
+          e?.response?.status === 403 ? 'No permission to play an entire album' : 'Failed to play album',
+          'error',
+        );
       }
     },
 
-    /**
-     * Queue an artist's songs. The server always loads the singer's FULL
-     * catalogue (never just the hot 50), which costs it a few upstream round
-     * trips, so the caller gets a "loading" notice first.
-     */
-    async playArtist(artistId: string, platform = 'netease') {
+    async playArtist(artistId: string, platform: Platform = 'youtube') {
       const botId = this.activeBotId;
       if (!botId) return;
-      this.notify('正在载入该歌手的全部歌曲…', 'info');
+      this.notify('Loading artist tracks...', 'info');
       try {
         const res = await axios.post(
           `/api/player/${botId}/play-artist`,
@@ -646,10 +502,10 @@ export const usePlayerStore = defineStore('player', {
         const status = e?.response?.status;
         this.notify(
           status === 403
-            ? '没有权限播放整个歌手'
+            ? 'No permission to play artist catalog'
             : status === 501
-              ? '该音源不支持播放歌手歌曲'
-              : '播放歌手失败',
+              ? 'This source does not support artist catalog playback'
+              : 'Failed to play artist tracks',
           'error',
         );
       }
@@ -657,8 +513,6 @@ export const usePlayerStore = defineStore('player', {
 
     async pause() {
       if (!this.activeBotId) return;
-      // Freeze elapsed at the current LIVE interpolated value. Using the cached
-      // `elapsed` getter here could snapshot a value up to a few seconds stale.
       this._setTiming(this.activeBotId, {
         serverElapsed: this.liveElapsed(),
         wasPlaying: false,
@@ -722,19 +576,6 @@ export const usePlayerStore = defineStore('player', {
       if (bot) bot.playMode = mode;
     },
 
-    async startFm(platform: Source = 'netease') {
-      const botId = this.activeBotId;
-      if (!botId) return;
-      const res = await axios.post(`/api/player/${botId}/fm`, { platform });
-      if (this.activeBotId === botId && res.data?.message) {
-        this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
-      }
-      if (res.data?.ok === true) {
-        void this.syncElapsed(botId);
-        void this.fetchQueueForBot(botId);
-      }
-    },
-
     async fetchFavorites() {
       try {
         const res = await axios.get('/api/favorites');
@@ -748,14 +589,13 @@ export const usePlayerStore = defineStore('player', {
       try {
         await axios.post('/api/favorites', playlist);
         await this.fetchFavorites();
-        this.notify('已收藏', 'info');
+        this.notify('Added to favorites', 'info');
       } catch (err: any) {
-        // 409 = already favorited (e.g. stale heart); just resync so the UI converges.
         if (err?.response?.status === 409) {
           await this.fetchFavorites();
           return;
         }
-        this.notify('收藏失败', 'error');
+        this.notify('Failed to add favorite', 'error');
       }
     },
 
@@ -763,14 +603,13 @@ export const usePlayerStore = defineStore('player', {
       try {
         await axios.delete(`/api/favorites/${id}`);
         await this.fetchFavorites();
-        this.notify('已取消收藏', 'info');
+        this.notify('Removed from favorites', 'info');
       } catch (err: any) {
-        // 404 = already gone; resync. Otherwise report failure.
         if (err?.response?.status === 404) {
           await this.fetchFavorites();
           return;
         }
-        this.notify('取消收藏失败', 'error');
+        this.notify('Failed to remove favorite', 'error');
       }
     },
 
@@ -778,88 +617,67 @@ export const usePlayerStore = defineStore('player', {
       return this.favoritedPlaylists.some((f) => f.playlistId === playlistId && f.platform === platform);
     },
 
-    /** Load global bot settings we care about client-side (currently just the
-     *  saved-queues gate). Guests get a 403 here, which we swallow so the nav
-     *  entry simply stays hidden for them. */
     async fetchBotSettings() {
       try {
         const res = await axios.get('/api/bot/settings');
         this.savedQueuesEnabled = res.data?.savedQueuesEnabled === true;
       } catch {
-        // not critical (guests 403; keep previous value otherwise)
+        // guests receive 403
       }
     },
 
-    setProviders(enabled: string[], preferred?: string | null) {
+    setProviders(enabled: string[], preferred?: string | null, statuses?: ProviderStatusInfo[]) {
       this.enabledProviders = enabled;
+      if (Array.isArray(statuses)) {
+        this.providerStatuses = statuses;
+      }
       if (!enabled.includes('subsonic')) {
         this.authStatus.subsonic = false;
         this.userPlaylists.subsonic = [];
         this.subsonicLatestAlbums = [];
       }
       if (preferred) this.defaultSource = preferred;
-      else if (!enabled.includes(this.defaultSource)) this.defaultSource = enabled[0] ?? 'netease';
+      else if (!enabled.includes(this.defaultSource)) this.defaultSource = enabled[0] ?? 'youtube';
     },
 
-    /** Load the server-side source gate (enabledProviders + default). */
     async fetchProviders() {
       const previous = this.enabledProviders;
       try {
         const res = await axios.get('/api/music/providers');
-        // A settings save may have superseded this request.
-        if (previous === this.enabledProviders) this.setProviders(res.data.enabled ?? [], res.data.default);
+        if (previous === this.enabledProviders) {
+          this.setProviders(
+            res.data.enabled ?? [],
+            res.data.default ?? res.data.defaultPlatform,
+            res.data.providers,
+          );
+        }
       } catch {
-        // keep previous values (backend briefly unavailable)
+        // keep previous values
       }
     },
 
     async fetchHomeData() {
-      // The provider gate decides which sources to even ask about — disabled
-      // sources are skipped entirely (their sidecars may not be running).
       await this.fetchProviders();
       const has = (p: string) => this.enabledProviders.includes(p);
       const skip = Promise.reject(new Error('provider disabled'));
-      // Pre-rejected sentinel: mark handled so it never surfaces as unhandled.
       skip.catch(() => {});
 
-      // Always check auth status first — if it changed since the cached
-      // fetch (e.g., user logged in/out as a different account), the
-      // cached playlists belong to a different user and we MUST refetch.
-      const [jfAuthRes, neAuthRes, qqAuthRes, kugouAuthRes, spAuthRes, subsonicAuthRes] = await Promise.allSettled([
+      const [jfAuthRes, subsonicAuthRes] = await Promise.allSettled([
         has('jellyfin') ? axios.get('/api/auth/status', { params: { platform: 'jellyfin' } }) : skip,
-        has('netease') ? axios.get('/api/auth/status', { params: { platform: 'netease' } }) : skip,
-        has('qq') ? axios.get('/api/auth/status', { params: { platform: 'qq' } }) : skip,
-        has('kugou') ? axios.get('/api/auth/status', { params: { platform: 'kugou' } }) : skip,
-        has('spotify') ? axios.get('/api/auth/status', { params: { platform: 'spotify' } }) : skip,
         has('subsonic') ? axios.get('/api/auth/status', { params: { platform: 'subsonic' } }) : skip,
       ]);
       const newAuth = {
         jellyfin: jfAuthRes.status === 'fulfilled' && !!jfAuthRes.value.data?.loggedIn,
         subsonic: subsonicAuthRes.status === 'fulfilled' && !!subsonicAuthRes.value.data?.loggedIn,
-        netease: neAuthRes.status === 'fulfilled' && !!neAuthRes.value.data?.loggedIn,
-        qq:      qqAuthRes.status === 'fulfilled' && !!qqAuthRes.value.data?.loggedIn,
-        kugou:   kugouAuthRes.status === 'fulfilled' && !!kugouAuthRes.value.data?.loggedIn,
-        spotify: spAuthRes.status === 'fulfilled' && !!spAuthRes.value.data?.loggedIn,
       };
       const authChanged =
         newAuth.jellyfin !== this.authStatus.jellyfin ||
-        newAuth.subsonic !== this.authStatus.subsonic ||
-        newAuth.netease !== this.authStatus.netease ||
-        newAuth.qq !== this.authStatus.qq ||
-        newAuth.kugou !== this.authStatus.kugou ||
-        newAuth.spotify !== this.authStatus.spotify;
+        newAuth.subsonic !== this.authStatus.subsonic;
       this.authStatus.jellyfin = newAuth.jellyfin;
       this.authStatus.subsonic = newAuth.subsonic;
-      this.authStatus.netease = newAuth.netease;
-      this.authStatus.qq = newAuth.qq;
-      this.authStatus.kugou = newAuth.kugou;
-      this.authStatus.spotify = newAuth.spotify;
 
-      // Favorites are user-local and cheap; always refresh them, even on a
-      // home-data cache hit, so hearts stay correct across tabs/sessions.
       this.fetchFavorites();
 
-      // Cache hit only if auth is unchanged AND within TTL.
       if (
         !authChanged &&
         this.lastFetchTime > 0 &&
@@ -868,63 +686,15 @@ export const usePlayerStore = defineStore('player', {
         return;
       }
 
-      // 2. NetEase data: recommend playlists work anonymously; daily/user
-      // playlists need login but Promise.allSettled isolates failures.
       const emptyPlaylists = { data: { playlists: [] } };
-      const emptySongs     = { data: { songs: [] } };
-      const neteasePromises = has('netease')
-        ? [
-            axios.get('/api/music/recommend/playlists', { params: { platform: 'netease' } }),
-            axios.get('/api/music/recommend/songs',     { params: { platform: 'netease' } }),
-            axios.get('/api/music/user/playlists',      { params: { platform: 'netease' } }),
-          ]
-        : [
-            Promise.resolve(emptyPlaylists),
-            Promise.resolve(emptySongs),
-            Promise.resolve(emptyPlaylists),
-          ];
-
-      // 3. QQ data: only fetch when QQ is logged in. When not logged in,
-      // resolve to empty payloads so the same indexed handling works.
-      const qqPromises = has('qq') && this.authStatus.qq
-        ? [
-            axios.get('/api/music/recommend/playlists', { params: { platform: 'qq' } }),
-            axios.get('/api/music/recommend/songs',     { params: { platform: 'qq' } }),
-            axios.get('/api/music/user/playlists',      { params: { platform: 'qq' } }),
-          ]
-        : [
-            Promise.resolve(emptyPlaylists),
-            Promise.resolve(emptySongs),
-            Promise.resolve(emptyPlaylists),
-          ];
-
-      // 4. Kugou data: every section (incl. recommend playlists) needs login,
-      // so gate all three on auth like QQ.
-      const kugouPromises = has('kugou') && this.authStatus.kugou
-        ? [
-            axios.get('/api/music/recommend/playlists', { params: { platform: 'kugou' } }),
-            axios.get('/api/music/recommend/songs',     { params: { platform: 'kugou' } }),
-            axios.get('/api/music/user/playlists',      { params: { platform: 'kugou' } }),
-          ]
-        : [
-            Promise.resolve(emptyPlaylists),
-            Promise.resolve(emptySongs),
-            Promise.resolve(emptyPlaylists),
-          ];
-
-      const biliPromise = has('bilibili')
-        ? axios.get('/api/music/bilibili/popular?limit=12')
-        : Promise.resolve(emptySongs);
-
-      // 5. Jellyfin home sections. Favorites are guest-blocked server-side;
-      // allSettled turns that 403 into an empty section.
+      const emptySongs = { data: { songs: [] } };
       const jellyfinPromises = has('jellyfin')
         ? [
             axios.get('/api/music/jellyfin/latest-albums', { params: { limit: 12 } }),
-            axios.get('/api/music/jellyfin/most-played',   { params: { limit: 12 } }),
-            axios.get('/api/music/jellyfin/favorites',     { params: { limit: 12 } }),
+            axios.get('/api/music/jellyfin/most-played', { params: { limit: 12 } }),
+            axios.get('/api/music/jellyfin/favorites', { params: { limit: 12 } }),
             axios.get('/api/music/jellyfin/genres'),
-            axios.get('/api/music/user/playlists',         { params: { platform: 'jellyfin' } }),
+            axios.get('/api/music/user/playlists', { params: { platform: 'jellyfin' } }),
           ]
         : [
             Promise.resolve({ data: { albums: [] } }),
@@ -935,10 +705,6 @@ export const usePlayerStore = defineStore('player', {
           ];
 
       const results = await Promise.allSettled([
-        ...neteasePromises,
-        ...qqPromises,
-        ...kugouPromises,
-        biliPromise,
         ...jellyfinPromises,
         has('subsonic')
           ? axios.get('/api/music/subsonic/latest-albums', { params: { limit: 10 } })
@@ -948,8 +714,7 @@ export const usePlayerStore = defineStore('player', {
           : Promise.resolve(emptyPlaylists),
       ]);
 
-      const [neRecPL, neDaily, neUserPL, qqRecPL, qqDaily, qqUserPL, kgRecPL, kgDaily, kgUserPL, bili,
-        jfLatest, jfMost, jfFav, jfGenres, jfUserPL, subsonicLatest, subsonicUserPL] = results;
+      const [jfLatest, jfMost, jfFav, jfGenres, jfUserPL, subsonicLatest, subsonicUserPL] = results;
 
       this.jellyfinLatestAlbums =
         jfLatest.status === 'fulfilled' ? (jfLatest.value.data.albums ?? []) : [];
@@ -966,50 +731,9 @@ export const usePlayerStore = defineStore('player', {
       this.userPlaylists.subsonic =
         subsonicUserPL.status === 'fulfilled' ? (subsonicUserPL.value.data.playlists ?? []) : [];
 
-      this.recommendPlaylists.netease =
-        neRecPL.status === 'fulfilled' ? (neRecPL.value.data.playlists ?? []) : [];
-      this.dailySongs.netease =
-        neDaily.status === 'fulfilled' ? (neDaily.value.data.songs ?? []) : [];
-      this.userPlaylists.netease =
-        neUserPL.status === 'fulfilled' ? (neUserPL.value.data.playlists ?? []) : [];
-      this.recommendPlaylists.qq =
-        qqRecPL.status === 'fulfilled' ? (qqRecPL.value.data.playlists ?? []) : [];
-      this.dailySongs.qq =
-        qqDaily.status === 'fulfilled' ? (qqDaily.value.data.songs ?? []) : [];
-      this.userPlaylists.qq =
-        qqUserPL.status === 'fulfilled' ? (qqUserPL.value.data.playlists ?? []) : [];
-      this.recommendPlaylists.kugou =
-        kgRecPL.status === 'fulfilled' ? (kgRecPL.value.data.playlists ?? []) : [];
-      this.dailySongs.kugou =
-        kgDaily.status === 'fulfilled' ? (kgDaily.value.data.songs ?? []) : [];
-      this.userPlaylists.kugou =
-        kgUserPL.status === 'fulfilled' ? (kgUserPL.value.data.playlists ?? []) : [];
-      // bilibili popular: keep previous value on failure (it's an anonymous endpoint
-      // unrelated to user auth state, and stale popular results are harmless)
-      if (bili.status === 'fulfilled') {
-        this.bilibiliPopular = bili.value.data.songs ?? [];
-      }
-
-      // Only mark as fetched if at least the auth-status calls succeeded —
-      // a fully failed fetch (network blip / server down) should NOT be
-      // cached for 5 minutes, otherwise the user has to hard-reload to
-      // recover when connectivity returns. (Disabled providers' checks are
-      // pre-rejected sentinels, so only enabled ones can vouch here.)
-      const authOk =
-        jfAuthRes.status === 'fulfilled' ||
-        neAuthRes.status === 'fulfilled' ||
-        qqAuthRes.status === 'fulfilled' ||
-        kugouAuthRes.status === 'fulfilled';
-      if (authOk) {
-        this.lastFetchTime = Date.now();
-      }
+      this.lastFetchTime = Date.now();
     },
 
-    /**
-     * Play a whole Jellyfin genre: fetch its tracks, start the first, queue
-     * the rest. There is no bulk-queue endpoint, so the remainder is appended
-     * sequentially — capped at 30 tracks to keep the request burst small.
-     */
     async playJellyfinGenre(genreId: string) {
       if (!this.activeBotId) return;
       try {
@@ -1018,17 +742,17 @@ export const usePlayerStore = defineStore('player', {
         });
         const songs: Song[] = res.data.songs ?? [];
         if (songs.length === 0) {
-          this.notify('该流派下没有曲目', 'info');
+          this.notify('No tracks found in this genre', 'info');
           return;
         }
         await this.playSong(songs[0]);
         for (const song of songs.slice(1)) {
           await this.addSong(song);
         }
-        this.notify(`已加入 ${songs.length} 首`, 'info');
+        this.notify(`Queued ${songs.length} tracks`, 'info');
         this.fetchQueue();
       } catch {
-        this.notify('播放流派失败', 'error');
+        this.notify('Failed to play genre', 'error');
       }
     },
   },

@@ -1,31 +1,31 @@
 <template>
-  <section class="dj-editor" aria-label="临时 DJ 授权">
-    <p class="dj-hint">限时允许成员在一台已可访问的机器人上控制播放和整理队列。</p>
+  <section class="dj-editor" aria-label="Temporary DJ Access">
+    <p class="dj-hint">Temporarily allow this member to control playback and manage the queue on an accessible bot.</p>
     <p v-if="activeGrant" class="dj-status" role="status">
       {{ bots.find(bot => bot.id === activeGrant?.botId)?.name ?? activeGrant.botId }}
-      · {{ new Date(activeGrant.expiresAt).toLocaleString() }} 到期
+      · expires {{ new Date(activeGrant.expiresAt).toLocaleString() }}
     </p>
-    <p v-else-if="loading">加载授权中…</p>
-    <p v-else-if="!loadFailed">当前没有临时授权。</p>
+    <p v-else-if="loading">Loading grants...</p>
+    <p v-else-if="!loadFailed">No active temporary DJ grant.</p>
     <form v-if="!loading && !loadFailed" class="dj-form" @submit.prevent="grantDj">
       <label>
-        机器人
+        Bot
         <select v-model="botId" :disabled="busy || eligibleBots.length === 0" required>
-          <option value="" disabled>{{ eligibleBots.length ? '选择机器人' : '成员暂无可访问的机器人' }}</option>
+          <option value="" disabled>{{ eligibleBots.length ? 'Select a bot' : 'No accessible bots for this member' }}</option>
           <option v-for="bot in eligibleBots" :key="bot.id" :value="bot.id">{{ bot.name }}</option>
         </select>
       </label>
       <label>
-        时长（分钟）
+        Duration (minutes)
         <input v-model.number="minutes" type="number" min="1" max="1440" step="1" :disabled="busy" required />
       </label>
       <button type="submit" class="primary" :disabled="busy || !canSubmit">
-        {{ activeGrant ? '更新授权' : '授予临时 DJ' }}
+        {{ activeGrant ? 'Update Grant' : 'Grant Temporary DJ' }}
       </button>
-      <button v-if="activeGrant" type="button" :disabled="busy" @click="revokeDj">撤销授权</button>
+      <button v-if="activeGrant" type="button" :disabled="busy" @click="revokeDj">Revoke</button>
     </form>
     <p v-if="error" class="dj-error" role="alert">{{ error }}</p>
-    <button v-if="loadFailed" type="button" @click="load">重新加载</button>
+    <button v-if="loadFailed" type="button" @click="load">Retry</button>
   </section>
 </template>
 
@@ -98,7 +98,7 @@ async function load() {
   } catch {
     if (abort.signal.aborted) return;
     loadFailed.value = true;
-    error.value = '加载临时 DJ 授权失败。';
+    error.value = 'Failed to load temporary DJ grant.';
   } finally {
     loading.value = false;
   }
@@ -115,7 +115,7 @@ async function grantDj() {
       showGrant(data.grant, data.serverTime);
     }
   } catch (err) {
-    if (!abort.signal.aborted) error.value = `授予失败 · ${(err as Error).message}`;
+    if (!abort.signal.aborted) error.value = `Grant failed: ${(err as Error).message}`;
   } finally {
     busy.value = false;
   }
@@ -129,7 +129,7 @@ async function revokeDj() {
     await send('DELETE');
     if (!abort.signal.aborted) showGrant(null);
   } catch (err) {
-    if (!abort.signal.aborted) error.value = `撤销失败 · ${(err as Error).message}`;
+    if (!abort.signal.aborted) error.value = `Revoke failed: ${(err as Error).message}`;
   } finally {
     busy.value = false;
   }

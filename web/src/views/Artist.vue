@@ -2,13 +2,12 @@
   <div class="artist-page">
     <button class="back-btn" @click="$router.back()">
       <Icon icon="mdi:arrow-left" />
-      返回
+      Back
     </button>
 
-    <div v-if="loading" class="loading">加载中...</div>
+    <div v-if="loading" class="loading">Loading...</div>
 
     <template v-else-if="artist">
-      <!-- Hero: Apple Music style — round portrait, then name / meta / actions. -->
       <div class="artist-hero">
         <div class="artist-portrait-wrap">
           <img
@@ -29,9 +28,9 @@
             {{ artist.aliases.join(' / ') }}
           </div>
           <div class="artist-stats">
-            <span v-if="hotSongs.length">{{ songSectionLabel }} {{ hotSongs.length }} 首</span>
-            <span v-if="albums.length">专辑 {{ albums.length }} 张</span>
-            <span v-if="artist.songCount">共 {{ artist.songCount }} 首歌</span>
+            <span v-if="hotSongs.length">{{ songSectionLabel }}: {{ hotSongs.length }}</span>
+            <span v-if="albums.length">{{ albums.length }} albums</span>
+            <span v-if="artist.songCount">{{ artist.songCount }} total tracks</span>
           </div>
           <p v-if="artist.description" class="artist-desc">{{ artist.description }}</p>
           <div class="artist-actions">
@@ -39,21 +38,21 @@
               v-if="canPlayAll"
               class="play-all-btn"
               :disabled="!artist"
-              :title="`播放该歌手的${isSubsonic ? '歌曲' : '全部歌曲'}`"
+              title="Play artist tracks"
               @click="playAll"
             >
               <Icon icon="mdi:play" />
-              播放
+              Play
             </button>
             <button
               v-if="canShuffle"
               class="shuffle-btn"
               :disabled="!artist"
-              :title="`随机播放该歌手的${isSubsonic ? '歌曲' : '全部歌曲'}`"
+              title="Shuffle artist tracks"
               @click="shuffleAll"
             >
               <Icon icon="mdi:shuffle" />
-              随机播放
+              Shuffle
             </button>
           </div>
         </div>
@@ -74,12 +73,12 @@
           />
         </div>
         <button v-if="hotSongs.length > visibleCount" class="more-btn" @click="expanded = true">
-          显示全部 {{ hotSongs.length }} 首
+          Show all {{ hotSongs.length }} tracks
         </button>
       </section>
 
       <section v-if="albums.length" class="artist-section">
-        <h2 class="section-title">专辑</h2>
+        <h2 class="section-title">Albums</h2>
         <div class="album-row">
           <router-link
             v-for="al in albums"
@@ -89,13 +88,13 @@
           >
             <CoverArt :url="al.coverUrl" :size="150" :radius="10" :show-shadow="true" />
             <div class="album-name">{{ al.name }}</div>
-            <div v-if="al.songCount" class="album-sub">{{ al.songCount }} 首</div>
+            <div v-if="al.songCount" class="album-sub">{{ al.songCount }} tracks</div>
           </router-link>
         </div>
       </section>
     </template>
 
-    <div v-else class="loading">歌手不存在或加载失败</div>
+    <div v-else class="loading">Artist not found or failed to load</div>
   </div>
 </template>
 
@@ -104,7 +103,7 @@ import { ref, computed, onMounted, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
-import { usePlayerStore, type Song } from '../stores/player.js';
+import { usePlayerStore, type Platform, type Song } from '../stores/player.js';
 import { useSession } from '../composables/useSession.js';
 import CoverArt from '../components/CoverArt.vue';
 import SongCard from '../components/SongCard.vue';
@@ -129,7 +128,7 @@ interface Album {
   platform: string;
 }
 
-/** Hot songs shown before the "显示全部" expander (the API returns up to 50). */
+/** Hot songs shown before the "Show all" expander. */
 const HOT_SONG_PREVIEW = 10;
 
 const store = usePlayerStore();
@@ -150,10 +149,20 @@ const loading = ref(true);
 const expanded = ref(false);
 let artistRequest = 0;
 
-const platform = computed(() => (route.query.platform as string) || 'netease');
+const platform = computed(() => ((route.query.platform as string) || 'subsonic') as Platform);
 const isSubsonic = computed(() => platform.value === 'subsonic');
-const platformLabel = computed(() => isSubsonic.value ? 'Subsonic' : platform.value === 'qq' ? 'QQ 音乐' : '网易云音乐');
-const songSectionLabel = computed(() => isSubsonic.value ? '歌曲' : '热门歌曲');
+const platformLabel = computed(() => {
+  const labels: Record<string, string> = {
+    youtube: 'YouTube',
+    soundcloud: 'SoundCloud',
+    stream: 'Direct Stream',
+    local: 'Local Audio',
+    jellyfin: 'Jellyfin',
+    subsonic: 'Subsonic',
+  };
+  return labels[platform.value] ?? platform.value;
+});
+const songSectionLabel = computed(() => (isSubsonic.value ? 'Tracks' : 'Top Tracks'));
 
 const visibleCount = computed(() =>
   expanded.value ? hotSongs.value.length : Math.min(HOT_SONG_PREVIEW, hotSongs.value.length),
@@ -176,7 +185,10 @@ async function shuffleAll() {
     await store.setMode('random');
     await store.playArtist(artistId(), platform.value);
   } catch (err: any) {
-    store.notify(err?.response?.status === 403 ? '没有权限切换随机播放' : '切换随机播放失败', 'error');
+    store.notify(
+      err?.response?.status === 403 ? 'No permission to switch to shuffle mode' : 'Failed to enable shuffle mode',
+      'error',
+    );
   }
 }
 

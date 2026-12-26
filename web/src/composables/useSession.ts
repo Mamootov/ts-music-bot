@@ -147,7 +147,7 @@ async function saveAccentColor(accentColor: string): Promise<void> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ accentColor }),
   });
-  if (!res.ok) throw new Error('主题色保存失败，请稍后重试。');
+  if (!res.ok) throw new Error('Failed to save accent color. Please try again.');
   const saved = await res.json();
   if (currentUser.value?.id === userId && currentUser.value) {
     currentUser.value = { ...currentUser.value, accentColor: saved.accentColor };

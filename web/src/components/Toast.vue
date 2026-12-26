@@ -3,7 +3,7 @@
     <div v-if="visible && current" class="toast" :class="`toast--${current.type}`">
       <Icon :icon="current.type === 'error' ? 'mdi:alert-circle' : 'mdi:information'" class="toast-icon" />
       <span class="toast-msg">{{ current.message }}</span>
-      <button class="toast-close" @click="visible = false" aria-label="关闭">
+      <button class="toast-close" @click="visible = false" aria-label="Close">
         <Icon icon="mdi:close" />
       </button>
     </div>
@@ -64,8 +64,8 @@ onUnmounted(() => {
 }
 
 .toast--error {
-  border-color: var(--brand-netease);
-  .toast-icon { color: var(--brand-netease); }
+  border-color: #ef4444;
+  .toast-icon { color: #ef4444; }
 }
 
 .toast--info {

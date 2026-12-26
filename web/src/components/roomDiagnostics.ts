@@ -1,3 +1,10 @@
+export interface BinaryStatus {
+  available: boolean;
+  path?: string;
+  version?: string;
+  hint?: string;
+}
+
 export interface Report {
   version: string;
   checkedAt: string;
@@ -8,6 +15,11 @@ export interface Report {
   queueSize: number;
   encryptedVoice: boolean;
   ffmpegAvailable: boolean;
+  ytdlpAvailable?: boolean;
+  binaries?: {
+    ffmpeg: BinaryStatus;
+    ytdlp: BinaryStatus;
+  };
   source: { platform: string; status: string };
   sourceEnabled: boolean | null;
   decodeFailed: boolean;
@@ -16,26 +28,34 @@ export interface Report {
 }
 
 const messages: Record<string, string> = {
-  risk_control: '平台暂时限制请求，请稍后再试。',
-  vip_required: '请检查播放账号的会员权限。',
-  no_copyright: '该歌曲不可用，请更换版本。',
-  quality_denied: '请降低音质后重试。',
-  upstream_request_failed: '音源请求失败，请检查平台连接。',
-  provider_verification_required: '请在音乐平台完成验证。',
-  unknown: '未取得播放地址，请尝试其他曲目。',
-  resolving: '正在获取播放地址，请稍后重新检查。',
+  ytdlp_missing: "yt-dlp is not installed or not found. Run 'npm run setup:ytdlp' or place yt-dlp in the bin/ folder.",
+  ffmpeg_missing: 'FFmpeg is not installed or not found. Install FFmpeg on PATH or place it in the bin/ folder.',
+  proxy_error: 'Proxy connection failed. Check that your HTTP/SOCKS5 proxy in Settings is running and reachable.',
+  network_blocked: 'Could not reach the audio source. If it is blocked on your network, configure a proxy in Settings.',
+  unsupported_url: 'Unsupported URL or no playable audio stream was found.',
+  upstream_request_failed: 'Upstream source request failed. Check network or proxy connectivity.',
+  unknown: 'Could not obtain a playable audio stream. Try another track or check source availability.',
+  resolving: 'Resolving audio stream URL; check diagnostics again in a moment.',
 };
+
 export function diagnose(r: Report): string {
-  if (!r.connected) return '未连接 TeamSpeak，请检查服务器地址、端口和频道。';
-  if (!r.volume) return '机器人音量为零，请先调高音量。';
-  if (r.sourceEnabled === false || r.source.status === 'disabled') return '上次点歌的音源已关闭，请选择已启用的音源。';
+  if (!r.connected) return 'Not connected to TeamSpeak. Check the server address, port, and channel settings.';
+  if (!r.volume) return 'Bot output volume is set to 0%. Increase the volume to hear audio.';
+  if (r.sourceEnabled === false || r.source.status === 'disabled') {
+    return 'The requested audio source is disabled in Settings. Enable it or choose an enabled source.';
+  }
   const f = r.last10s;
-  if (f.failed || f.unavailable || f.retrying) return '语音发送出现异常，请检查网络和 TeamSpeak 连接。';
-  if (r.paused) return '已暂停，请恢复播放，并检查无人暂停设置。';
+  if (f.failed || f.unavailable || f.retrying) {
+    return 'Voice frame transmission fault detected. Check network connectivity and TeamSpeak voice transport.';
+  }
+  if (r.paused) return 'Playback is paused. Resume playback or check the auto-pause on empty channel setting.';
   if (messages[r.source.status]) return messages[r.source.status];
-  if (!r.ffmpegAvailable) return '无法运行 FFmpeg，请检查安装和执行权限。';
-  if (r.decodeFailed) return '上次解码异常中断，请检查 FFmpeg 和取流情况。';
-  if (!r.playing) return '当前空闲，可发送测试音以检查语音通路。';
-  if (!f.decoded) return '最近没有解码出音频，若持续无声请检查取流和 FFmpeg。';
-  return '已向 TeamSpeak 提交音频帧。请听众确认声音，若无声请检查发言权限、频道加密和本机静音。';
+  if (!r.ffmpegAvailable) return 'FFmpeg is unavailable. Install FFmpeg on PATH or place it in bin/ with execute permissions.';
+  if (r.ytdlpAvailable === false && (r.source.platform === 'youtube' || r.source.platform === 'soundcloud')) {
+    return "yt-dlp is unavailable. Run 'npm run setup:ytdlp' or place yt-dlp in bin/.";
+  }
+  if (r.decodeFailed) return 'The last audio decoder process exited unexpectedly. Check FFmpeg and stream/proxy health.';
+  if (!r.playing) return 'Bot is idle. Use Send 3s Test Tone to verify the TeamSpeak voice path.';
+  if (!f.decoded) return 'No audio frames were decoded in the last 10 seconds. Check FFmpeg and stream/proxy connectivity.';
+  return 'Audio frames are being submitted to TeamSpeak. Confirm with a listener or run a test tone; if silent, check talk power, channel encryption, and local mute.';
 }

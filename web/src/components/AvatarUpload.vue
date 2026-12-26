@@ -13,14 +13,14 @@
         @change="onFile"
       />
       <button type="button" class="btn-sm" @click="fileInput?.click()">
-        {{ previewUrl ? '更换' : '上传' }}
+        {{ previewUrl ? 'Replace' : 'Upload' }}
       </button>
       <button v-if="previewUrl" type="button" class="btn-sm btn-danger" @click="clear">
-        删除
+        Remove
       </button>
     </div>
     <p v-if="error" class="hint error">{{ error }}</p>
-    <p v-else class="hint">PNG / JPG / WebP，≤200 KB</p>
+    <p v-else class="hint">PNG / JPG / WebP, max 200 KB</p>
   </div>
 </template>
 
@@ -41,11 +41,11 @@ function onFile(ev: Event) {
   const file = (ev.target as HTMLInputElement).files?.[0];
   if (!file) return;
   if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-    error.value = '仅支持 PNG / JPG / WebP';
+    error.value = 'Only PNG / JPG / WebP images are supported';
     return;
   }
   if (file.size > 200 * 1024) {
-    error.value = `图片 ${(file.size / 1024).toFixed(0)} KB 超过 200 KB 上限`;
+    error.value = `Image is ${(file.size / 1024).toFixed(0)} KB, exceeding the 200 KB limit`;
     return;
   }
   error.value = null;

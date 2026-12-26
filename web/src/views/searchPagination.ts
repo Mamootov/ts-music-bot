@@ -1,4 +1,4 @@
-// Pure pagination helpers for Search.vue "加载更多" (load-more) per source + tab.
+// Pure pagination helpers for Search.vue "Load more" per source + tab.
 // Kept framework-free so root vitest can unit-cover the logic (see searchPagination.test.ts).
 
 /** Minimal shape shared by songs / albums / playlists: needs a stable dedup key. */

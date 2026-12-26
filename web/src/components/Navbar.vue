@@ -3,16 +3,16 @@
     <RouterLink to="/" class="logo">TSMusicBot</RouterLink>
 
     <div class="nav-links">
-      <RouterLink to="/" class="nav-link" active-class="active">发现</RouterLink>
-      <RouterLink to="/search" class="nav-link" active-class="active">搜索</RouterLink>
-      <RouterLink to="/library" class="nav-link" active-class="active">音乐库</RouterLink>
-      <RouterLink to="/history" class="nav-link" active-class="active">播放历史</RouterLink>
+      <RouterLink to="/" class="nav-link" active-class="active">Home</RouterLink>
+      <RouterLink to="/search" class="nav-link" active-class="active">Search</RouterLink>
+      <RouterLink to="/library" class="nav-link" active-class="active">Library</RouterLink>
+      <RouterLink to="/history" class="nav-link" active-class="active">History</RouterLink>
       <RouterLink
         v-if="store.savedQueuesEnabled && !session.isGuest.value"
         to="/saved-queues"
         class="nav-link"
         active-class="active"
-      >已存队列</RouterLink>
+      >Saved Queues</RouterLink>
     </div>
 
     <div class="nav-right">
@@ -20,13 +20,13 @@
       <div v-if="store.isScoped" class="bot-selector scoped" ref="selectorRef">
         <div class="bot-selector-btn static">
           <span class="bot-dot" :class="{ online: activeBot?.connected }" />
-          <span class="bot-selector-name">{{ activeBot?.name ?? '专属机器人' }}</span>
-          <span v-if="hasTemporaryDj" class="scope-badge" title="该机器人已授予你临时 DJ 权限">DJ</span>
+          <span class="bot-selector-name">{{ activeBot?.name ?? 'Scoped Bot' }}</span>
+          <span v-if="hasTemporaryDj" class="scope-badge" title="You have temporary DJ access on this bot">DJ</span>
           <span v-if="activeBot?.playing && !activeBot?.paused" class="bot-state-mini playing">▶</span>
           <span v-else-if="activeBot?.paused" class="bot-state-mini paused">⏸</span>
-          <span class="scope-badge">专属模式</span>
+          <span class="scope-badge">Scoped</span>
         </div>
-        <button class="scope-exit-btn" @click="exitScope" title="退出专属模式">退出</button>
+        <button class="scope-exit-btn" @click="exitScope" title="Exit scoped mode">Exit</button>
       </div>
 
       <!-- Normal: full selector with switching (shown when at least one
@@ -34,14 +34,14 @@
       <div v-else-if="displayedBots.length > 0" class="bot-selector" ref="selectorRef">
         <button class="bot-selector-btn" @click="dropdownOpen = !dropdownOpen">
           <span class="bot-dot" :class="{ online: activeBot?.connected }" />
-          <span class="bot-selector-name">{{ activeBot?.name ?? '选择机器人' }}</span>
-          <span v-if="hasTemporaryDj" class="scope-badge" title="该机器人已授予你临时 DJ 权限">DJ</span>
+          <span class="bot-selector-name">{{ activeBot?.name ?? 'Select Bot' }}</span>
+          <span v-if="hasTemporaryDj" class="scope-badge" title="You have temporary DJ access on this bot">DJ</span>
           <span v-if="activeBot?.playing && !activeBot?.paused" class="bot-state-mini playing">▶</span>
           <span v-else-if="activeBot?.paused" class="bot-state-mini paused">⏸</span>
           <Icon icon="mdi:chevron-down" class="bot-chevron" :class="{ rotated: dropdownOpen }" />
         </button>
         <div v-if="dropdownOpen" class="bot-dropdown">
-          <div class="bot-dropdown-header">机器人</div>
+          <div class="bot-dropdown-header">Bots</div>
           <div
             v-for="bot in displayedBots"
             :key="bot.id"
@@ -51,11 +51,11 @@
             <div class="bot-card-head" @click="bot.connected ? selectBot(bot.id) : undefined">
               <span class="bot-dot" :class="{ online: bot.connected }" />
               <span class="bot-card-name">{{ bot.name }}</span>
-              <span v-if="bot.id === store.activeBotId" class="bot-current-badge">当前</span>
-              <span v-if="bot.playing && !bot.paused" class="bot-playing-badge">播放中</span>
-              <span v-else-if="bot.paused" class="bot-paused-badge">已暂停</span>
-              <span v-else-if="bot.connected" class="bot-idle-badge">空闲</span>
-              <span v-else class="bot-offline-badge">离线</span>
+              <span v-if="bot.id === store.activeBotId" class="bot-current-badge">Active</span>
+              <span v-if="bot.playing && !bot.paused" class="bot-playing-badge">Playing</span>
+              <span v-else-if="bot.paused" class="bot-paused-badge">Paused</span>
+              <span v-else-if="bot.connected" class="bot-idle-badge">Idle</span>
+              <span v-else class="bot-offline-badge">Offline</span>
             </div>
             <div class="bot-card-controls">
               <button
@@ -64,7 +64,7 @@
                 :disabled="togglingBots[bot.id]"
                 @click.stop="togglePower(bot)"
               >
-                <Icon icon="mdi:link-off" /> 断开
+                <Icon icon="mdi:link-off" /> Disconnect
               </button>
               <button
                 v-else-if="session.can('bot.manage')"
@@ -72,7 +72,7 @@
                 :disabled="togglingBots[bot.id]"
                 @click.stop="togglePower(bot)"
               >
-                <Icon icon="mdi:link-variant" /> 连接
+                <Icon icon="mdi:link-variant" /> Connect
               </button>
               <button
                 v-if="canBotTransport(bot.id) && bot.playing && !bot.paused"
@@ -80,7 +80,7 @@
                 :disabled="!bot.connected"
                 @click.stop="runBotAction(bot.id, 'pause')"
               >
-                <Icon icon="mdi:stop" /> 停止
+                <Icon icon="mdi:pause" /> Pause
               </button>
               <button
                 v-else-if="canBotTransport(bot.id)"
@@ -88,18 +88,18 @@
                 :disabled="!bot.connected"
                 @click.stop="runBotAction(bot.id, 'resume')"
               >
-                <Icon icon="mdi:play" /> 播放
+                <Icon icon="mdi:play" /> Play
               </button>
               <button
                 v-if="session.canUsePlayback('player.control', bot.id) || session.guestCan('skip')"
                 class="bot-ctrl-btn"
                 :disabled="!bot.connected || (!bot.playing && !bot.paused)"
                 @click.stop="runBotAction(bot.id, 'next')"
-                title="下一首"
+                title="Next track"
               >
                 <Icon icon="mdi:skip-next" />
               </button>
-              <button class="bot-ctrl-btn" @click.stop="copyBotLink(bot.id)" title="复制链接">
+              <button class="bot-ctrl-btn" @click.stop="copyBotLink(bot.id)" title="Copy direct link">
                 <Icon icon="mdi:link-variant" />
               </button>
             </div>
@@ -107,16 +107,16 @@
         </div>
       </div>
 
-      <RouterLink to="/settings" class="settings-btn" aria-label="设置" title="设置">
+      <RouterLink to="/settings" class="settings-btn" aria-label="Settings" title="Settings">
         <Icon icon="mdi:cog" />
       </RouterLink>
 
       <div v-if="session.currentUser.value" class="nav-user">
         <span class="nav-user-name">{{ session.currentUser.value.username }}</span>
         <span class="nav-user-role" :class="`role-${session.currentUser.value.role}`">
-          {{ session.currentUser.value.role === 'admin' ? '管理员' : session.currentUser.value.role === 'guest' ? '游客' : '成员' }}
+          {{ session.currentUser.value.role === 'admin' ? 'Admin' : session.currentUser.value.role === 'guest' ? 'Guest' : 'Member' }}
         </span>
-        <button class="nav-user-logout" @click="onLogout" title="退出">
+        <button class="nav-user-logout" @click="onLogout" title="Sign out">
           <Icon icon="mdi:logout" />
         </button>
       </div>
@@ -125,8 +125,8 @@
 
   <div v-if="linkDialog.open" class="link-dialog-backdrop" @click="closeLinkDialog">
     <div class="link-dialog" @click.stop>
-      <div class="link-dialog-title">{{ linkDialog.name }} 的专属链接</div>
-      <div class="link-dialog-hint">选中文本并按 Ctrl/Cmd+C 复制，或点击下方按钮</div>
+      <div class="link-dialog-title">Direct Link for {{ linkDialog.name }}</div>
+      <div class="link-dialog-hint">Select text and press Ctrl/Cmd+C, or click the button below</div>
       <input
         ref="linkInputRef"
         class="link-dialog-input"
@@ -136,9 +136,9 @@
       />
       <div class="link-dialog-actions">
         <button class="link-dialog-btn primary" @click="copyLinkFromDialog">
-          {{ linkDialog.copied ? '已复制' : '复制链接' }}
+          {{ linkDialog.copied ? 'Copied' : 'Copy Link' }}
         </button>
-        <button class="link-dialog-btn" @click="closeLinkDialog">关闭</button>
+        <button class="link-dialog-btn" @click="closeLinkDialog">Close</button>
       </div>
     </div>
   </div>
@@ -203,7 +203,7 @@ async function runBotAction(id: string, action: 'pause' | 'resume' | 'next') {
   try {
     await store[action]();
   } catch {
-    store.notify('播放操作失败', 'error');
+    store.notify('Playback action failed', 'error');
   }
 }
 
@@ -251,7 +251,7 @@ async function copyBotLink(id: string) {
   const bot = store.bots.find((b) => b.id === id);
   const url = `${resolveBaseUrl()}/bot/${id}`;
   linkDialog.url = url;
-  linkDialog.name = bot?.name ?? '机器人';
+  linkDialog.name = bot?.name ?? 'Bot';
   linkDialog.copied = false;
   linkDialog.open = true;
   dropdownOpen.value = false;

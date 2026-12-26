@@ -21,16 +21,16 @@ describe('aggregate search requests', () => {
     const status = (platform: SearchSourceStatus['platform'], outcome: SearchSourceStatus['status']): SearchSourceStatus => ({
       platform, status: outcome, elapsedMs: 20, counts: { songs: 0, albums: 0, playlists: 0, artists: 0 },
     });
-    const netease = status('netease', 'success');
-    const bilibili = status('bilibili', 'error');
-    const qq = status('qq', 'timeout');
-    const initial = [netease, qq, bilibili];
+    const youtube = status('youtube', 'success');
+    const local = status('local', 'error');
+    const soundcloud = status('soundcloud', 'timeout');
+    const initial = [youtube, soundcloud, local];
     const requested = failedSearchSources(initial);
-    expect(requested).toEqual(['qq', 'bilibili']);
+    expect(requested).toEqual(['soundcloud', 'local']);
 
-    const recovered = status('qq', 'success');
-    const latest = updateSearchSourceStatuses(initial, requested, [recovered, status('netease', 'error')]);
-    expect(latest).toEqual([netease, recovered]);
+    const recovered = status('soundcloud', 'success');
+    const latest = updateSearchSourceStatuses(initial, requested, [recovered, status('youtube', 'error')]);
+    expect(latest).toEqual([youtube, recovered]);
     expect(failedSearchSources(latest)).toEqual([]);
   });
 });

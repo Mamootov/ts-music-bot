@@ -1,4 +1,4 @@
-/* ===== 手机端适配补丁，不改原组件 ===== */
+/* ===== Mobile responsive overrides ===== */
 
 @media (max-width: 768px) {
   :root {
@@ -48,14 +48,14 @@
     font-size: 16px !important;
   }
 
-  /* 页面主体 */
+  /* Main content */
   .main-content {
     padding: calc(var(--navbar-height) + 14px) 14px calc(var(--mobile-tabbar-height) + var(--mobile-mini-player-height) + env(safe-area-inset-bottom) + 18px) !important;
     max-width: 100vw !important;
     overflow-x: hidden !important;
   }
 
-  /* 顶部导航 */
+  /* Top navbar */
   .navbar {
     height: var(--navbar-height) !important;
     min-height: var(--navbar-height) !important;
@@ -248,7 +248,7 @@
     line-height: 1.1 !important;
   }
 
-  /* 歌单详情页 */
+  /* Playlist detail view */
   .playlist-page {
     width: 100% !important;
     max-width: 100vw !important;
@@ -297,7 +297,7 @@
     border-radius: 14px !important;
   }
 
-  /* 歌曲列表 */
+  /* Song list */
   .song-list {
     width: 100% !important;
     max-width: 100% !important;
@@ -413,7 +413,7 @@
     font-size: 11px !important;
   }
 
-  /* 底部播放器 */
+  /* Bottom player bar */
   .player-bar {
     height: auto !important;
     min-height: var(--player-height) !important;
@@ -514,7 +514,7 @@
     white-space: nowrap !important;
   }
 
-  /* 首页网格 */
+  /* Home page grid */
   .daily-grid,
   .playlist-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
@@ -583,7 +583,7 @@
     font-size: 19px !important;
   }
 
-  /* 搜索/历史/空状态 */
+  /* Search / History / Empty states */
   .search-page,
   .history-page {
     width: 100% !important;
@@ -609,7 +609,7 @@
     line-height: 1.2 !important;
   }
 
-  /* 设置页 */
+  /* Settings page */
   .settings-section,
   .account-card {
     padding: 16px !important;
@@ -698,7 +698,7 @@
     padding: 18px !important;
   }
 
-  /* 歌词页 */
+  /* Lyrics page */
   .lyrics-page {
     align-items: stretch !important;
     justify-content: flex-start !important;
@@ -764,7 +764,7 @@
     text-align: center !important;
   }
 
-  /* 首次设置向导 */
+  /* Setup wizard */
   .setup-wizard {
     width: 100% !important;
     padding-top: 12px !important;

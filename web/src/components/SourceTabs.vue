@@ -12,7 +12,7 @@
         {{ LABELS[src] }}
       </button>
     </template>
-    <span v-else class="source-tab-label" :title="`数据来自${LABELS[sources[0]]}`">
+    <span v-else class="source-tab-label" :title="`Source: ${LABELS[sources[0]]}`">
       {{ LABELS[sources[0]] }}
     </span>
   </div>
@@ -22,12 +22,12 @@
 import type { Source } from '../stores/player.js';
 
 const LABELS: Record<Source, string> = {
+  youtube: 'YouTube',
+  soundcloud: 'SoundCloud',
+  stream: 'Direct Stream',
+  local: 'Local',
   jellyfin: 'Jellyfin',
   subsonic: 'Subsonic',
-  netease: '网易云',
-  qq: 'QQ',
-  kugou: '酷狗',
-  spotify: 'Spotify',
 };
 
 defineProps<{

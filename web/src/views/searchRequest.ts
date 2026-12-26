@@ -1,14 +1,16 @@
-export type SearchSource = 'jellyfin' | 'subsonic' | 'netease' | 'qq' | 'bilibili' | 'local' | 'kugou';
+export type SearchSource = 'youtube' | 'soundcloud' | 'stream' | 'local' | 'jellyfin' | 'subsonic';
 
 export interface SearchSourceStatus {
   platform: SearchSource;
-  status: 'success' | 'error' | 'timeout';
+  status: 'success' | 'error' | 'timeout' | 'proxy_error';
   elapsedMs: number;
   counts: { songs: number; albums: number; playlists: number; artists: number };
 }
 
 export function failedSearchSources(statuses: SearchSourceStatus[]): SearchSource[] {
-  return statuses.filter(({ status }) => status === 'error' || status === 'timeout').map(({ platform }) => platform);
+  return statuses
+    .filter(({ status }) => status === 'error' || status === 'timeout' || status === 'proxy_error')
+    .map(({ platform }) => platform);
 }
 
 /** Update only the retried sources, dropping any the server no longer has enabled. */

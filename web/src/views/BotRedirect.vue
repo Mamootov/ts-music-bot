@@ -1,7 +1,7 @@
 <template>
   <div class="redirect-page">
-    <span v-if="notFound">机器人不存在或未加载</span>
-    <span v-else>正在跳转...</span>
+    <span v-if="notFound">Bot not found or not loaded</span>
+    <span v-else>Redirecting...</span>
   </div>
 </template>
 

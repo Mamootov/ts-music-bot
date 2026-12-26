@@ -2,9 +2,9 @@
   <div class="playlist-page">
     <button class="back-btn" @click="$router.back()">
       <Icon icon="mdi:arrow-left" />
-      返回
+      Back
     </button>
-    <div v-if="loading" class="loading">加载中...</div>
+    <div v-if="loading" class="loading">Loading...</div>
 
     <template v-else-if="playlist">
       <!-- Hero Header -->
@@ -14,12 +14,12 @@
           <h1 class="playlist-title">{{ playlist.name }}</h1>
           <p class="playlist-desc" v-if="playlist.description">{{ playlist.description }}</p>
           <div class="playlist-stats">
-            {{ songs.length }} 首歌曲
+            {{ songs.length }} {{ songs.length === 1 ? 'track' : 'tracks' }}
           </div>
           <div class="playlist-actions">
             <button v-if="canPlayAll" class="play-all-btn" @click="playAll">
               <Icon icon="mdi:play" />
-              播放全部
+              Play All
             </button>
             <button
               v-if="kind === 'playlist'"
@@ -28,7 +28,7 @@
               @click="toggleFavorite"
             >
               <Icon :icon="favorited ? 'mdi:heart' : 'mdi:heart-outline'" />
-              {{ favorited ? '已收藏' : '收藏' }}
+              {{ favorited ? 'Favorited' : 'Favorite' }}
             </button>
           </div>
         </div>
@@ -49,7 +49,7 @@
       </div>
     </template>
 
-    <div v-else class="loading">{{ kind === 'album' ? '专辑' : '歌单' }}不存在或加载失败</div>
+    <div v-else class="loading">{{ kind === 'album' ? 'Album' : 'Playlist' }} not found or failed to load</div>
   </div>
 </template>
 
@@ -58,7 +58,7 @@ import { ref, computed, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
-import { usePlayerStore } from '../stores/player.js';
+import { usePlayerStore, type Platform, type Song } from '../stores/player.js';
 import { useSession } from '../composables/useSession.js';
 import CoverArt from '../components/CoverArt.vue';
 import SongCard from '../components/SongCard.vue';
@@ -71,7 +71,7 @@ const { guestCan } = useSession();
 // need player.control; guests need the playCollection flag (issue #103).
 const canPlayAll = computed(() => store.canUsePlayback('player.control') || guestCan('playCollection'));
 
-import { Song } from '../stores/player.js';
+// Song type imported above.
 
 interface PlaylistDetail {
   id: string;
@@ -90,7 +90,7 @@ const favorited = ref(false);
 
 async function playAll() {
   const id = route.params.id as string;
-  const platform = (route.query.platform as string) || 'netease';
+  const platform = ((route.query.platform as string) || 'youtube') as Platform;
   if (kind === 'album') {
     await store.playAlbum(id, platform);
   } else {
@@ -100,7 +100,7 @@ async function playAll() {
 
 onMounted(async () => {
   const id = encodeURIComponent(route.params.id as string);
-  const platform = (route.query.platform as string) || 'netease';
+  const platform = (route.query.platform as string) || 'youtube';
 
   const detailUrl = kind === 'album'
     ? `/api/music/album/${id}/detail`
@@ -109,11 +109,7 @@ onMounted(async () => {
     ? `/api/music/album/${id}`
     : `/api/music/playlist/${id}`;
 
-  // allSettled, not Promise.all — if detail 404s but songs is fine
-  // (e.g., a QQ playlist whose detail endpoint flaked but the song
-  // list resolved), we still want to show the songs rather than
-  // the "不存在" empty state. For albums, detail always 404s — that
-  // is intentional; the fallback stub below handles it.
+  // allSettled so we still show tracks if the optional detail call 404s.
   const [detailRes, songsRes] = await Promise.allSettled([
     axios.get(detailUrl, { params: { platform } }),
     axios.get(songsUrl, { params: { platform } }),
@@ -125,11 +121,9 @@ onMounted(async () => {
   if (detail) {
     playlist.value = detail;
   } else if (songList.length > 0) {
-    // Fall back to a stub built from the route + first song. For albums,
-    // every song's `album` field carries the real album name.
     const fallbackName = kind === 'album'
-      ? (songList[0]?.album || '专辑')
-      : '歌单';
+      ? (songList[0]?.album || 'Album')
+      : 'Playlist';
     playlist.value = {
       id,
       name: fallbackName,
@@ -155,7 +149,7 @@ onMounted(async () => {
 
 async function toggleFavorite() {
   const id = route.params.id as string;
-  const platform = (route.query.platform as string) || 'netease';
+  const platform = (route.query.platform as string) || 'youtube';
   if (favorited.value) {
     const fav = store.favoritedPlaylists.find((f) => f.playlistId === id && f.platform === platform);
     if (fav) {
@@ -166,7 +160,7 @@ async function toggleFavorite() {
     await store.addFavorite({
       platform,
       playlistId: id,
-      name: playlist.value?.name ?? '未知歌单',
+      name: playlist.value?.name ?? 'Untitled Playlist',
       coverUrl: playlist.value?.coverUrl ?? '',
       songCount: songs.value.length,
     });

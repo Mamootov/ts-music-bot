@@ -14,7 +14,6 @@ function timing(partial: Partial<TimingState>): TimingState {
 describe("interpolateElapsed", () => {
   it("returns serverElapsed before playback has a sync anchor", () => {
     expect(interpolateElapsed(timing({ serverElapsed: 12, wasPlaying: false }), false, Infinity)).toBe(12);
-    // wasPlaying but no sync time yet
     expect(interpolateElapsed(timing({ serverElapsed: 5, wasPlaying: true, serverSyncTime: 0 }), false, Infinity)).toBe(5);
   });
 
@@ -25,10 +24,10 @@ describe("interpolateElapsed", () => {
     spy.mockReturnValue(10_000);
     expect(interpolateElapsed(t, false, Infinity)).toBeCloseTo(30, 5);
 
-    spy.mockReturnValue(11_000); // +1s
+    spy.mockReturnValue(11_000);
     expect(interpolateElapsed(t, false, Infinity)).toBeCloseTo(31, 5);
 
-    spy.mockReturnValue(13_500); // +3.5s — distinct from the 1s reading
+    spy.mockReturnValue(13_500);
     expect(interpolateElapsed(t, false, Infinity)).toBeCloseTo(33.5, 5);
   });
 
@@ -45,7 +44,7 @@ describe("interpolateElapsed", () => {
   });
 });
 
-const track: Song = { id: "song", name: "song", artist: "", album: "", coverUrl: "", duration: 180, platform: "netease" };
+const track: Song = { id: "dQw4w9WgXcQ", name: "song", artist: "", album: "", coverUrl: "", duration: 180, platform: "youtube" };
 
 describe("playback request timing", () => {
   beforeEach(() => {
@@ -59,17 +58,16 @@ describe("playback request timing", () => {
     vi.unstubAllGlobals();
   });
 
-  it.each(["playSong", "playPlaylist", "playAlbum", "playArtist", "next", "playAtIndex", "startFm"] as const)(
+  it.each(["playSong", "playPlaylist", "playAlbum", "playArtist", "next", "playAtIndex"] as const)(
     "keeps the current clock when %s fails",
     async (action) => {
       const store = usePlayerStore();
       store.activeBotId = "a";
       const current = timing({ serverElapsed: 63, serverSyncTime: 10_000, wasPlaying: true });
       store.timings.a = current;
-      vi.spyOn(axios, "post").mockResolvedValue({ data: { ok: false, message: "播放失败" } });
+      vi.spyOn(axios, "post").mockResolvedValue({ data: { ok: false, message: "Playback failed" } });
 
       if (action === "playSong") await store.playSong(track);
-      else if (action === "startFm") await store.startFm();
       else if (action === "next") await store.next();
       else if (action === "playAtIndex") await store.playAtIndex(1);
       else await store[action]("collection");

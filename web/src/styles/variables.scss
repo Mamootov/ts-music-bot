@@ -2,7 +2,7 @@
 
 :root {
   // Typography
-  --font-primary: 'Barlow', -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-primary: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, 'Cascadia Code', monospace;
 
   --fs-hero:  22px;
@@ -73,18 +73,14 @@
   --color-paused-15: rgba(234, 179, 8, 0.15);
 
   // Platform brand
-  --brand-netease: #e81123;
-  --brand-netease-15: rgba(232, 17, 35, 0.15);
-  --brand-qq: #12b76a;
-  --brand-qq-15: rgba(18, 183, 106, 0.15);
-  --brand-bilibili: #00a1d6;
-  --brand-bilibili-15: rgba(0, 161, 214, 0.15);
   --brand-youtube: #ff0000;
   --brand-youtube-12: rgba(255, 0, 0, 0.12);
-  --brand-kugou: #2ca2f9;
-  --brand-kugou-12: rgba(44, 162, 249, 0.12);
-  --brand-spotify: #1DB954;
-  --brand-spotify-12: rgba(29, 185, 84, 0.12);
+  --brand-soundcloud: #ff5500;
+  --brand-soundcloud-12: rgba(255, 85, 0, 0.12);
+  --brand-stream: #0ea5e9;
+  --brand-stream-12: rgba(14, 165, 233, 0.12);
+  --brand-local: #64748b;
+  --brand-local-12: rgba(100, 116, 139, 0.12);
   --brand-jellyfin: #aa5cc3;
   --brand-jellyfin-12: rgba(170, 92, 195, 0.12);
   --brand-subsonic: #478c73;

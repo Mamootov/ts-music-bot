@@ -210,10 +210,10 @@ const modeIcons: Record<string, string> = {
   rloop: 'mdi:shuffle-variant',
 };
 const modeLabels: Record<string, string> = {
-  seq: '顺序',
-  loop: '循环',
-  random: '随机',
-  rloop: '随机循环',
+  seq: 'Sequential',
+  loop: 'Loop',
+  random: 'Shuffle',
+  rloop: 'Shuffle Loop',
 };
 
 const currentMode = computed(() => activeBot.value?.playMode ?? 'seq');

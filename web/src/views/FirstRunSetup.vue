@@ -1,22 +1,22 @@
 <template>
   <div class="auth-page">
     <form class="auth-card" @submit.prevent="submit">
-      <h1>首次使用</h1>
-      <p class="auth-hint">创建管理员账号。该账号将拥有 WebUI 的全部权限。</p>
+      <h1>First-Time Setup</h1>
+      <p class="auth-hint">Create an administrator account with full access to the WebUI.</p>
       <label>
-        <span>用户名</span>
+        <span>Username</span>
         <input v-model="username" type="text" autocomplete="username" autofocus required />
       </label>
       <label>
-        <span>密码 (≥8 位)</span>
+        <span>Password (min. 8 characters)</span>
         <input v-model="password" type="password" autocomplete="new-password" minlength="8" required />
       </label>
       <label>
-        <span>再次输入密码</span>
+        <span>Confirm Password</span>
         <input v-model="confirm" type="password" autocomplete="new-password" minlength="8" required />
       </label>
       <p v-if="error" class="auth-error">{{ error }}</p>
-      <button type="submit" :disabled="loading">{{ loading ? '创建中…' : '创建管理员' }}</button>
+      <button type="submit" :disabled="loading">{{ loading ? 'Creating...' : 'Create Admin Account' }}</button>
     </form>
   </div>
 </template>
@@ -37,7 +37,7 @@ const session = useSession();
 async function submit() {
   error.value = '';
   if (password.value !== confirm.value) {
-    error.value = '两次输入的密码不一致';
+    error.value = 'Passwords do not match';
     return;
   }
   loading.value = true;

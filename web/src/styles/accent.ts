@@ -12,12 +12,12 @@ export function saveGuestAccent(color: string): void {
 }
 
 export const ACCENT_PRESETS = [
-  { name: '经典蓝', color: DEFAULT_ACCENT },
-  { name: '紫罗兰', color: '#8b5cf6' },
-  { name: '玫瑰粉', color: '#e8447a' },
-  { name: '珊瑚橙', color: '#ea580c' },
-  { name: '翡翠绿', color: '#16a34a' },
-  { name: '湖水青', color: '#0891b2' },
+  { name: 'Classic Blue', color: DEFAULT_ACCENT },
+  { name: 'Violet', color: '#8b5cf6' },
+  { name: 'Rose Pink', color: '#e8447a' },
+  { name: 'Coral Orange', color: '#ea580c' },
+  { name: 'Emerald Green', color: '#16a34a' },
+  { name: 'Ocean Teal', color: '#0891b2' },
 ] as const;
 
 export function normalizeAccent(value: string): string | null {
