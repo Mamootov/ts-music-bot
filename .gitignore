@@ -8,6 +8,7 @@ cookies/
 .superpowers/
 .worktrees/
 .claude/
+.gemini/
 setup.log
 /bin/
 scripts/navbar_bigger.png
