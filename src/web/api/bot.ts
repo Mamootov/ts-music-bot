@@ -516,10 +516,18 @@ export function createBotRouter(
       res.status(404).json({ error: "Bot config not found" });
       return;
     }
-    const { ts6ApiKey, identity: _identity, ...safe } = saved as unknown as Record<string, unknown>;
+    const {
+      ts6ApiKey,
+      serverPassword,
+      channelPassword,
+      identity: _identity,
+      ...safe
+    } = saved as unknown as Record<string, unknown>;
     res.json({
       ...safe,
       hasTs6ApiKey: typeof ts6ApiKey === "string" && ts6ApiKey.length > 0,
+      hasServerPassword: typeof serverPassword === "string" && serverPassword.length > 0,
+      hasChannelPassword: typeof channelPassword === "string" && channelPassword.length > 0,
       allowedGroups: normalizeAllowedGroups(saved.allowedGroups),
       allowedUsers: normalizeAllowedUsers(saved.allowedUsers),
     });
@@ -682,9 +690,12 @@ export function createBotRouter(
         defaultChannel,
         channelId,
         channelPassword,
+        clearChannelPassword,
         serverPassword,
+        clearServerPassword,
         serverProtocol,
         ts6ApiKey,
+        clearTs6ApiKey,
         autoStart,
         allowedGroups,
         allowedUsers,
@@ -740,10 +751,13 @@ export function createBotRouter(
         nickname: typeof nickname === "string" ? nickname.trim() : undefined,
         defaultChannel: typeof defaultChannel === "string" ? defaultChannel.trim() : undefined,
         channelId: typeof channelId === "string" ? channelId.trim() : undefined,
-        channelPassword: typeof channelPassword === "string" ? channelPassword : undefined,
-        serverPassword: typeof serverPassword === "string" ? serverPassword : undefined,
+        channelPassword: typeof channelPassword === "string" && channelPassword.length > 0 ? channelPassword : undefined,
+        clearChannelPassword: clearChannelPassword === true,
+        serverPassword: typeof serverPassword === "string" && serverPassword.length > 0 ? serverPassword : undefined,
+        clearServerPassword: clearServerPassword === true,
         serverProtocol: protoCheck.value,
-        ts6ApiKey: typeof ts6ApiKey === "string" ? ts6ApiKey : undefined,
+        ts6ApiKey: typeof ts6ApiKey === "string" && ts6ApiKey.length > 0 ? ts6ApiKey : undefined,
+        clearTs6ApiKey: clearTs6ApiKey === true,
         autoStart,
         allowedGroups: groupsCheck.value,
         allowedUsers: usersCheck.value,

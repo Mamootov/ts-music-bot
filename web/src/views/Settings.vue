@@ -184,7 +184,18 @@
                       {{ editHasTs6ApiKey ? 'Set' : 'Not set' }}
                     </span>
                   </label>
-                  <input v-model="editForm.ts6ApiKey" class="input" type="password" autocomplete="off" placeholder="Leave blank to keep existing key" />
+                  <input
+                    v-model="editForm.ts6ApiKey"
+                    class="input"
+                    type="password"
+                    autocomplete="off"
+                    :disabled="editForm.clearTs6ApiKey"
+                    :placeholder="editHasTs6ApiKey ? 'Leave blank to keep existing key' : 'Optional TS6 query API key'"
+                  />
+                  <label v-if="editHasTs6ApiKey" class="proxy-clear-row">
+                    <input v-model="editForm.clearTs6ApiKey" type="checkbox" />
+                    Clear saved key
+                  </label>
                 </div>
               </div>
               <div class="form-group">
@@ -197,12 +208,44 @@
               </div>
               <div class="form-row">
                 <div class="form-group" style="flex:1">
-                  <label>Channel Password (optional)</label>
-                  <input v-model="editForm.channelPassword" class="input" type="password" />
+                  <label>
+                    Channel Password (optional)
+                    <span class="svc-secret-hint" :class="{ set: editHasChannelPassword }">
+                      {{ editHasChannelPassword ? 'Set' : 'Not set' }}
+                    </span>
+                  </label>
+                  <input
+                    v-model="editForm.channelPassword"
+                    class="input"
+                    type="password"
+                    autocomplete="new-password"
+                    :disabled="editForm.clearChannelPassword"
+                    :placeholder="editHasChannelPassword ? 'Leave blank to keep existing password' : 'If channel requires a password'"
+                  />
+                  <label v-if="editHasChannelPassword" class="proxy-clear-row">
+                    <input v-model="editForm.clearChannelPassword" type="checkbox" />
+                    Clear saved password
+                  </label>
                 </div>
                 <div class="form-group" style="flex:1">
-                  <label>Server Password (optional)</label>
-                  <input v-model="editForm.serverPassword" class="input" type="password" placeholder="If server requires a password" />
+                  <label>
+                    Server Password (optional)
+                    <span class="svc-secret-hint" :class="{ set: editHasServerPassword }">
+                      {{ editHasServerPassword ? 'Set' : 'Not set' }}
+                    </span>
+                  </label>
+                  <input
+                    v-model="editForm.serverPassword"
+                    class="input"
+                    type="password"
+                    autocomplete="new-password"
+                    :disabled="editForm.clearServerPassword"
+                    :placeholder="editHasServerPassword ? 'Leave blank to keep existing password' : 'If server requires a password'"
+                  />
+                  <label v-if="editHasServerPassword" class="proxy-clear-row">
+                    <input v-model="editForm.clearServerPassword" type="checkbox" />
+                    Clear saved password
+                  </label>
                 </div>
               </div>
               <label class="profile-toggle behavior-toggle">
@@ -1261,6 +1304,8 @@ const createBotError = ref('');
 // Edit bot modal
 const editingBot = ref<string | null>(null);
 const editHasTs6ApiKey = ref(false);
+const editHasChannelPassword = ref(false);
+const editHasServerPassword = ref(false);
 const editBotError = ref('');
 const editForm = reactive({
   name: '',
@@ -1268,11 +1313,14 @@ const editForm = reactive({
   serverPort: 9987,
   serverProtocol: '' as '' | 'ts3' | 'ts6',
   ts6ApiKey: '',
+  clearTs6ApiKey: false,
   nickname: '',
   defaultChannel: '',
   channelId: '',
   channelPassword: '',
+  clearChannelPassword: false,
   serverPassword: '',
+  clearServerPassword: false,
   autoStart: false,
   allowedGroupsText: '',
   allowedUsersText: '',
@@ -1729,17 +1777,22 @@ async function openEditBot(bot: any) {
   editBotError.value = '';
   editForm.name = bot.name;
   editForm.ts6ApiKey = '';
+  editForm.clearTs6ApiKey = false;
+  editForm.channelPassword = '';
+  editForm.clearChannelPassword = false;
+  editForm.serverPassword = '';
+  editForm.clearServerPassword = false;
   try {
     const res = await axios.get(`/api/bot/${bot.id}/config`);
     editForm.serverAddress = res.data.serverAddress ?? '';
     editForm.serverPort = res.data.serverPort ?? 9987;
     editForm.serverProtocol = (res.data.serverProtocol ?? '') as '' | 'ts3' | 'ts6';
     editHasTs6ApiKey.value = Boolean(res.data.hasTs6ApiKey);
+    editHasChannelPassword.value = Boolean(res.data.hasChannelPassword);
+    editHasServerPassword.value = Boolean(res.data.hasServerPassword);
     editForm.nickname = res.data.nickname ?? '';
     editForm.defaultChannel = res.data.defaultChannel ?? '';
     editForm.channelId = res.data.channelId ?? '';
-    editForm.channelPassword = res.data.channelPassword ?? '';
-    editForm.serverPassword = res.data.serverPassword ?? '';
     editForm.autoStart = Boolean(res.data.autoStart);
     editForm.allowedGroupsText = Array.isArray(res.data.allowedGroups) ? res.data.allowedGroups.join(', ') : '';
     editForm.allowedUsersText = Array.isArray(res.data.allowedUsers) ? res.data.allowedUsers.join('\n') : '';
@@ -1748,11 +1801,11 @@ async function openEditBot(bot: any) {
     editForm.serverPort = 9987;
     editForm.serverProtocol = '';
     editHasTs6ApiKey.value = false;
+    editHasChannelPassword.value = false;
+    editHasServerPassword.value = false;
     editForm.nickname = bot.name;
     editForm.defaultChannel = '';
     editForm.channelId = '';
-    editForm.channelPassword = '';
-    editForm.serverPassword = '';
     editForm.autoStart = false;
     editForm.allowedGroupsText = '';
     editForm.allowedUsersText = '';
@@ -1768,12 +1821,24 @@ async function saveEditBot() {
       serverAddress: editForm.serverAddress.trim(),
       serverPort: Number(editForm.serverPort),
       serverProtocol: editForm.serverProtocol,
-      ...(editForm.ts6ApiKey ? { ts6ApiKey: editForm.ts6ApiKey } : {}),
+      ...(editForm.clearTs6ApiKey
+        ? { clearTs6ApiKey: true }
+        : editForm.ts6ApiKey
+          ? { ts6ApiKey: editForm.ts6ApiKey }
+          : {}),
       nickname: editForm.nickname.trim(),
       defaultChannel: editForm.defaultChannel.trim(),
       channelId: editForm.channelId.trim(),
-      channelPassword: editForm.channelPassword,
-      serverPassword: editForm.serverPassword,
+      ...(editForm.clearChannelPassword
+        ? { clearChannelPassword: true }
+        : editForm.channelPassword
+          ? { channelPassword: editForm.channelPassword }
+          : {}),
+      ...(editForm.clearServerPassword
+        ? { clearServerPassword: true }
+        : editForm.serverPassword
+          ? { serverPassword: editForm.serverPassword }
+          : {}),
       autoStart: editForm.autoStart,
       allowedGroups: parseGroupList(editForm.allowedGroupsText),
       allowedUsers: parseUidList(editForm.allowedUsersText),

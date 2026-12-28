@@ -81,6 +81,12 @@ export interface CreateBotParams {
   allowedUsers?: string[];
 }
 
+export interface UpdateBotParams extends Partial<CreateBotParams> {
+  clearChannelPassword?: boolean;
+  clearServerPassword?: boolean;
+  clearTs6ApiKey?: boolean;
+}
+
 export interface BotManagerOptions {
   youtubeProvider: MusicProvider;
   soundcloudProvider?: MusicProvider;
@@ -233,7 +239,7 @@ export class BotManager extends EventEmitter {
     this.logger.info({ botId: id }, "Bot instance removed");
   }
 
-  updateBot(id: string, params: Partial<CreateBotParams>): {
+  updateBot(id: string, params: UpdateBotParams): {
     channelChanged: boolean;
     reconnectRequired: boolean;
     targetChannel: string;
@@ -259,9 +265,22 @@ export class BotManager extends EventEmitter {
     const nextChannelId = params.channelId !== undefined
       ? params.channelId.trim()
       : existing.channelId;
-    const nextChannelPassword = params.channelPassword ?? existing.channelPassword;
+    const nextChannelPassword = params.clearChannelPassword === true
+      ? ""
+      : typeof params.channelPassword === "string" && params.channelPassword.length > 0
+        ? params.channelPassword
+        : existing.channelPassword;
     const nextServerProtocol = params.serverProtocol ?? existing.serverProtocol;
-    const nextServerPassword = params.serverPassword ?? existing.serverPassword;
+    const nextServerPassword = params.clearServerPassword === true
+      ? ""
+      : typeof params.serverPassword === "string" && params.serverPassword.length > 0
+        ? params.serverPassword
+        : existing.serverPassword;
+    const nextTs6ApiKey = params.clearTs6ApiKey === true
+      ? ""
+      : typeof params.ts6ApiKey === "string" && params.ts6ApiKey.length > 0
+        ? params.ts6ApiKey
+        : existing.ts6ApiKey;
 
     const reconnectRequired =
       nextServerAddress !== existing.serverAddress ||
@@ -286,7 +305,7 @@ export class BotManager extends EventEmitter {
       channelPassword: nextChannelPassword,
       autoStart: params.autoStart ?? existing.autoStart,
       serverProtocol: nextServerProtocol,
-      ts6ApiKey: params.ts6ApiKey ?? existing.ts6ApiKey,
+      ts6ApiKey: nextTs6ApiKey,
       serverPassword: nextServerPassword,
       allowedGroups,
       allowedUsers,

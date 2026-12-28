@@ -419,13 +419,6 @@ export const usePlayerStore = defineStore('player', {
       }
     },
 
-    async playById(songId: string, platform: Platform = 'youtube') {
-      if (!this.activeBotId) return;
-      await axios.post(`/api/player/${this.activeBotId}/play-by-id`, { songId, platform });
-      this._setTiming(this.activeBotId, { serverElapsed: 0 });
-      this._syncAfterAction();
-    },
-
     notify(message: string, type: 'error' | 'info' = 'info') {
       this.notification = { id: Date.now(), message, type };
     },

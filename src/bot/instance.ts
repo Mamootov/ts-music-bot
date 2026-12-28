@@ -259,6 +259,7 @@ export class BotInstance extends EventEmitter {
   private voteSkipUsers = new Set<string>();
   private isAdvancing = false;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleTimerStartedAt: number | null = null;
   private channelUserCount = 0;
   private autoPaused = false;
   private profileManager: BotProfileManager;
@@ -801,7 +802,37 @@ export class BotInstance extends EventEmitter {
   /** Update idleTimeoutMinutes from settings API. */
   updateIdleTimeout(minutes: number): void {
     this.config.idleTimeoutMinutes = minutes;
-    if (minutes === 0) this._cancelIdleTimer();
+    if (minutes <= 0) {
+      this._cancelIdleTimer();
+      return;
+    }
+    if (this.idleTimer !== null) {
+      const startedAt = this.idleTimerStartedAt ?? Date.now();
+      const remainingMs = minutes * 60 * 1000 - (Date.now() - startedAt);
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+      if (!this.connected) {
+        this.idleTimerStartedAt = null;
+        return;
+      }
+      if (remainingMs <= 0) {
+        this.idleTimerStartedAt = null;
+        this.logger.info({ idleMinutes: minutes }, "Channel empty, disconnecting due to idle timeout");
+        this.disconnect();
+        return;
+      }
+      const generation = this.lifecycleGeneration;
+      this.idleTimerStartedAt = startedAt;
+      this.idleTimer = setTimeout(() => {
+        this.idleTimer = null;
+        this.idleTimerStartedAt = null;
+        if (!this.connected || this.lifecycleGeneration !== generation) return;
+        this.logger.info({ idleMinutes: minutes }, "Channel empty, disconnecting due to idle timeout");
+        this.disconnect();
+      }, remainingMs);
+    } else if (this.connected && typeof this.refreshOccupancy === "function") {
+      void this.refreshOccupancy();
+    }
   }
 
   /** Update autoPauseOnEmpty from settings API. */
@@ -871,8 +902,9 @@ export class BotInstance extends EventEmitter {
    */
   private _startJellyfinReportPoller(): void {
     if (!this.jellyfinReporter) return;
+    const generation = this.lifecycleGeneration;
     const tick = () => {
-      if (!this.connected) return;
+      if (!this.connected || this.lifecycleGeneration !== generation) return;
       const reporter = this.jellyfinReporter!;
       const current = this.queue.current();
       const state = this.player.getState();
@@ -881,7 +913,9 @@ export class BotInstance extends EventEmitter {
       } else {
         reporter.onStop();
       }
-      setTimeout(tick, 10_000);
+      if (this.connected && this.lifecycleGeneration === generation) {
+        setTimeout(tick, 10_000);
+      }
     };
     setTimeout(tick, 10_000);
   }
@@ -891,7 +925,10 @@ export class BotInstance extends EventEmitter {
     const minutes = this.config.idleTimeoutMinutes ?? 0;
     if (!this.connected || minutes <= 0) return;
     const generation = this.lifecycleGeneration;
+    this.idleTimerStartedAt = Date.now();
     this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.idleTimerStartedAt = null;
       if (!this.connected || this.lifecycleGeneration !== generation) return;
       this.logger.info({ idleMinutes: minutes }, "Channel empty, disconnecting due to idle timeout");
       this.disconnect();
@@ -903,6 +940,7 @@ export class BotInstance extends EventEmitter {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
+    this.idleTimerStartedAt = null;
   }
 
   private async handleTextMessage(msg: TS3TextMessage): Promise<void> {
@@ -1163,6 +1201,7 @@ export class BotInstance extends EventEmitter {
       "playlist",
       "album",
       "artist",
+      "load",
     ]);
     if (!this.connected && AUDIO_COMMANDS.has(cmd.name)) {
       throw new Error("Bot is not connected to TeamSpeak.");
@@ -1792,7 +1831,7 @@ export class BotInstance extends EventEmitter {
     mode: "replace" | "append",
     requesterName?: string,
     requesterKey?: string,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     return serializeBotWork(this, () =>
       (typeof this.loadSavedQueueUnlocked === "function"
         ? this.loadSavedQueueUnlocked.bind(this)
@@ -1810,10 +1849,11 @@ export class BotInstance extends EventEmitter {
     mode: "replace" | "append",
     requesterName?: string,
     requesterKey?: string,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const tagged = songs.map((s) =>
       this.withRequester(s, requesterName, requesterKey),
     );
+    let failure: string | undefined;
     if (mode === "replace") {
       this.listening?.finish("skipped");
       this.player.stop();
@@ -1822,7 +1862,7 @@ export class BotInstance extends EventEmitter {
       this.sweepLocalAudio("queue_replaced");
       const first = this.queue.play();
       this.player.resetFailures();
-      if (first) await this.resolveAndPlay(first);
+      if (first) failure = await startTrackForCommand(this, first);
     } else {
       const wasIdle = typeof this.isPlayerIdle === "function"
         ? this.isPlayerIdle()
@@ -1831,10 +1871,11 @@ export class BotInstance extends EventEmitter {
       if (wasIdle && tagged.length > 0) {
         this.queue.playAt(this.queue.list().indexOf(tagged[0]));
         this.player.resetFailures();
-        await this.resolveAndPlay(this.queue.current()!);
+        failure = await startTrackForCommand(this, this.queue.current());
       }
     }
     this.emit("stateChange");
+    return failure;
   }
 
   private async cmdAdd(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
@@ -2357,8 +2398,14 @@ export class BotInstance extends EventEmitter {
     const loader = typeof this.loadSavedQueueUnlocked === "function"
       ? this.loadSavedQueueUnlocked.bind(this)
       : this.loadSavedQueue.bind(this);
-    if (requesterName || requesterKey) await loader(full.songs, mode, requesterName, requesterKey);
-    else await loader(full.songs, mode);
+    const failure = requesterName || requesterKey
+      ? await loader(full.songs, mode, requesterName, requesterKey)
+      : await loader(full.songs, mode);
+    if (typeof failure === "string" && failure) {
+      return mode === "append"
+        ? `Appended "${name}" (${full.songs.length} tracks) to queue, but failed to start playback: ${failure}`
+        : `Loaded "${name}" (${full.songs.length} tracks), but failed to start playback: ${failure}`;
+    }
     return mode === "append"
       ? `Appended "${name}" (${full.songs.length} tracks) to queue.`
       : `Loaded "${name}" (${full.songs.length} tracks).`;

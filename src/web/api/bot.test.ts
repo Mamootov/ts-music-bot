@@ -746,14 +746,43 @@ describe("bot router CRUD & allow-list validation (T034)", () => {
     expect(createdPayloads).toHaveLength(0);
   });
 
-  it("GET /api/bot/:id/config strips ts6ApiKey and identity while exposing allow-lists and hasTs6ApiKey", async () => {
+  it("GET /api/bot/:id/config strips ts6ApiKey, serverPassword, channelPassword, and identity while exposing boolean presence flags", async () => {
+    savedConfig!.serverPassword = "secret-server-pw";
+    savedConfig!.channelPassword = "secret-channel-pw";
     const res = await request(app).get("/api/bot/bot-1/config").set("Cookie", cookie);
     expect(res.status).toBe(200);
     expect(res.body.ts6ApiKey).toBeUndefined();
+    expect(res.body.serverPassword).toBeUndefined();
+    expect(res.body.channelPassword).toBeUndefined();
     expect(res.body.identity).toBeUndefined();
     expect(res.body.hasTs6ApiKey).toBe(true);
+    expect(res.body.hasServerPassword).toBe(true);
+    expect(res.body.hasChannelPassword).toBe(true);
     expect(res.body.allowedGroups).toEqual([6, 12]);
     expect(res.body.allowedUsers).toEqual(["uid-alice="]);
+  });
+
+  it("PUT /api/bot/:id preserves secrets when blank and forwards explicit clear flags (#30)", async () => {
+    const res = await request(app)
+      .put("/api/bot/bot-1")
+      .set("Cookie", cookie)
+      .send({
+        channelPassword: "",
+        serverPassword: "",
+        clearChannelPassword: true,
+      });
+    expect(res.status).toBe(200);
+    expect(updatedPayloads).toEqual([
+      {
+        id: "bot-1",
+        patch: expect.objectContaining({
+          channelPassword: undefined,
+          serverPassword: undefined,
+          clearChannelPassword: true,
+          clearServerPassword: false,
+        }),
+      },
+    ]);
   });
 
   it("PUT /api/bot/:id validates and forwards live allow-list updates via botManager.updateBot", async () => {

@@ -354,7 +354,7 @@ export class YtDlpRunner {
     const proxyUrl = this.getProxyUrlFn?.() ?? null;
     const proxyDisplay = this.getProxyDisplayFn?.() ?? null;
     const finalArgs = proxyUrl ? ["--proxy", proxyUrl, ...args] : [...args];
-    const env = proxyUrl ? stripProxyEnv(process.env) : { ...process.env };
+    const env = stripProxyEnv(process.env);
     const timeoutMs = options.timeoutMs ?? 30_000;
 
     try {

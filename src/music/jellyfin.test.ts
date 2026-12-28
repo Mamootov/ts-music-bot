@@ -164,6 +164,20 @@ describe("Jellyfin mapping helpers", () => {
     ]);
   });
 
+  it("maps plain-text lyrics without any Start ticks as unsynced (synced: false) in original order", () => {
+    const lines = mapJellyfinLyrics({
+      Lyrics: [
+        { Text: "Second verse line one" },
+        { Text: "   " },
+        { Text: "First chorus line" },
+      ],
+    });
+    expect(lines).toEqual([
+      { time: 0, text: "Second verse line one", synced: false },
+      { time: 0, text: "First chorus line", synced: false },
+    ]);
+  });
+
   it("mapJellyfinLyrics tolerates junk payloads", () => {
     expect(mapJellyfinLyrics(null)).toEqual([]);
     expect(mapJellyfinLyrics({})).toEqual([]);

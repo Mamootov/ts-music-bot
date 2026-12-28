@@ -660,4 +660,72 @@ describe("AudioPlayer proxy propagation on play() and seek() (T047)", () => {
     expect(args3).toContain("-http_proxy");
     expect(args3).not.toContain("-reconnect");
   });
+
+  it("strips ambient proxy env vars from FFmpeg even when in-app proxy is off or targeting loopback (#31)", () => {
+    const spawnCalls: Array<{ args: readonly string[]; env?: NodeJS.ProcessEnv }> = [];
+    const children: Array<EventEmitter & { stdout: PassThrough; stderr: PassThrough; kill: ReturnType<typeof vi.fn> }> = [];
+    vi.mocked(spawn).mockImplementation((_cmd, args, opts) => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: undefined,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: vi.fn(),
+      });
+      children.push(child);
+      spawnCalls.push({ args: args ?? [], env: opts?.env });
+      return child as unknown as ChildProcess;
+    });
+
+    const saved = {
+      HTTP_PROXY: process.env.HTTP_PROXY,
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+      ALL_PROXY: process.env.ALL_PROXY,
+      NO_PROXY: process.env.NO_PROXY,
+      http_proxy: process.env.http_proxy,
+      https_proxy: process.env.https_proxy,
+      all_proxy: process.env.all_proxy,
+      no_proxy: process.env.no_proxy,
+    };
+    process.env.HTTP_PROXY = "http://ambient:8080";
+    process.env.HTTPS_PROXY = "http://ambient:8443";
+    process.env.ALL_PROXY = "socks5://ambient:1080";
+    process.env.NO_PROXY = "*";
+    process.env.http_proxy = "http://ambient:8080";
+    process.env.https_proxy = "http://ambient:8443";
+    process.env.all_proxy = "socks5://ambient:1080";
+    process.env.no_proxy = "*";
+
+    const player = new AudioPlayer(silentLogger);
+    try {
+      // 1) In-app proxy disabled
+      player.play("https://cdn.example/track.mp3", 0, 120, undefined, null);
+      // 2) Loopback URL with in-app proxy configured (bypassed)
+      player.play("http://127.0.0.1:8080/local-stream.mp3", 0, 120, undefined, "http://127.0.0.1:7890");
+
+      expect(spawnCalls).toHaveLength(2);
+      for (const call of spawnCalls) {
+        expect(call.args).not.toContain("-http_proxy");
+        expect(call.env).toBeDefined();
+        expect(call.env?.HTTP_PROXY).toBeUndefined();
+        expect(call.env?.HTTPS_PROXY).toBeUndefined();
+        expect(call.env?.ALL_PROXY).toBeUndefined();
+        expect(call.env?.NO_PROXY).toBeUndefined();
+        expect(call.env?.http_proxy).toBeUndefined();
+        expect(call.env?.https_proxy).toBeUndefined();
+        expect(call.env?.all_proxy).toBeUndefined();
+        expect(call.env?.no_proxy).toBeUndefined();
+      }
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      player.stop();
+      for (const c of children) {
+        c.stdout.destroy();
+        c.stderr.destroy();
+      }
+      vi.mocked(spawn).mockReset();
+    }
+  });
 });

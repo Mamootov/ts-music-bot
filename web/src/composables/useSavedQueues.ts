@@ -38,7 +38,11 @@ export function useSavedQueues() {
     await list();
   }
 
-  async function load(id: number, botId: string, mode: 'replace' | 'append'): Promise<{ loaded: number; mode: string }> {
+  async function load(
+    id: number,
+    botId: string,
+    mode: 'replace' | 'append',
+  ): Promise<{ ok?: boolean; loaded: number; mode: string; message?: string }> {
     const res = await axios.post(`/api/saved-queues/${id}/load`, { botId, mode });
     return res.data;
   }

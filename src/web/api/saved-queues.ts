@@ -110,8 +110,16 @@ export function createSavedQueuesRouter(
       res.status(404).json({ error: "bot not found" });
       return;
     }
-    await bot.loadSavedQueue(sq.songs, loadMode, username || GUEST_USERNAME,
+    if (typeof bot.isConnected === "function" && !bot.isConnected()) {
+      res.status(409).json({ error: "Bot is not connected to TeamSpeak." });
+      return;
+    }
+    const failure = await bot.loadSavedQueue(sq.songs, loadMode, username || GUEST_USERNAME,
       req.user!.role === "guest" ? queueRequesterKey("guest") : queueRequesterKey("web", userId));
+    if (typeof failure === "string" && failure) {
+      res.json({ ok: false, loaded: sq.songs.length, mode: loadMode, message: failure });
+      return;
+    }
     res.json({ ok: true, loaded: sq.songs.length, mode: loadMode });
   });
 

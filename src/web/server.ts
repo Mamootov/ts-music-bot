@@ -114,6 +114,10 @@ export function createWebServer(options: WebServerOptions): WebServer {
     res.json({ publicUrl: raw ? raw.replace(/\/+$/, "") : null });
   });
 
+  // Same-origin CSRF check applies to all mutating /api/* routes including
+  // /api/session/* (GET/HEAD/OPTIONS are safe methods and pass through).
+  app.use("/api", csrfOriginCheck);
+
   const loginLimit = createRateLimit({ capacity: 5, refillPerSec: 5 / 60 });
   const setupLimit = createRateLimit({ capacity: 3, refillPerSec: 3 / 60 });
   app.use("/api/session/login", loginLimit);
@@ -123,7 +127,6 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
   // ─── Gates for everything else under /api ───────────────────────────────
   const requireAuth = createRequireAuth(sessions, permissions, () => options.config.guestMode, apiKeys);
-  app.use("/api", csrfOriginCheck);
   app.use("/api", requireAuth);
 
   // ─── Protected routes ───────────────────────────────────────────────────

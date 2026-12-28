@@ -391,11 +391,18 @@ export function loadConfig(path: string): BotConfig {
   ) as Partial<SubsonicConfig>;
   const configuredSubsonic = mergeSubsonicConfig(defaults.subsonic, partialSub);
 
-  const enabledProviders = Array.isArray(partial.enabledProviders)
-    ? partial.enabledProviders.filter((p): p is GateableProvider =>
-        (GATEABLE_PROVIDERS as readonly string[]).includes(p as string),
-      )
-    : defaults.enabledProviders;
+  const enabledProviders = (() => {
+    if (!Array.isArray(partial.enabledProviders)) return [...defaults.enabledProviders];
+    const filtered = partial.enabledProviders.filter((p): p is GateableProvider =>
+      (GATEABLE_PROVIDERS as readonly string[]).includes(p as string),
+    );
+    // Legacy configs containing only removed providers (e.g. ["netease", "qq"])
+    // should migrate to the global defaults rather than disabling every source.
+    if (partial.enabledProviders.length > 0 && filtered.length === 0) {
+      return [...defaults.enabledProviders];
+    }
+    return filtered;
+  })();
 
   const savedQueuesEnabled = partial.savedQueuesEnabled === true;
   const playKeepsQueue = partial.playKeepsQueue === true;

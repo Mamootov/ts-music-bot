@@ -108,13 +108,19 @@ async function onLoad(q: SavedQueueMeta, mode: 'replace' | 'append') {
   busyId.value = q.id;
   try {
     const res = await load(q.id, activeBotId.value, mode);
-    store.notify(
-      mode === 'append' ? `Appended "${q.name}" (${res.loaded} tracks)` : `Loaded "${q.name}" (${res.loaded} tracks)`,
-      'info',
-    );
+    if (res.ok === false && res.message) {
+      store.notify(res.message, 'error');
+    } else {
+      store.notify(
+        mode === 'append' ? `Appended "${q.name}" (${res.loaded} tracks)` : `Loaded "${q.name}" (${res.loaded} tracks)`,
+        'info',
+      );
+    }
     store.fetchQueue();
-  } catch {
-    store.notify('Failed to load queue', 'error');
+  } catch (e: unknown) {
+    const msg = (e as { response?: { data?: { error?: string; message?: string } } })?.response?.data?.error
+      || (e as { response?: { data?: { error?: string; message?: string } } })?.response?.data?.message;
+    store.notify(msg || 'Failed to load queue', 'error');
   } finally {
     busyId.value = null;
   }

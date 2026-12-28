@@ -185,9 +185,8 @@ export function buildFfmpegArgs(
   return args;
 }
 
-function buildFfmpegEnv(useProxy: boolean): NodeJS.ProcessEnv | undefined {
-  if (!useProxy) return undefined;
-  const env: NodeJS.ProcessEnv = { ...process.env };
+export function buildFfmpegEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
   delete env.NO_PROXY;
   delete env.no_proxy;
   delete env.HTTP_PROXY;
@@ -326,10 +325,10 @@ export class AudioPlayer extends EventEmitter {
     );
 
     const ffmpegBin = getFfmpegCommand();
-    const env = buildFfmpegEnv(useProxy);
+    const env = buildFfmpegEnv();
     this.ffmpeg = spawn(ffmpegBin, args, {
       stdio: ["ignore", "pipe", "pipe"],
-      ...(env ? { env } : {}),
+      env,
     });
     const child = this.ffmpeg;
     const diagnostics = collectFfmpegDiagnostics(child.stderr, { usingProxy: useProxy });

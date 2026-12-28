@@ -54,7 +54,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
@@ -81,39 +81,55 @@ interface PlaylistDetail {
   songCount: number;
 }
 
-const kind = (route.meta.kind as string) ?? 'playlist'; // 'playlist' | 'album'
+const kind = computed(() => (route.meta.kind as string) ?? 'playlist'); // 'playlist' | 'album'
+const rawId = computed(() => String(route.params.id ?? ''));
+const platform = computed(() => ((route.query.platform as string) || 'youtube') as Platform);
 
 const playlist = ref<PlaylistDetail | null>(null);
 const songs = ref<Song[]>([]);
 const loading = ref(true);
-const favorited = ref(false);
+const favorited = computed(() => kind.value === 'playlist' && store.isFavorited(rawId.value, platform.value));
+
+let loadSeq = 0;
 
 async function playAll() {
-  const id = route.params.id as string;
-  const platform = ((route.query.platform as string) || 'youtube') as Platform;
-  if (kind === 'album') {
-    await store.playAlbum(id, platform);
+  if (kind.value === 'album') {
+    await store.playAlbum(rawId.value, platform.value);
   } else {
-    await store.playPlaylist(id, platform);
+    await store.playPlaylist(rawId.value, platform.value);
   }
 }
 
-onMounted(async () => {
-  const id = encodeURIComponent(route.params.id as string);
-  const platform = (route.query.platform as string) || 'youtube';
+async function loadCollection() {
+  const seq = ++loadSeq;
+  const id = rawId.value;
+  const encodedId = encodeURIComponent(id);
+  const plat = platform.value;
+  const currentKind = kind.value;
 
-  const detailUrl = kind === 'album'
-    ? `/api/music/album/${id}/detail`
-    : `/api/music/playlist/${id}/detail`;
-  const songsUrl = kind === 'album'
-    ? `/api/music/album/${id}`
-    : `/api/music/playlist/${id}`;
+  loading.value = true;
+  playlist.value = null;
+  songs.value = [];
+
+  if (!id) {
+    loading.value = false;
+    return;
+  }
+
+  const detailUrl = currentKind === 'album'
+    ? `/api/music/album/${encodedId}/detail`
+    : `/api/music/playlist/${encodedId}/detail`;
+  const songsUrl = currentKind === 'album'
+    ? `/api/music/album/${encodedId}`
+    : `/api/music/playlist/${encodedId}`;
 
   // allSettled so we still show tracks if the optional detail call 404s.
   const [detailRes, songsRes] = await Promise.allSettled([
-    axios.get(detailUrl, { params: { platform } }),
-    axios.get(songsUrl, { params: { platform } }),
+    axios.get(detailUrl, { params: { platform: plat } }),
+    axios.get(songsUrl, { params: { platform: plat } }),
   ]);
+
+  if (seq !== loadSeq) return;
 
   const detail = detailRes.status === 'fulfilled' ? detailRes.value.data?.playlist : null;
   const songList = songsRes.status === 'fulfilled' ? (songsRes.value.data?.songs ?? []) : [];
@@ -121,7 +137,7 @@ onMounted(async () => {
   if (detail) {
     playlist.value = detail;
   } else if (songList.length > 0) {
-    const fallbackName = kind === 'album'
+    const fallbackName = currentKind === 'album'
       ? (songList[0]?.album || 'Album')
       : 'Playlist';
     playlist.value = {
@@ -138,33 +154,29 @@ onMounted(async () => {
     }
   }
   songs.value = songList;
-
-  // Check favorite status after songs are resolved
-  if (kind === 'playlist') {
-    favorited.value = store.isFavorited(id, platform);
-  }
-
   loading.value = false;
-});
+}
+
+watch([rawId, platform, kind], () => {
+  void loadCollection();
+}, { immediate: true });
 
 async function toggleFavorite() {
-  const id = route.params.id as string;
-  const platform = (route.query.platform as string) || 'youtube';
+  const id = rawId.value;
+  const plat = platform.value;
   if (favorited.value) {
-    const fav = store.favoritedPlaylists.find((f) => f.playlistId === id && f.platform === platform);
+    const fav = store.favoritedPlaylists.find((f) => f.playlistId === id && f.platform === plat);
     if (fav) {
       await store.removeFavorite(fav.id);
-      favorited.value = false;
     }
   } else {
     await store.addFavorite({
-      platform,
+      platform: plat,
       playlistId: id,
       name: playlist.value?.name ?? 'Untitled Playlist',
       coverUrl: playlist.value?.coverUrl ?? '',
       songCount: songs.value.length,
     });
-    favorited.value = true;
   }
 }
 </script>

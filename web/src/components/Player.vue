@@ -3,10 +3,10 @@
     <Queue :open="showQueue" @close="showQueue = false" />
 
     <div class="player-bar frosted-glass">
-      <!-- Progress bar (read-only display; seek interaction gated on transport / canTransport) -->
+      <!-- Progress bar (read-only display; seek interaction gated on transport and known duration) -->
       <div
         class="progress-bar-container"
-        :class="{ 'no-seek': !canTransport }"
+        :class="{ 'no-seek': !canSeek }"
         ref="progressBarRef"
         @click="onProgressClick"
         @mousemove="onProgressHover"
@@ -108,6 +108,7 @@ const canModeCtl = computed(() => store.canUsePlayback('player.control') || gues
 const store = usePlayerStore();
 const activeBot = computed(() => store.activeBot);
 const currentSong = computed(() => store.currentSong);
+const canSeek = computed(() => canTransport.value && (currentSong.value?.duration ?? 0) > 0);
 const showBotBadge = computed(() => store.bots.length > 1);
 
 function toggleLyrics() {
@@ -153,22 +154,33 @@ function updateProgress() {
 }
 
 async function onProgressClick(e: MouseEvent) {
-  if (!canTransport.value) return; // seek gated on transport (canTransport)
+  if (!canSeek.value) return; // seek gated on transport (canTransport) and finite duration
   const bar = progressBarRef.value;
   if (!bar) return;
   const rect = bar.getBoundingClientRect();
+  if (rect.width <= 0) return;
   const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
   const duration = currentSong.value?.duration ?? 0;
+  if (duration <= 0) return;
   const seekTime = ratio * duration;
   await store.seek(seekTime);
 }
 
 function onProgressHover(e: MouseEvent) {
+  if (!canSeek.value) {
+    progressTooltipVisible.value = false;
+    return;
+  }
   const bar = progressBarRef.value;
   if (!bar) return;
   const rect = bar.getBoundingClientRect();
+  if (rect.width <= 0) return;
   const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
   const duration = currentSong.value?.duration ?? 0;
+  if (duration <= 0) {
+    progressTooltipVisible.value = false;
+    return;
+  }
   progressTooltipVisible.value = true;
   progressTooltipX.value = e.clientX - rect.left;
   progressTooltipTime.value = formatTime(ratio * duration);

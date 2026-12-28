@@ -1877,3 +1877,123 @@ describe("BotInstance Medium bug fixes (#10, #13, #17, #21, #22)", () => {
     expect(playSingleSong).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("BotInstance Low / Edge Case fixes (#27, #28, #34)", () => {
+  it("#27: _startJellyfinReportPoller stops ticking when lifecycleGeneration advances", () => {
+    vi.useFakeTimers();
+    try {
+      const reporter = { onTick: vi.fn(), onStop: vi.fn(), onTrackStart: vi.fn() };
+      const ctx: any = {
+        connected: true,
+        lifecycleGeneration: 1,
+        jellyfinReporter: reporter,
+        queue: { current: () => ({ id: "jf1", platform: "jellyfin" }) },
+        player: { getState: () => "playing", getElapsed: () => 42 },
+      };
+      (BotInstance.prototype as any)._startJellyfinReportPoller.call(ctx);
+
+      vi.advanceTimersByTime(10_000);
+      expect(reporter.onTick).toHaveBeenCalledTimes(1);
+
+      // Simulate disconnect + reconnect advancing lifecycleGeneration while connected becomes true again
+      ctx.lifecycleGeneration = 2;
+      vi.advanceTimersByTime(30_000);
+      expect(reporter.onTick).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("#28: !load rejects when bot is disconnected and surfaces resolveAndPlay failures", async () => {
+    const offlineCtx: any = {
+      connected: false,
+      requesterNameFromMessage: () => undefined,
+    };
+    await expect(
+      BotInstance.prototype.executeCommand.call(offlineCtx, parseCommand("!load night", "!")!),
+    ).rejects.toThrow("Bot is not connected to TeamSpeak.");
+
+    // loadSavedQueue returns failure string when first track cannot start
+    const db = createDatabase(":memory:");
+    db.saveQueue(SHARED_QUEUE_OWNER, "night", [
+      { id: "s1", name: "Broken Track", artist: "Art", album: "", duration: 100, coverUrl: "", platform: "youtube" },
+    ]);
+    const queue = new PlayQueue();
+    const ctx: any = {
+      config: { savedQueuesEnabled: true, commandPrefix: "!" },
+      database: db,
+      queue,
+      player: {
+        stop: vi.fn(),
+        resetFailures: vi.fn(),
+        getState: () => "idle",
+      },
+      withRequester,
+      sweepLocalAudio: vi.fn(),
+      resolveAndPlay: vi.fn(async (_song: any, onFailure?: (f: any) => void) => {
+        onFailure?.({ message: "Video unavailable" });
+        return false;
+      }),
+      emit: vi.fn(),
+      savedQueuesGuard,
+      loadSavedQueueUnlocked: (BotInstance.prototype as any).loadSavedQueueUnlocked,
+    };
+
+    const reply = await cmdLoadQueue.call(ctx, parseCommand("!load night", "!")!);
+    expect(reply).toContain("failed to start playback");
+    expect(reply).toContain("Broken Track");
+    expect(reply).toContain("Video unavailable");
+    db.close();
+  });
+
+  it("#34: updateIdleTimeout reschedules an active idleTimer shorter, immediately when overdue, or longer", () => {
+    vi.useFakeTimers();
+    try {
+      const disconnect = vi.fn();
+      const ctx: any = {
+        connected: true,
+        lifecycleGeneration: 1,
+        config: { idleTimeoutMinutes: 30 },
+        idleTimer: null,
+        idleTimerStartedAt: null,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+        disconnect,
+        _scheduleIdleCheck: (BotInstance.prototype as any)._scheduleIdleCheck,
+        _cancelIdleTimer: (BotInstance.prototype as any)._cancelIdleTimer,
+        updateIdleTimeout: BotInstance.prototype.updateIdleTimeout,
+      };
+
+      // Start 30-minute countdown
+      ctx._scheduleIdleCheck();
+      // Advance 2 minutes, then shorten timeout to 5 minutes -> should fire in 3 more minutes
+      vi.advanceTimersByTime(2 * 60_000);
+      ctx.updateIdleTimeout(5);
+      vi.advanceTimersByTime(2 * 60_000 + 59_000);
+      expect(disconnect).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1_000);
+      expect(disconnect).toHaveBeenCalledTimes(1);
+
+      // Reset and test shortening past already-elapsed time -> immediate disconnect
+      disconnect.mockClear();
+      ctx.config.idleTimeoutMinutes = 30;
+      ctx._scheduleIdleCheck();
+      vi.advanceTimersByTime(10 * 60_000);
+      ctx.updateIdleTimeout(5);
+      expect(disconnect).toHaveBeenCalledTimes(1);
+      expect(ctx.idleTimer).toBeNull();
+
+      // Reset and test extending an active countdown
+      disconnect.mockClear();
+      ctx.config.idleTimeoutMinutes = 5;
+      ctx._scheduleIdleCheck();
+      vi.advanceTimersByTime(4 * 60_000);
+      ctx.updateIdleTimeout(10);
+      vi.advanceTimersByTime(5 * 60_000); // 9 min total < 10 min
+      expect(disconnect).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(60_000); // 10 min total
+      expect(disconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

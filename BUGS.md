@@ -163,68 +163,68 @@ This document captures a read-only, full-codebase logical bug audit of `ts-music
 
 ## Low / Edge Cases (11)
 
-- [ ] **24. Desktop Player progress bar allows seeking on live streams (`duration === 0`)**
+- [x] **24. Desktop Player progress bar allows seeking on live streams (`duration === 0`)**
   - **Location:** [web/src/components/Player.vue](web/src/components/Player.vue#L9), [web/src/components/Player.vue](web/src/components/Player.vue#L155-L164)
   - **Root cause:** Unlike mobile (`App.vue#L213`), desktop `Player.vue` does not guard clicks with `duration > 0`, sending `seek(0)` and restarting FFmpeg.
   - **Impact:** Clicking the progress bar on a live stream interrupts and restarts playback.
   - **Suggested fix:** Guard progress bar click/seek with `duration > 0` to match mobile behavior.
 
-- [ ] **25. URL-encoding mismatch in `Playlist.vue` favorite check & missing route watcher**
+- [x] **25. URL-encoding mismatch in `Playlist.vue` favorite check & missing route watcher**
   - **Location:** [web/src/views/Playlist.vue](web/src/views/Playlist.vue#L101-L169)
   - **Root cause:** `onMounted` passes `encodeURIComponent(id)` to `store.isFavorited()` and fallback `playlist.value.id`, while `toggleFavorite()` stores raw `route.params.id`. The component also lacks a watcher when navigating directly between playlists.
   - **Impact:** Playlists whose IDs need URL encoding never show as favorited, and route-to-route navigation leaves stale content.
   - **Suggested fix:** Use raw `route.params.id` consistently for state/favorites (encode only for request URLs), and watch `route.params.id`, `route.query.platform`, and `route.meta.kind`.
 
-- [ ] **26. Plain-text Jellyfin lyrics missing `synced: false` lock Lyrics view to last line**
-  - **Location:** [src/music/jellyfin.ts](src/music/jellyfin.ts#L154-L161), [web/src/views/Lyrics.vue](web/src/views/Lyrics.vue#L76)
+- [x] **26. Plain-text Jellyfin lyrics missing `synced: false` lock Lyrics view to last line**
+  - **Location:** [src/music/jellyfin.ts](src/music/jellyfin.ts#L186-L199), [web/src/views/Lyrics.vue](web/src/views/Lyrics.vue#L76)
   - **Root cause:** When Jellyfin lyrics entries lack `Start` ticks, `mapJellyfinLyrics()` leaves `synced` undefined with `time: 0`. `Lyrics.vue` treats them as timed and jumps to the last matching line.
   - **Impact:** Unsynced Jellyfin lyrics render improperly and stick on the final line.
   - **Suggested fix:** Set `synced: false` when entries lack `Start` ticks, matching `SubsonicProvider.plainLyrics`.
 
-- [ ] **27. `_startJellyfinReportPoller()` lacks `lifecycleGeneration` guard**
-  - **Location:** [src/bot/instance.ts](src/bot/instance.ts#L856-L871)
+- [x] **27. `_startJellyfinReportPoller()` lacks `lifecycleGeneration` guard**
+  - **Location:** [src/bot/instance.ts](src/bot/instance.ts#L872-L889)
   - **Root cause:** The polling timer loop does not check `lifecycleGeneration`, so a fast reconnect within 10 seconds can spawn overlapping pollers.
   - **Impact:** Duplicate Jellyfin progress reports may be sent after rapid reconnects.
   - **Suggested fix:** Capture `generation = this.lifecycleGeneration` and stop polling if the generation changes.
 
-- [ ] **28. `!load` missing from `AUDIO_COMMANDS`, ignores `resolveAndPlay` failures, and REST saved-queue load skips `isConnected()` check**
-  - **Location:** [src/bot/instance.ts](src/bot/instance.ts#L1139-L1153), [src/bot/instance.ts](src/bot/instance.ts#L1732-L1760), [src/web/api/saved-queues.ts](src/web/api/saved-queues.ts#L113-L115)
+- [x] **28. `!load` missing from `AUDIO_COMMANDS`, ignores `resolveAndPlay` failures, and REST saved-queue load skips `isConnected()` check**
+  - **Location:** [src/bot/instance.ts](src/bot/instance.ts#L1155-L1170), [src/bot/instance.ts](src/bot/instance.ts#L1808-L1844), [src/web/api/saved-queues.ts](src/web/api/saved-queues.ts#L108-L125)
   - **Root cause:** `!load` is omitted from `AUDIO_COMMANDS`, `cmdLoadQueue()` discards failures returned by `resolveAndPlay()`, and the REST load route does not verify `bot.isConnected()` before loading and attempting playback.
   - **Impact:** Saved-queue loads behave inconsistently when disconnected or when the first track cannot be resolved.
   - **Suggested fix:** Add `load` to `AUDIO_COMMANDS`, surface `resolveAndPlay()` failure messages, and guard the REST route with `bot.isConnected()`.
 
-- [ ] **29. Dead store action `playById()` targets nonexistent `/api/player/:botId/play-by-id`**
-  - **Location:** [web/src/stores/player.ts](web/src/stores/player.ts#L407-L412)
+- [x] **29. Dead store action `playById()` targets nonexistent `/api/player/:botId/play-by-id`**
+  - **Location:** [web/src/stores/player.ts](web/src/stores/player.ts)
   - **Root cause:** `playById()` posts to an endpoint that does not exist on the backend (currently unreferenced by views/components).
   - **Impact:** Dead code that throws 404 if called.
   - **Suggested fix:** Remove the unused action or wire it to a valid endpoint.
 
-- [ ] **30. `GET /api/bot/:id/config` exposes `serverPassword` and `channelPassword` in plaintext**
-  - **Location:** [src/web/api/bot.ts](web/src/web/api/bot.ts#L518-L525)
+- [x] **30. `GET /api/bot/:id/config` exposes `serverPassword` and `channelPassword` in plaintext**
+  - **Location:** [src/web/api/bot.ts](src/web/api/bot.ts#L513-L534), [src/bot/manager.ts](src/bot/manager.ts#L240-L320), [web/src/views/Settings.vue](web/src/views/Settings.vue)
   - **Root cause:** `ts6ApiKey` is masked (`hasTs6ApiKey`), while `serverPassword` and `channelPassword` are returned directly in the response body.
   - **Impact:** Bot passwords are exposed to anyone with `bot.manage` access viewing config responses.
-  - **Suggested fix:** Mask both fields with `hasServerPassword` / `hasChannelPassword` like `ts6ApiKey`, and preserve existing stored secrets on update when left blank.
+  - **Suggested fix:** Mask both fields with `hasServerPassword` / `hasChannelPassword` like `ts6ApiKey`, preserve existing stored secrets on update when left blank, and support explicit clearing.
 
-- [ ] **31. Ambient `HTTP_PROXY` / `HTTPS_PROXY` env vars leak into `yt-dlp` and `FFmpeg` when in-app proxy is off or targeting loopback**
-  - **Location:** [src/music/ytdlp.ts](src/music/ytdlp.ts#L326), [src/audio/player.ts](src/audio/player.ts#L188-L200)
+- [x] **31. Ambient `HTTP_PROXY` / `HTTPS_PROXY` env vars leak into `yt-dlp` and `FFmpeg` when in-app proxy is off or targeting loopback**
+  - **Location:** [src/music/ytdlp.ts](src/music/ytdlp.ts#L356-L357), [src/audio/player.ts](src/audio/player.ts#L188-L200)
   - **Root cause:** Ambient proxy environment variables are only stripped when the in-app proxy is enabled and applied; when disabled or bypassed for loopback URLs, shell proxy variables remain inherited.
   - **Impact:** System proxy settings can unexpectedly route or break `yt-dlp` and local FFmpeg playback.
-  - **Suggested fix:** Explicitly strip ambient proxy env vars (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and lowercase variants) whenever the in-app proxy is disabled or bypassed for loopback URLs.
+  - **Suggested fix:** Explicitly strip ambient proxy env vars (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and lowercase variants) whenever the in-app proxy is disabled or bypassed for loopback URLs.
 
-- [ ] **32. Mutating `/api/session` endpoints sit before `csrfOriginCheck`**
-  - **Location:** [src/web/server.ts](src/web/server.ts#L122-L127)
+- [x] **32. Mutating `/api/session` endpoints sit before `csrfOriginCheck`**
+  - **Location:** [src/web/server.ts](src/web/server.ts#L117-L130)
   - **Root cause:** Mutating routes such as `change-password`, `preferences`, `logout`, and `guest` are mounted before the `csrfOriginCheck` middleware.
   - **Impact:** Defense-in-depth gap (currently mitigated on modern browsers by `SameSite=Lax`).
   - **Suggested fix:** Apply `csrfOriginCheck` to mutating `/api/session/*` endpoints.
 
-- [ ] **33. Config migration with legacy `enabledProviders: ["netease", "qq"]` strips array to `[]`**
-  - **Location:** [src/data/config.ts](src/data/config.ts#L394-L398)
+- [x] **33. Config migration with legacy `enabledProviders: ["netease", "qq"]` strips array to `[]`**
+  - **Location:** [src/data/config.ts](src/data/config.ts#L394-L406)
   - **Root cause:** Filtering out removed China-specific provider names leaves an empty array `[]` without falling back to the global defaults.
   - **Impact:** Upgrading an older `config.json` disables all providers while `defaultPlatform()` falls back to `"youtube"`, yielding `"Source youtube is disabled"`.
-  - **Suggested fix:** Fall back to `["youtube", "soundcloud", "stream", "local"]` when filtering legacy provider names produces an empty array.
+  - **Suggested fix:** Fall back to `defaults.enabledProviders` (`["youtube", "soundcloud", "stream"]`, while `local` remains gated separately via `localAudioEnabled`) when filtering non-empty legacy provider names produces an empty array.
 
-- [ ] **34. Shortening `idleTimeout` does not reschedule an already-running idle timer**
-  - **Location:** [src/bot/instance.ts](src/bot/instance.ts#L786-L789), [src/bot/instance.ts](src/bot/instance.ts#L874)
+- [x] **34. Shortening `idleTimeout` does not reschedule an already-running idle timer**
+  - **Location:** [src/bot/instance.ts](src/bot/instance.ts#L801-L835), [src/bot/instance.ts](src/bot/instance.ts#L920-L945)
   - **Root cause:** `updateIdleTimeout()` updates the stored duration without cancelling and rescheduling an active `idleTimer`.
   - **Impact:** Reducing the idle timeout (e.g., from 30 minutes to 5 minutes) does not take effect until the original 30-minute timer expires.
   - **Suggested fix:** Track the timer start timestamp and reschedule active `idleTimer` with the remaining duration (or trigger immediately if elapsed >= new timeout).

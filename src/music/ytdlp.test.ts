@@ -295,4 +295,46 @@ describe("YtDlpRunner error classification", () => {
       failure: { code: "proxy_error" },
     });
   });
+
+  it("strips ambient HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY env vars even when in-app proxy is disabled (#31)", async () => {
+    const exec = vi.fn<YtDlpExecFn>().mockResolvedValueOnce({ stdout: "ok\n", stderr: "" });
+    const runner = new YtDlpRunner({
+      platform: "linux",
+      existsSync: () => false,
+      exec,
+      getProxyUrl: () => null,
+    });
+
+    const saved = {
+      HTTP_PROXY: process.env.HTTP_PROXY,
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+      ALL_PROXY: process.env.ALL_PROXY,
+      NO_PROXY: process.env.NO_PROXY,
+      http_proxy: process.env.http_proxy,
+      https_proxy: process.env.https_proxy,
+    };
+    process.env.HTTP_PROXY = "http://ambient:8080";
+    process.env.HTTPS_PROXY = "http://ambient:8443";
+    process.env.ALL_PROXY = "socks5://ambient:1080";
+    process.env.NO_PROXY = "localhost";
+    process.env.http_proxy = "http://ambient-lower:8080";
+    process.env.https_proxy = "http://ambient-lower:8443";
+    try {
+      await runner.run(["--get-url", "https://example.com/song"]);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+
+    const [, passedArgs, passedOpts] = exec.mock.calls[0];
+    expect(passedArgs).not.toContain("--proxy");
+    expect(passedOpts.env.HTTP_PROXY).toBeUndefined();
+    expect(passedOpts.env.HTTPS_PROXY).toBeUndefined();
+    expect(passedOpts.env.ALL_PROXY).toBeUndefined();
+    expect(passedOpts.env.NO_PROXY).toBeUndefined();
+    expect(passedOpts.env.http_proxy).toBeUndefined();
+    expect(passedOpts.env.https_proxy).toBeUndefined();
+  });
 });

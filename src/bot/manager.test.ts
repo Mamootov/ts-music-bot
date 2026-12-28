@@ -212,4 +212,68 @@ describe("BotManager — per-bot allow-list persistence and live updates", () =>
     expect(saved?.name).toBe("Renamed Mid-Connect");
     manager.shutdown();
   });
+
+  it("updateBot preserves stored passwords when omitted/blank and clears them only on explicit clear flags (#30)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tsmusicbot-secret-update-"));
+    dirs.push(dir);
+    const configPath = join(dir, "config.json");
+    const config = getDefaultConfig();
+    saveConfig(configPath, config);
+    db = createDatabase(":memory:");
+    const permissions = createPermissionStore(db.db);
+
+    const manager = new BotManager({
+      youtubeProvider: { platform: "youtube" } as unknown as MusicProvider,
+      database: db,
+      config,
+      logger: stubLogger,
+      avatarStore: { read: () => null } as unknown as AvatarStore,
+      permissions,
+      configPath,
+    });
+
+    const created = await manager.createBot({
+      name: "Secret Bot",
+      serverAddress: "127.0.0.1",
+      serverPort: 9987,
+      nickname: "SecretBot",
+      defaultChannel: "VIP",
+      channelPassword: "chan-secret",
+      serverPassword: "srv-secret",
+      ts6ApiKey: "ts6-secret",
+    });
+
+    // Blank/omitted password fields preserve existing stored secrets without triggering spurious changes
+    const keepResult = manager.updateBot(created.id, {
+      name: "Renamed Bot",
+      channelPassword: "",
+      serverPassword: "",
+      ts6ApiKey: "",
+    });
+    expect(keepResult.channelChanged).toBe(false);
+    expect(keepResult.reconnectRequired).toBe(false);
+    expect(keepResult.channelPassword).toBe("chan-secret");
+    expect(manager.getBotConfig(created.id)).toMatchObject({
+      name: "Renamed Bot",
+      channelPassword: "chan-secret",
+      serverPassword: "srv-secret",
+      ts6ApiKey: "ts6-secret",
+    });
+
+    // Explicit clear flags clear stored secrets and mark channelChanged/reconnectRequired accurately
+    const clearResult = manager.updateBot(created.id, {
+      clearChannelPassword: true,
+      clearServerPassword: true,
+      clearTs6ApiKey: true,
+    });
+    expect(clearResult.channelChanged).toBe(true);
+    expect(clearResult.reconnectRequired).toBe(true);
+    expect(clearResult.channelPassword).toBe("");
+    expect(manager.getBotConfig(created.id)).toMatchObject({
+      channelPassword: "",
+      serverPassword: "",
+      ts6ApiKey: "",
+    });
+    manager.shutdown();
+  });
 });

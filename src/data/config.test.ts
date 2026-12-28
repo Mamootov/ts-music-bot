@@ -161,6 +161,21 @@ describe("config", () => {
     expect("spotify" in config).toBe(false);
   });
 
+  it("falls back to default global enabledProviders when legacy config contains only removed China providers (#33)", () => {
+    const legacyPath = join(makeTmpDir(), "legacy-providers.json");
+    writeFileSync(
+      legacyPath,
+      JSON.stringify({ enabledProviders: ["netease", "qq", "bilibili", "kugou"] }),
+    );
+    const migrated = loadConfig(legacyPath);
+    expect(migrated.enabledProviders).toEqual(["youtube", "soundcloud", "stream"]);
+
+    // Explicit empty array stays empty (intentional disable-all)
+    const emptyPath = join(makeTmpDir(), "empty-providers.json");
+    writeFileSync(emptyPath, JSON.stringify({ enabledProviders: [] }));
+    expect(loadConfig(emptyPath).enabledProviders).toEqual([]);
+  });
+
   it("defaults proxy to disabled HTTP proxy and sanitizes malformed proxy fields", () => {
     const defaults = getDefaultConfig();
     expect(defaults.proxy).toEqual({

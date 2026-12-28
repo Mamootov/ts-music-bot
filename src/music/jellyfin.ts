@@ -179,15 +179,23 @@ export function mapJellyfinPlaylist(item: JellyfinItem, coverUrl: string): Playl
 
 /**
  * Map `GET /Audio/{id}/Lyrics` → the bot's synced-lyric format. `Start` is in
- * ticks; entries without Start (plain-text lyrics) collapse to time 0 so the
- * lyric view still renders them, just without sync. Translation stays empty —
- * Jellyfin has no translated-lyrics concept.
+ * ticks; when none of the entries have a timestamp (plain-text lyrics), every
+ * line is marked `synced: false` in its original order so the UI renders plain
+ * scrolling text instead of a synced scroller pinned at 0:00. Translation stays
+ * empty — Jellyfin has no translated-lyrics concept.
  */
 export function mapJellyfinLyrics(payload: unknown): LyricLine[] {
   const lyrics = (payload as { Lyrics?: { Text?: string; Start?: number }[] })?.Lyrics;
   if (!Array.isArray(lyrics)) return [];
-  return lyrics
-    .filter((l) => typeof l?.Text === "string" && l.Text.trim() !== "")
+  const filtered = lyrics.filter((l) => typeof l?.Text === "string" && l.Text.trim() !== "");
+  if (filtered.length === 0) return [];
+  const hasTimestamps = filtered.some(
+    (l) => typeof l.Start === "number" && Number.isFinite(l.Start),
+  );
+  if (!hasTimestamps) {
+    return filtered.map((l) => ({ time: 0, text: l.Text!.trim(), synced: false }));
+  }
+  return filtered
     .map((l) => ({ time: ticksToSeconds(l.Start), text: l.Text!.trim() }))
     .sort((a, b) => a.time - b.time);
 }

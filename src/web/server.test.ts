@@ -35,9 +35,18 @@ function reservePort(): Promise<{ server: net.Server; port: number }> {
 function httpRequest(
   port: number,
   path: string,
-  opts: { method?: string; cookie?: string } = {},
+  opts: { method?: string; cookie?: string; origin?: string | null; body?: unknown } = {},
 ): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
+    const payload = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
+    const originHeader =
+      opts.origin === null
+        ? {}
+        : opts.origin !== undefined
+          ? { Origin: opts.origin }
+          : opts.method && opts.method !== "GET"
+            ? { Origin: `http://127.0.0.1:${port}` }
+            : {};
     const req = http.request(
       {
         host: "127.0.0.1",
@@ -46,7 +55,10 @@ function httpRequest(
         method: opts.method ?? "GET",
         headers: {
           ...(opts.cookie ? { Cookie: opts.cookie } : {}),
-          ...(opts.method && opts.method !== "GET" ? { Origin: `http://127.0.0.1:${port}` } : {}),
+          ...originHeader,
+          ...(payload !== undefined
+            ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) }
+            : {}),
         },
       },
       (res) => {
@@ -58,6 +70,7 @@ function httpRequest(
       },
     );
     req.on("error", reject);
+    if (payload !== undefined) req.write(payload);
     req.end();
   });
 }
@@ -208,5 +221,56 @@ describe("WebServer localhost binding, health, EADDRINUSE, and pruned routes (T0
     } finally {
       await new Promise<void>((r) => blocker.server.close(() => r()));
     }
+  });
+
+  it("enforces csrfOriginCheck on mutating /api/session endpoints while allowing safe GETs and same-origin requests (#32)", async () => {
+    const reserved = await reservePort();
+    const port = reserved.port;
+    await new Promise<void>((r) => reserved.server.close(() => r()));
+
+    webServer = createWebServer({
+      host: "127.0.0.1",
+      port,
+      botManager: makeMockManager(),
+      youtubeProvider: makeMockProvider(),
+      database: db,
+      config,
+      configPath,
+      logger: pino({ level: "silent" }),
+      avatarStore: createAvatarStore(tmpDir),
+    });
+    await webServer.start();
+
+    // Safe GET session routes work without Origin
+    expect((await httpRequest(port, "/api/session/needs-setup")).status).toBe(200);
+    expect((await httpRequest(port, "/api/session/me", { cookie: adminCookie })).status).toBe(200);
+
+    // Cross-origin and missing-origin mutating session requests are rejected with 403
+    for (const reqSpec of [
+      { method: "POST", path: "/api/session/logout", origin: "https://evil.example" },
+      { method: "POST", path: "/api/session/logout", origin: null },
+      { method: "PUT", path: "/api/session/preferences", origin: "https://evil.example", body: { accentColor: "#112233" } },
+      { method: "POST", path: "/api/session/change-password", origin: "https://evil.example", body: { oldPassword: "pw-admin-123", newPassword: "new-password-123" } },
+      { method: "POST", path: "/api/session/guest", origin: "https://evil.example" },
+    ]) {
+      const res = await httpRequest(port, reqSpec.path, {
+        method: reqSpec.method,
+        cookie: adminCookie,
+        origin: reqSpec.origin,
+        body: reqSpec.body,
+      });
+      expect(res.status, `${reqSpec.method} ${reqSpec.path} origin=${reqSpec.origin}`).toBe(403);
+      expect(JSON.parse(res.body)).toEqual({ error: "bad origin" });
+    }
+
+    // Same-origin mutating session request succeeds
+    const sameOriginPref = await httpRequest(port, "/api/session/preferences", {
+      method: "PUT",
+      cookie: adminCookie,
+      origin: `http://127.0.0.1:${port}`,
+      body: { accentColor: "#112233" },
+    });
+    expect(sameOriginPref.status).toBe(200);
+    expect(JSON.parse(sameOriginPref.body)).toEqual({ accentColor: "#112233" });
   });
 });

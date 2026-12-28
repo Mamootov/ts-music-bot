@@ -16,13 +16,18 @@ const song = (id: string) => ({
   duration: 1,
 });
 
-function mount(enabled: boolean, opts: { queue?: unknown[] } = {}) {
+function mount(
+  enabled: boolean,
+  opts: { queue?: unknown[]; connected?: boolean; loadResult?: string | undefined } = {},
+) {
   const db = createDatabase(":memory:");
   const loads: Array<{ songs: unknown[]; mode: string; by?: string }> = [];
   const bot = {
+    isConnected: () => opts.connected ?? true,
     getQueueManager: () => ({ list: () => opts.queue ?? [song("a"), song("b")] }),
     loadSavedQueue: async (songs: unknown[], mode: string, by?: string) => {
       loads.push({ songs, mode, by });
+      return opts.loadResult;
     },
   };
   const botManager = { getBot: (_id: string) => bot } as unknown as BotManager;
@@ -118,5 +123,29 @@ describe("saved-queues router", () => {
     expect((await request(app).delete(`/api/saved-queues/${theirs.id}`)).status).toBe(404);
     expect((await request(app).delete(`/api/saved-queues/${mine.id}`)).status).toBe(200);
     expect(db.getSavedQueue(mine.id)).toBeNull();
+  });
+
+  it("returns 409 when loading into a disconnected bot and surfaces playback start failures (#28)", async () => {
+    const offline = mount(true, { connected: false });
+    const saved1 = offline.db.saveQueue("u1", "mine", [song("a")]);
+    const offlineRes = await request(offline.app)
+      .post(`/api/saved-queues/${saved1.id}/load`)
+      .send({ botId: "b", mode: "replace" });
+    expect(offlineRes.status).toBe(409);
+    expect(offlineRes.body.error).toContain("not connected");
+    expect(offline.loads).toHaveLength(0);
+
+    const failing = mount(true, { loadResult: "Cannot play: a — Source youtube is disabled." });
+    const saved2 = failing.db.saveQueue("u1", "mine", [song("a")]);
+    const failRes = await request(failing.app)
+      .post(`/api/saved-queues/${saved2.id}/load`)
+      .send({ botId: "b", mode: "replace" });
+    expect(failRes.status).toBe(200);
+    expect(failRes.body).toMatchObject({
+      ok: false,
+      loaded: 1,
+      mode: "replace",
+      message: "Cannot play: a — Source youtube is disabled.",
+    });
   });
 });
