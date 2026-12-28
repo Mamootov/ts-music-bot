@@ -25,7 +25,7 @@
         v-for="(song, i) in botQueue"
         :key="`${song.id}-${i}`"
         class="queue-item"
-        :class="{ active: store.currentSong?.id === song.id }"
+        :class="{ active: isActiveRow(song, i) }"
         @click="onRowClick($event, i)"
         @dblclick="playAtIndex(i)"
       >
@@ -46,7 +46,7 @@
 import { watch, computed } from 'vue';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
-import { usePlayerStore } from '../stores/player.js';
+import { usePlayerStore, type Song } from '../stores/player.js';
 import { useSession } from '../composables/useSession.js';
 import CoverArt from './CoverArt.vue';
 
@@ -62,10 +62,21 @@ const store = usePlayerStore();
 const { guestCan } = useSession();
 const botQueue = computed(() => store.queue);
 
-// Fetch queue when panel opens
-watch(() => props.open, (isOpen) => {
-  if (isOpen) store.fetchQueue();
-});
+function isActiveRow(song: Song, index: number): boolean {
+  const currentIdx = store.activeBot?.currentIndex;
+  if (typeof currentIdx === 'number' && currentIdx >= 0) {
+    return currentIdx === index;
+  }
+  return store.currentSong?.id === song.id;
+}
+
+// Fetch queue when panel opens or active bot changes while open
+watch(
+  [() => props.open, () => store.activeBotId],
+  ([isOpen]) => {
+    if (isOpen) void store.fetchQueue();
+  },
+);
 
 async function playAtIndex(index: number) {
   if (!store.canUsePlayback('player.control')) return;
@@ -93,8 +104,8 @@ async function removeSong(index: number) {
   try {
     await axios.delete(`/api/player/${store.activeBotId}/queue/${index + 1}`);
     await store.fetchQueue();
-  } catch {
-    // Ignore
+  } catch (e: any) {
+    store.notify(e?.response?.data?.error || 'Failed to remove track from queue', 'error');
   }
 }
 
@@ -104,8 +115,8 @@ async function clearAndStop() {
   try {
     await axios.post(`/api/player/${botId}/clear`);
     await store.fetchQueueForBot(botId);
-  } catch {
-    // Ignore
+  } catch (e: any) {
+    store.notify(e?.response?.data?.error || 'Failed to clear queue', 'error');
   }
 }
 </script>

@@ -69,91 +69,91 @@ This document captures a read-only, full-codebase logical bug audit of `ts-music
 
 ## Medium (15)
 
-- [ ] **9. Adding tracks from WebUI while playing does not emit `stateChange` (stale Queue UI & lost persistence)**
+- [x] **9. Adding tracks from WebUI while playing does not emit `stateChange` (stale Queue UI & lost persistence)**
   - **Location:** [src/web/api/player.ts](src/web/api/player.ts#L503-L522), [src/web/api/player.ts](src/web/api/player.ts#L567-L613), [web/src/stores/player.ts](web/src/stores/player.ts#L448-L452)
   - **Root cause:** `play-next-song`, `add-song`, and `add-by-id` return without calling `bot.emit("stateChange")` when `wasIdle === false`, and `store.addSong()` does not call `fetchQueue()`.
   - **Impact:** The Queue panel and other connected tabs do not show newly added tracks, and live-queue persistence misses them.
   - **Suggested fix:** Call `bot.emit("stateChange")` after queue mutations in all three routes (and refresh queue on the client if needed).
 
-- [ ] **10. `!stop` leaves WebUI stuck showing `paused: true` and breaks `!add` for ~180ms**
+- [x] **10. `!stop` leaves WebUI stuck showing `paused: true` and breaks `!add` for ~180ms**
   - **Location:** [src/bot/instance.ts](src/bot/instance.ts#L1845-L1860), [src/audio/player.ts](src/audio/player.ts#L386-L399), [src/audio/player.ts](src/audio/player.ts#L495-L498)
   - **Root cause:** `stopWithFade()` enters `"paused"` state for 9 frames (~180ms), then `cmdStop()` immediately emits `stateChange` (`paused: true, playing: false`). When `stopAfterPauseTail` later calls `this.stop()` to enter `"idle"`, no `stateChange` event is emitted. Any `!add` during that 180ms window sees `wasIdle === false` and never starts playback.
   - **Impact:** UI stays stuck showing "Paused" after Stop; rapid `!stop` followed by `!add` stalls silently.
   - **Suggested fix:** Emit an `"idle"`/`"stopped"` event from `AudioPlayer.stop()` when `stopAfterPauseTail` finishes and forward it to `bot.emit("stateChange")`; treat stopping fade state as idle (or cancel the fade immediately when starting a new track).
 
-- [ ] **11. Bot avatar cover download bypasses `ProxyRuntime` and blocks track changes for 8s**
+- [x] **11. Bot avatar cover download bypasses `ProxyRuntime` and blocks track changes for 8s**
   - **Location:** [src/bot/profile.ts](src/bot/profile.ts#L139-L152), [src/bot/profile.ts](src/bot/profile.ts#L599-L611)
   - **Root cause:** `downloadImage()` calls raw `axios.get(url, { timeout: 8000 })` instead of `ProxyRuntime.fetchWithProxy()`.
   - **Impact:** On networks where YouTube/SoundCloud thumbnail CDNs are blocked, every track transition blocks `onSongChange` for 8 seconds before updating nickname/description/channel description, and cover avatars always fail.
   - **Suggested fix:** Route `downloadImage()` through `ProxyRuntime.fetchWithProxy()` when a proxy is configured (preserving the 2 MB size cap) and run avatar uploads asynchronously without blocking text metadata updates.
 
-- [ ] **12. Race condition between `ProxyRuntime.reconfigure()` / `stop()` and in-flight `ensureSocks5Bridge()`**
+- [x] **12. Race condition between `ProxyRuntime.reconfigure()` / `stop()` and in-flight `ensureSocks5Bridge()`**
   - **Location:** [src/net/proxy.ts](src/net/proxy.ts#L545-L554), [src/net/proxy.ts](src/net/proxy.ts#L678-L685), [src/net/proxy.ts](src/net/proxy.ts#L1046-L1071)
   - **Root cause:** If `reconfigure()` or `stop()` runs while `server.listen()` is still pending, `bridgeServer` is still `null` so nothing is closed. Once `listen` resolves, it assigns the stale server (bound to the old `proxySnapshot`) to `this.bridgeServer` and `this.bridgePort`.
   - **Impact:** A zombie local bridge server stays bound to stale proxy config/credentials after reconfiguration or shutdown.
   - **Suggested fix:** Track a monotonic `bridgeGeneration` counter; if the generation changed by the time `server.listen()` resolves, immediately `server.close()` and return/reject without assigning `this.bridgeServer`.
 
-- [ ] **13. `TS3Client.joinChannel()` swallows all errors**
+- [x] **13. `TS3Client.joinChannel()` swallows all errors**
   - **Location:** [src/ts-protocol/client.ts](src/ts-protocol/client.ts#L461-L510), [src/bot/instance.ts](src/bot/instance.ts#L2148-L2152)
   - **Root cause:** `joinChannel()` catches and logs every failure (channel not found, permission denied, invalid channel password `id=781`) and resolves `void`.
   - **Impact:** `!move <nonexistent>` always replies `"Moved to channel: <nonexistent>"`, and connecting with a wrong `channelPassword` silently stays in the default lobby instead of surfacing `channel_password`.
   - **Suggested fix:** Throw structured errors from `joinChannel()` (including when a channel name is not found) and handle them explicitly in `cmdMove()` and `connect()`.
 
-- [ ] **14. Live/direct streams (`duration === 0`) are killed after 5 seconds of buffering or jitter**
+- [x] **14. Live/direct streams (`duration === 0`) are killed after 5 seconds of buffering or jitter**
   - **Location:** [src/audio/player.ts](src/audio/player.ts#L510-L549)
   - **Root cause:** `isNearEnd` evaluates to `true` whenever `currentSongDuration <= 0`. `StreamProvider` sets `duration: 0` for live radio/HLS/direct streams, triggering the 5-second (`MAX_EMPTY_ATTEMPTS = 250`) end-of-track cutoff instead of the 60-second (`MAX_STALL_ATTEMPTS = 3000`) stall watchdog.
   - **Impact:** Live streams and slow proxied HLS/radio URLs prematurely terminate after 5 seconds of startup buffering or brief network hiccups.
   - **Suggested fix:** Only set `isNearEnd = true` when `currentSongDuration > 0 && (currentSongDuration - elapsed) <= 5` (and update `src/audio/player.test.ts` stall expectations accordingly).
 
-- [ ] **15. `POST /:botId/play-now-song` mutates queue before URL resolution**
+- [x] **15. `POST /:botId/play-now-song` mutates queue before URL resolution**
   - **Location:** [src/web/api/player.ts](src/web/api/player.ts#L538-L551)
   - **Root cause:** Unlike `play-song` (`playSingleSong`), `play-now-song` inserts the track and calls `queue.playAt(insertedAt)` before `resolveAndPlay()`.
   - **Impact:** If URL resolution fails, the previous audio keeps playing while `queue.current()` points to the unplayable track, desyncing UI and playback.
   - **Suggested fix:** Resolve the URL first (or roll back queue insertion and `currentIndex` on failure), matching `playSingleSong`.
 
-- [ ] **16. `POST /:botId/add-by-id` rewinds to queue index 0 when idle**
+- [x] **16. `POST /:botId/add-by-id` rewinds to queue index 0 when idle**
   - **Location:** [src/web/api/player.ts](src/web/api/player.ts#L605-L613)
   - **Root cause:** When `player.getState() === "idle"`, the route calls `queue.play()` instead of `queue.playAt(index)`.
   - **Impact:** Adding a track by ID after a queue finishes replays track #1 instead of the newly added track.
   - **Suggested fix:** Call `queue.playAt(index)` (plus emit `stateChange` and handle unplayable errors cleanly).
 
-- [ ] **17. Concurrent `!add` / `!playnext` race & missing `runExclusive` on chat/poke and saved-queue loads**
+- [x] **17. Concurrent `!add` / `!playnext` race & missing `runExclusive` on chat/poke and saved-queue loads**
   - **Location:** [src/bot/instance.ts](src/bot/instance.ts#L1762-L1814), [src/bot/instance.ts](src/bot/instance.ts#L1751-L1757)
   - **Root cause:** While the first `!add` awaits `yt-dlp` (2–5 seconds), `player.getState()` remains `"idle"`. A second concurrent `!add` also sees `wasIdle === true`, calls `queue.playAt(1)`, cancels the first track's playback request, and skips track #1. Chat/poke `executeCommand()` and `saved-queues` loads also bypass `bot.runExclusive()`.
   - **Impact:** Concurrent requests from chat, poke, or WebUI skip tracks or interleave queue mutations.
   - **Suggested fix:** Serialize queue-mutating commands through `bot.runExclusive()` and track a `startingPlayback` flag (or check `playbackRequest !== undefined`) alongside `player.getState() === "idle"`.
 
-- [ ] **18. Flag injection / query mangling in REST `POST /:botId/play` and `/:botId/add`**
+- [x] **18. Flag injection / query mangling in REST `POST /:botId/play` and `/:botId/add`**
   - **Location:** [src/web/api/player.ts](src/web/api/player.ts#L162), [src/web/api/player.ts](src/web/api/player.ts#L222), [src/bot/commands.ts](src/bot/commands.ts#L78-L84)
   - **Root cause:** User query text is interpolated into `!play <flag> ${query}` and reparsed by `parseCommand()`, which strips any `-<letter>` token into `flags`.
   - **Impact:** Queries like `"Song -y Remix"` or `"Track -u"` silently override the selected `platform` (and `-j`/`-u` can bypass the route's `rejectDisabledSource` check).
   - **Suggested fix:** Construct `ParsedCommand` directly with `{ name, args: query, flags: platform ? [flagChar] : [] }` instead of round-tripping raw user input through `parseCommand()`.
 
-- [ ] **19. `POST /:botId/play-url` with `enqueue: true` blocks queue-only users, wipes queue on playlists, and misclassifies some errors as `ok: true`**
+- [x] **19. `POST /:botId/play-url` with `enqueue: true` blocks queue-only users, wipes queue on playlists, and misclassifies some errors as `ok: true`**
   - **Location:** [src/web/api/player.ts](src/web/api/player.ts#L174-L206), [web/src/views/Search.vue](web/src/views/Search.vue#L63-L70)
   - **Root cause:** The route unconditionally requires `capability: "player.control"` without `guestFlag` (rejecting members with `player.queue` and guests with `addToQueue` when clicking Enqueue). Playlist URLs ignore `enqueue: true` and run `!playlist` (clearing the queue). Line 205's error regex misses responses like `"Bot is not connected..."` and `"No playlists found..."`.
   - **Impact:** Enqueue button returns 403 for queue-only roles, enqueueing a playlist URL wipes the existing queue, and some failures return `{ ok: true }`.
   - **Suggested fix:** Authorize dynamically based on `enqueue` (`player.queue`/`addToQueue` vs `player.control`/`playNow`/`playCollection`), support append mode for playlist URLs when `enqueue === true`, and return structured `{ ok, message }` results instead of regex-matching reply strings.
 
-- [ ] **20. TS3/TS6 protocol auto-detection and `TS6HttpQuery` use raw unresolved host instead of SRV/Nickname target**
+- [x] **20. TS3/TS6 protocol auto-detection and `TS6HttpQuery` use raw unresolved host instead of SRV/Nickname target**
   - **Location:** [src/ts-protocol/client.ts](src/ts-protocol/client.ts#L259-L301)
   - **Root cause:** `detectServerProtocol(normalized.host, ...)` and `new TS6HttpQuery({ host: normalized.host, ... })` run against the raw host before SRV/TSDNS/Nickname resolution.
   - **Impact:** Domains with only `_ts3._udp` SRV records (no `A` record) or Server Nicknames fail protocol detection and cannot reach TS6 HTTP Query.
   - **Suggested fix:** Resolve the voice endpoint first (via `resolveVoiceEndpoint()`) and pass the resolved target host to `detectServerProtocol()` and `TS6HttpQuery`.
 
-- [ ] **21. `extractId()` in `!playlist` / `!album` corrupts non-URL searches containing `/<digits>`**
+- [x] **21. `extractId()` in `!playlist` / `!album` corrupts non-URL searches containing `/<digits>`**
   - **Location:** [src/bot/instance.ts](src/bot/instance.ts#L1993-L2003), [src/bot/instance.ts](src/bot/instance.ts#L2048-L2056), [src/bot/instance.ts](src/bot/instance.ts#L2457-L2463)
   - **Root cause:** `extractId("24/7 lofi")` matches `/\/(\d+)/` -> `"7"`, causing `id !== cmd.args` to treat `"7"` as a direct playlist/album ID instead of searching by name.
   - **Impact:** Searching playlists or albums with titles like `"24/7 lofi"` or `"90/00s hits"` fails with not-found.
   - **Suggested fix:** Only run `extractId()` when the input looks like an HTTP/HTTPS URL (`/^https?:\/\//i.test(input)`).
 
-- [ ] **22. YouTube Playlist / SoundCloud Set URLs passed to `!play` or `!add` fall through to `StreamProvider`**
+- [x] **22. YouTube Playlist / SoundCloud Set URLs passed to `!play` or `!add` fall through to `StreamProvider`**
   - **Location:** [src/bot/song-ref.ts](src/bot/song-ref.ts#L104-L116), [src/music/stream.ts](src/music/stream.ts#L218-L246)
   - **Root cause:** `parseSongRef()` does not recognize playlist/set URLs and falls back to `{ platform: "stream" }`. `StreamProvider` then invokes `yt-dlp --dump-single-json` without `--flat-playlist`, timing out on large playlists and only playing the first entry as `stream`.
   - **Impact:** Pasting a playlist URL into `!play` or `!add` is slow or broken instead of loading or rejecting cleanly.
   - **Suggested fix:** Check `parsePlaylistRef()` in `!play` / `!add` (either delegating to playlist loading/appending or instructing the user cleanly), and pass `--flat-playlist` / `--playlist-items 1` in `StreamProvider` fallback probes.
 
-- [ ] **23. Post-login WebUI hydration gap & infinite WebSocket reconnect after `disconnect()`**
+- [x] **23. Post-login WebUI hydration gap & infinite WebSocket reconnect after `disconnect()`**
   - **Location:** [web/src/App.vue](web/src/App.vue#L338-L359), [web/src/views/Login.vue](web/src/views/Login.vue#L45-L48), [web/src/views/FirstRunSetup.vue](web/src/views/FirstRunSetup.vue#L45-L46), [web/src/composables/useWebSocket.ts](web/src/composables/useWebSocket.ts#L69-L83)
   - **Root cause:** `App.vue` calls `fetchBots()`, `fetchBotSettings()`, and `fetchFavorites()` only once in `onMounted` (failing with 401 when unauthenticated on `/login`) and never re-hydrates after login. Separately, `useWebSocket.disconnect()` calls `ws?.close()` without a `closedManually` flag, so `ws.onclose` immediately reschedules `connect()` after 3 seconds.
   - **Impact:** Right after logging in (before a manual page refresh), `savedQueuesEnabled` stays `false` and bots/favorites remain unhydrated; calling `disconnect()` never actually stops WebSocket reconnection.
@@ -228,6 +228,25 @@ This document captures a read-only, full-codebase logical bug audit of `ts-music
   - **Root cause:** `updateIdleTimeout()` updates the stored duration without cancelling and rescheduling an active `idleTimer`.
   - **Impact:** Reducing the idle timeout (e.g., from 30 minutes to 5 minutes) does not take effect until the original 30-minute timer expires.
   - **Suggested fix:** Track the timer start timestamp and reschedule active `idleTimer` with the remaining duration (or trigger immediately if elapsed >= new timeout).
+
+---
+
+## Live-Testing Issues Fixed Alongside Audit
+
+- [x] **L1. Bot Settings channel name + channel password did not move bot into target channel**
+  - **Location:** [src/ts-protocol/client.ts](src/ts-protocol/client.ts), [src/bot/manager.ts](src/bot/manager.ts), [src/web/api/bot.ts](src/web/api/bot.ts), [web/src/views/Settings.vue](web/src/views/Settings.vue), [web/src/views/Setup.vue](web/src/views/Setup.vue)
+  - **Root cause:** `TS3Client.joinChannel()` issued a ServerQuery-style `channellist` command (which ordinary voice clients lack permission for) instead of resolving from `client.view.channels`, did not pass `defaultChannel`/`defaultChannelPassword` during `clientinit`, swallowed errors silently (#13), `PUT /api/bot/:id` never moved an already-connected bot when channel settings changed, and Create Bot / Setup forms omitted the `Channel Password` input.
+  - **Fix:** Resolve channels from `client.view.channels` (supporting trimmed, case-insensitive, and `Parent/Child` paths) before falling back to `listChannels`, skip/tolerate error 770 when already in channel, forward `defaultChannel`/`defaultChannelPassword` in `clientinit`, live-move connected bots on `PUT /api/bot/:id` with error feedback, and add `Channel Password` to Create Bot & Setup forms.
+
+- [x] **L2. Queue panel highlighting, bot-switch sync, and action feedback**
+  - **Location:** [src/bot/instance.ts](src/bot/instance.ts), [web/src/components/Queue.vue](web/src/components/Queue.vue), [web/src/stores/player.ts](web/src/stores/player.ts)
+  - **Root cause:** `Queue.vue` matched active rows by `song.id` (mis-highlighting duplicate entries), did not refresh when switching bots while open, swallowed remove/clear errors, and `store.addSong()` neither refreshed the queue nor notified the user.
+  - **Fix:** Include `currentIndex` in `BotStatus`, highlight by `currentIndex`, watch `activeBotId` while open, surface remove/clear errors, and refresh/notify from `addSong` / `addToQueue` / `addToQueueById`.
+
+- [x] **L3. Music Library missing Uploaded Local Audio, Jellyfin Recently Added Albums, and active-bot watcher**
+  - **Location:** [web/src/views/Library.vue](web/src/views/Library.vue)
+  - **Root cause:** `Library.vue` did not list uploaded local audio tracks or Jellyfin recently added albums, fetched play history only once on mount without watching `activeBotId`, and showed the empty-state banner even when favorites or local tracks existed.
+  - **Fix:** Display Uploaded Local Audio (with wired play/playNext/add handlers) and Jellyfin Recently Added Albums, watch `activeBotId` and `localAudioEnabled`, and fix the empty-state condition.
 
 ---
 

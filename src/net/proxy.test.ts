@@ -619,4 +619,28 @@ describe("ProxyRuntime yt-dlp args, HTTP proxy, and loopback HTTP->SOCKS5 bridge
     await new Promise((r) => setTimeout(r, 50));
     expect(serverSawClose).toBe(true);
   });
+
+  it("closes a superseded SOCKS5 bridge if stop() or reconfigure() runs while listen() is still in flight", async () => {
+    const runtime = new ProxyRuntime(
+      baseProxy({
+        enabled: true,
+        protocol: "socks5",
+        host: "127.0.0.1",
+        port: 1080,
+      }),
+    );
+    cleanups.push(() => runtime.stop());
+
+    // Start bridge creation and immediately stop/reconfigure before server.listen callback resolves
+    const pendingBridge = runtime.getFfmpegHttpProxyUrl();
+    const stopPromise = runtime.reconfigure(baseProxy({ enabled: false, protocol: "http", host: "", port: 7890 }));
+
+    await expect(pendingBridge).rejects.toThrow(/cancelled/i);
+    await stopPromise;
+
+    // Runtime must NOT retain a zombie bridgeServer or bridgePort
+    expect(runtime.getActiveFfmpegHttpProxyUrlSync()).toBeNull();
+    expect((runtime as any).bridgeServer).toBeNull();
+    expect((runtime as any).bridgePort).toBeNull();
+  });
 });

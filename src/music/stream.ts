@@ -375,8 +375,9 @@ export class StreamProvider implements MusicProvider {
     }
 
     // Fallback to generic yt-dlp extractor (Bandcamp, Twitch, Vimeo, Mixcloud, etc.)
+    // Use --flat-playlist + bounded --playlist-items so multi-track URLs don't hang.
     const raw = await this.ytdlp.run(
-      [url, "--dump-single-json", "--no-warnings", "--quiet"],
+      [url, "--flat-playlist", "--playlist-items", "1:50", "--dump-single-json", "--no-warnings", "--quiet"],
       {
         timeoutMs: 45_000,
         platform: "stream",
@@ -450,7 +451,7 @@ export class StreamProvider implements MusicProvider {
     }
 
     const raw = await this.ytdlp.run(
-      [url, "--get-url", "-f", "bestaudio/best", "--no-warnings", "--quiet"],
+      [url, "--no-playlist", "--get-url", "-f", "bestaudio/best", "--no-warnings", "--quiet"],
       {
         timeoutMs: 45_000,
         platform: "stream",

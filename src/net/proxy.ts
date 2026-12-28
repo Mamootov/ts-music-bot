@@ -469,6 +469,7 @@ export class ProxyRuntime {
   private bridgeServer: http.Server | null = null;
   private bridgePort: number | null = null;
   private bridgeStartPromise: Promise<string> | null = null;
+  private bridgeGeneration = 0;
   private readonly activeSockets = new Set<net.Socket>();
 
   constructor(initialConfig: ProxyConfig, options: ProxyRuntimeOptions = {}) {
@@ -555,6 +556,7 @@ export class ProxyRuntime {
     }
 
     const proxySnapshot = { ...this.config };
+    const generation = this.bridgeGeneration;
     this.bridgeStartPromise = new Promise<string>((resolve, reject) => {
       const server = http.createServer((req, res) => {
         const rawUrl = req.url ?? "";
@@ -688,11 +690,25 @@ export class ProxyRuntime {
       });
 
       server.once("error", (err) => {
-        this.bridgeStartPromise = null;
+        if (this.bridgeGeneration === generation) {
+          this.bridgeStartPromise = null;
+        }
         reject(err);
       });
 
       server.listen(0, "127.0.0.1", () => {
+        if (this.bridgeGeneration !== generation) {
+          // reconfigure() or stop() ran while listen() was in flight — close immediately
+          // so no zombie bridge server stays bound to stale proxy config.
+          try {
+            server.closeAllConnections?.();
+            server.close();
+          } catch {
+            // ignore cleanup errors
+          }
+          reject(new Error("SOCKS5 bridge startup cancelled by reconfiguration or stop"));
+          return;
+        }
         const addr = server.address() as AddressInfo;
         this.bridgeServer = server;
         this.bridgePort = addr.port;
@@ -1196,6 +1212,7 @@ export class ProxyRuntime {
 
   /** Stop the loopback SOCKS5 bridge (if running) and destroy all tracked sockets. */
   async stop(): Promise<void> {
+    this.bridgeGeneration++;
     this.bridgeStartPromise = null;
     for (const sock of this.activeSockets) {
       try {

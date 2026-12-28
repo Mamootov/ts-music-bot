@@ -536,16 +536,58 @@ describe("AudioPlayer stall/EOF end-detection is gated on playing state", () => 
     }
   });
 
-  it("emits trackEnd when left playing past stall threshold", () => {
+  it("does NOT kill live streams (duration=0) after 5s of buffering, only after the 60s stall watchdog", () => {
     vi.useFakeTimers(FAKE_TIMER_OPTS);
     try {
-      const player = makeStalledPlaying();
+      const player = makeStalledPlaying(0);
       let ended = 0;
       player.on("trackEnd", () => ended++);
+      // 6 seconds (300 ticks) must NOT kill a live stream (duration === 0)
       vi.advanceTimersByTime(20 * 300);
+      expect(ended).toBe(0);
+      expect(player.getState()).toBe("playing");
+
+      // Full 60s stall watchdog (3000 total empty ticks) DOES end a genuinely stalled stream
+      vi.advanceTimersByTime(20 * 2705);
       expect(ended).toBe(1);
       expect(player.getState()).toBe("idle");
       player.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still ends finite tracks near their duration after the short 5s EOF window", () => {
+    vi.useFakeTimers(FAKE_TIMER_OPTS);
+    try {
+      const player = makeStalledPlaying(4); // remaining <= 5s -> isNearEnd = true
+      let ended = 0;
+      player.on("trackEnd", () => ended++);
+      vi.advanceTimersByTime(20 * 260);
+      expect(ended).toBe(1);
+      expect(player.getState()).toBe("idle");
+      player.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stopWithFade marks player as stopping during fade tail and emits stopped upon reaching idle", () => {
+    vi.useFakeTimers(FAKE_TIMER_OPTS);
+    try {
+      const player = makeStalledPlaying(120);
+      let stoppedEvents = 0;
+      player.on("stopped", () => stoppedEvents++);
+
+      player.stopWithFade();
+      expect(player.isStopping()).toBe(true);
+      expect(stoppedEvents).toBe(0);
+
+      // After fade tail (~9-10 frames = ~200ms), transitions to idle and emits "stopped"
+      vi.advanceTimersByTime(20 * 12);
+      expect(player.getState()).toBe("idle");
+      expect(player.isStopping()).toBe(false);
+      expect(stoppedEvents).toBe(1);
     } finally {
       vi.useRealTimers();
     }

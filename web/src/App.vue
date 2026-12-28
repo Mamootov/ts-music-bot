@@ -118,7 +118,7 @@ watch(() => `${session.currentUser.value?.id ?? ''}:${session.currentUser.value?
 }, { immediate: true });
 const route = useRoute();
 const router = useRouter();
-const { connect } = useWebSocket();
+const { connect, disconnect } = useWebSocket();
 const currentSong = computed(() => playerStore.currentSong);
 // Volume slider decoupled from the 60fps updateMobileProgress() rAF re-render
 // so it isn't reset mid-drag (#111 — same root cause as the desktop player).
@@ -335,31 +335,55 @@ function cycleMobileMode() {
 }
 
 let stopThemeSync: (() => void) | undefined;
-onMounted(async () => {
-  stopThemeSync = playerStore.loadTheme();
+let hydrationSeq = 0;
+
+async function hydrateForAuthenticatedSession() {
+  const seq = ++hydrationSeq;
   connect();
-  // Hydrate favorites once per session so deep-links / hard refreshes onto
-  // Search or Playlist render hearts correctly without first visiting Home.
-  // (fire-and-forget; fetchFavorites swallows the 401 when not yet logged in.)
-  playerStore.fetchFavorites();
-  // Non-critical: reads savedQueuesEnabled so the nav entry can show/hide.
-  // Guests get a 403 (swallowed) → the entry stays hidden for them.
-  if (!session.isGuest.value) playerStore.fetchBotSettings();
-  syncTimer = setInterval(() => playerStore.syncElapsed(), 3000);
-  mobileRaf = requestAnimationFrame(updateMobileProgress);
-  // Reconcile the dedicated-link scope only after the bot list is known: the
-  // router guard sets scopedBotId tentatively from ?bot, but applyScopeFromQuery
-  // validates it against the loaded bots (locks if it exists, clears if stale).
-  await playerStore.fetchBots();
-  // Read from the authoritative current route (not a possibly-stale reactive
-  // snapshot) so the scope reconciles against the ?bot present at refresh time.
+  if (!session.isGuest.value) {
+    void playerStore.fetchFavorites();
+    void playerStore.fetchBotSettings();
+  }
+  void playerStore.fetchProviders();
+  try {
+    await playerStore.fetchBots();
+  } catch {
+    return;
+  }
+  if (seq !== hydrationSeq) return;
   const routeBot = router.currentRoute.value.query.bot;
   const qBot = typeof routeBot === 'string' ? routeBot : null;
   playerStore.applyScopeFromQuery(qBot);
+  if (playerStore.activeBotId) {
+    void playerStore.fetchQueueForBot(playerStore.activeBotId);
+  }
+}
+
+watch(
+  () => `${session.currentUser.value?.id ?? ''}:${session.currentUser.value?.role ?? ''}`,
+  (identity, previous) => {
+    if (identity === ':') {
+      hydrationSeq++;
+      disconnect();
+      if (previous && previous !== ':') {
+        playerStore.resetSessionState();
+      }
+      return;
+    }
+    void hydrateForAuthenticatedSession();
+  },
+  { immediate: true },
+);
+
+onMounted(() => {
+  stopThemeSync = playerStore.loadTheme();
+  syncTimer = setInterval(() => playerStore.syncElapsed(), 3000);
+  mobileRaf = requestAnimationFrame(updateMobileProgress);
 });
 
 onUnmounted(() => {
   stopThemeSync?.();
+  disconnect();
   if (syncTimer) clearInterval(syncTimer);
   if (mobileRaf !== null) cancelAnimationFrame(mobileRaf);
 });

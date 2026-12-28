@@ -85,6 +85,10 @@ export interface TS3ClientOptions {
     nickname: string,
     options: SDKClientOptions,
   ) => TS3FullClient;
+  /** @internal Test seam to inject a custom endpoint resolver. */
+  voiceEndpointResolver?: TrackingVoiceEndpointResolver;
+  /** @internal Test seam to inject protocol detection. */
+  detectServerProtocolFn?: typeof detectServerProtocol;
 }
 
 export interface TS3TextMessage {
@@ -238,7 +242,7 @@ export class TS3Client extends EventEmitter {
     const generation = ++this.connectionGeneration;
     this.resetVoiceSendState();
     this.disconnecting = false;
-    const voiceEndpointResolver = new TrackingVoiceEndpointResolver();
+    const voiceEndpointResolver = this.options.voiceEndpointResolver ?? new TrackingVoiceEndpointResolver();
     this.voiceEndpointResolver = voiceEndpointResolver;
     this.clearVisibleClientUids();
     this.httpQuery = null;
@@ -259,6 +263,24 @@ export class TS3Client extends EventEmitter {
     const normalized = normalizeServerAddress(this.options.host, this.options.port);
     const addr = formatVoiceAddress(normalized);
 
+    // Resolve SRV / TSDNS / Server Nickname before protocol detection or TS6 HTTP Query
+    // so domains without a direct A record (or server nicknames) target the resolved host.
+    let targetEndpoint = normalized;
+    const needsResolvedTargetForQuery =
+      !this.options.serverProtocol ||
+      this.options.serverProtocol === "unknown" ||
+      this.options.serverProtocol === "ts6";
+    if (needsResolvedTargetForQuery) {
+      try {
+        await voiceEndpointResolver.resolve(addr, { signal: AbortSignal.timeout(3_000) });
+        if (generation !== this.connectionGeneration) return;
+        targetEndpoint = voiceEndpointResolver.getEndpoint() ?? normalized;
+      } catch {
+        if (generation !== this.connectionGeneration) return;
+        // Fall back to normalized host:port if pre-resolution fails
+      }
+    }
+
     // Detect or use forced protocol
     if (this.options.serverProtocol && this.options.serverProtocol !== "unknown") {
       this.detectedProtocol = this.options.serverProtocol;
@@ -267,10 +289,11 @@ export class TS3Client extends EventEmitter {
         "Using forced server protocol",
       );
     } else {
-      this.logger.info({ addr }, "Detecting server protocol (TS3/TS6)...");
-      const detection = await detectServerProtocol(
-        normalized.host,
-        normalized.port,
+      this.logger.info({ addr, targetHost: targetEndpoint.host }, "Detecting server protocol (TS3/TS6)...");
+      const detect = this.options.detectServerProtocolFn ?? detectServerProtocol;
+      const detection = await detect(
+        targetEndpoint.host,
+        targetEndpoint.port,
         3000,
         { ts3QueryPort: 10011, ts6HttpPort: 10080 },
       );
@@ -294,7 +317,7 @@ export class TS3Client extends EventEmitter {
     if (this.detectedProtocol === "ts6") {
       const queryPort = this.options.queryPort !== 10011 ? this.options.queryPort : 10080;
       this.httpQuery = new TS6HttpQuery({
-        host: normalized.host,
+        host: targetEndpoint.host,
         port: queryPort,
         apiKey: this.options.ts6ApiKey,
       });
@@ -337,10 +360,17 @@ export class TS3Client extends EventEmitter {
       this.logger.warn(msg);
     };
 
+    const defaultChannelName = !this.options.channelId
+      ? this.options.defaultChannel?.trim() || undefined
+      : undefined;
     const sdkOptions: SDKClientOptions = {
-      // Forward server password to the protocol library so it can be
-      // included in clientinit for password-protected servers
+      // Forward server password (and default channel/password when joining by name)
+      // to the protocol library so clientinit includes them during handshake.
       serverPassword: this.options.serverPassword,
+      ...(defaultChannelName ? { defaultChannel: defaultChannelName } : {}),
+      ...(defaultChannelName && this.options.channelPassword
+        ? { defaultChannelPassword: this.options.channelPassword }
+        : {}),
       resolver: voiceEndpointResolver,
       logger: {
         debug: (msg: string) => { if (isCurrent()) this.logger.debug(msg); },
@@ -446,66 +476,154 @@ export class TS3Client extends EventEmitter {
     );
 
     // Join channel by numeric ID (takes precedence) or by name
-    if (this.options.channelId) {
-      await this.joinChannel(this.options.channelId, this.options.channelPassword);
-    } else if (this.options.defaultChannel) {
-      await this.joinChannel(
-        this.options.defaultChannel,
-        this.options.channelPassword
-      );
+    const targetChannel = this.options.channelId?.trim() || this.options.defaultChannel?.trim();
+    if (targetChannel) {
+      try {
+        await this.joinChannel(targetChannel, this.options.channelPassword);
+      } catch (err) {
+        if (isCurrent()) {
+          // Tear down the connection when joining the configured channel fails
+          // (e.g. invalid channel password id=781 or missing channel) so connect()
+          // surfaces the actionable error instead of silently sitting in the lobby.
+          ++this.connectionGeneration;
+          this.client = null;
+          this.clientId = 0;
+          this.clearVisibleClientUids();
+          await sdkClient.disconnect().catch(() => {});
+          throw err;
+        }
+        return;
+      }
     }
 
     if (isCurrent()) this.emit("connected");
   }
 
+  private async resolveChannelByName(
+    client: TS3FullClient,
+    targetName: string,
+  ): Promise<{ id: ChannelID; name: string } | undefined> {
+    const matchInList = (
+      channels: ReadonlyArray<{ id: ChannelID; name: string }>,
+      getPath?: (id: ChannelID) => string,
+    ): { id: ChannelID; name: string } | undefined => {
+      const lower = targetName.toLowerCase();
+      if (targetName.includes("/") && getPath) {
+        const exactPath = channels.find((ch) => getPath(ch.id) === targetName);
+        if (exactPath) return exactPath;
+        const ciPath = channels.find((ch) => getPath(ch.id).toLowerCase() === lower);
+        if (ciPath) return ciPath;
+      }
+      const exact = channels.find((ch) => ch.name === targetName);
+      if (exact) return exact;
+      return channels.find((ch) => ch.name.trim().toLowerCase() === lower);
+    };
+
+    // 1) Prefer the SDK's live server view (populated from the welcome channellist
+    //    stream on every voice client without requiring ServerQuery channellist perms).
+    const view = client.view;
+    if (view) {
+      if (view.status === "loading" && typeof view.whenReady === "function") {
+        try {
+          await view.whenReady({ signal: AbortSignal.timeout(2_000) });
+        } catch {
+          // proceed with whatever channels arrived or fall back to listChannels
+        }
+      }
+      if (view.channels && view.channels.size > 0) {
+        const viewChannels = Array.from(view.channels.values());
+        const found = matchInList(viewChannels, (id) =>
+          view.path(id).map((c) => c.name).join("/"),
+        );
+        if (found) return found;
+        // View is live and complete: if the channel isn't in the view, it doesn't exist
+        if (view.status === "live") return undefined;
+      }
+    }
+
+    // 2) Fallback to channellist command (for mock clients or when view is unavailable).
+    const channels = await listChannels(client);
+    return matchInList(channels);
+  }
+
   async joinChannel(channelName: string, password?: string): Promise<void> {
     const client = this.client;
-    if (!client || this.disconnecting) return;
+    if (!client || this.disconnecting) {
+      throw new Error("Not connected to TeamSpeak");
+    }
+    const target = (channelName ?? "").trim();
+    if (!target) {
+      throw new Error("Channel name or ID is required");
+    }
     const clientId = this.clientId;
     const generation = this.connectionGeneration;
     const isCurrent = () => this.client === client && this.clientId === clientId &&
       this.connectionGeneration === generation && !this.disconnecting;
 
-    const isNumeric = /^\d+$/.test(channelName);
+    const isAlreadyInChannelError = (err: unknown): boolean => {
+      if (!err || typeof err !== "object") return false;
+      const code = (err as { code?: unknown }).code;
+      if (code === 770) return true;
+      const msg = (err as { message?: unknown }).message;
+      return typeof msg === "string" && (/id=770\b/i.test(msg) || /already member of channel/i.test(msg));
+    };
+
+    const isNumeric = /^\d+$/.test(target);
+    let targetCid: ChannelID;
+    let resolvedByName = false;
+
     if (isNumeric) {
+      targetCid = asChannelID(BigInt(target));
+    } else {
+      let channel: { id: ChannelID; name: string } | undefined;
       try {
-        await moveClient(
-          client,
-          asClientID(clientId),
-          asChannelID(BigInt(channelName)),
-          password ? { password } : undefined,
-        );
-        if (!isCurrent()) return;
-        this.logger.info({ channelName }, "Joined channel");
+        channel = await this.resolveChannelByName(client, target);
       } catch (err) {
-        if (isCurrent()) this.logger.error({ err, channelName }, "Failed to join channel");
+        if (!isCurrent()) return;
+        this.logger.error({ err, channelName: target }, "Failed to look up channel");
+        throw err;
       }
+      if (!isCurrent()) return;
+      if (!channel) {
+        this.logger.warn({ channelName: target }, "Channel not found");
+        throw new Error(`Channel "${target}" not found`);
+      }
+      targetCid = channel.id;
+      resolvedByName = true;
+    }
+
+    // Skip clientmove if clientinit (or a prior move) already placed us in the target channel
+    if (client.channelID === targetCid) {
+      this.logger.info(
+        resolvedByName ? { channelName: target, cid: targetCid.toString() } : { channelName: target },
+        "Already in target channel",
+      );
       return;
     }
 
     try {
-      const channels = await listChannels(client);
-      if (!isCurrent()) return;
-      const channel = channels.find((ch) => ch.name === channelName);
-
-      if (!channel) {
-        this.logger.warn({ channelName }, "Channel not found");
-        return;
-      }
-
       await moveClient(
         client,
         asClientID(clientId),
-        channel.id,
+        targetCid,
         password ? { password } : undefined,
       );
       if (!isCurrent()) return;
       this.logger.info(
-        { channelName, cid: channel.id.toString() },
-        "Joined channel"
+        resolvedByName ? { channelName: target, cid: targetCid.toString() } : { channelName: target },
+        "Joined channel",
       );
     } catch (err) {
-      if (isCurrent()) this.logger.error({ err, channelName }, "Failed to join channel");
+      if (!isCurrent()) return;
+      if (isAlreadyInChannelError(err)) {
+        this.logger.info(
+          resolvedByName ? { channelName: target, cid: targetCid.toString() } : { channelName: target },
+          "Already in target channel",
+        );
+        return;
+      }
+      this.logger.error({ err, channelName: target }, "Failed to join channel");
+      throw err;
     }
   }
 

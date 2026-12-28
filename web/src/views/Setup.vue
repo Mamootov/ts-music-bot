@@ -51,6 +51,10 @@
         <label>Default Channel ID (optional)</label>
         <input v-model="channelId" :disabled="!!defaultChannel" placeholder="e.g. 12" class="input" :class="{ disabled: !!defaultChannel }" />
       </div>
+      <div class="form-group">
+        <label>Channel Password (optional)</label>
+        <input v-model="channelPassword" type="password" placeholder="Leave blank if channel has no password" class="input" />
+      </div>
       <p v-if="botError" class="test-message">{{ botError }}</p>
       <div class="btn-row">
         <button class="btn-secondary" @click="currentStep = 0">Back</button>
@@ -130,6 +134,7 @@ const serverProtocol = ref<'' | 'ts3' | 'ts6'>('');
 const nickname = ref('MusicBot');
 const defaultChannel = ref('');
 const channelId = ref('');
+const channelPassword = ref('');
 const botError = ref('');
 
 function applyTheme() {
@@ -162,8 +167,9 @@ async function createBotAndNext() {
       serverPort: serverPort.value || 9987,
       serverProtocol: serverProtocol.value,
       nickname: nickname.value.trim() || 'MusicBot',
-      defaultChannel: defaultChannel.value || undefined,
-      channelId: channelId.value || undefined,
+      defaultChannel: defaultChannel.value.trim() || undefined,
+      channelId: channelId.value.trim() || undefined,
+      channelPassword: channelPassword.value || undefined,
       autoStart: true,
     });
     await store.fetchBots();

@@ -1735,3 +1735,145 @@ describe("BotInstance !follow and !remove current track fixes", () => {
     expect(ctx.emit).toHaveBeenCalledWith("stateChange");
   });
 });
+
+describe("BotInstance Medium bug fixes (#10, #13, #17, #21, #22)", () => {
+  it("#10: getStatus reports paused=false during stopWithFade tail and isPlayerIdle treats stopping fade as idle", () => {
+    const queue = new PlayQueue();
+    const ctx: any = {
+      id: "b1",
+      name: "Bot",
+      connected: true,
+      lifecycleGeneration: 0,
+      effectiveDuration: undefined,
+      streamRecovery: null,
+      playbackRequest: undefined,
+      queue,
+      player: {
+        getState: () => "paused",
+        isStopping: () => true,
+        getVolume: () => 50,
+        getElapsed: () => 0,
+        getPlaybackSessionId: () => 1,
+      },
+    };
+    const status = BotInstance.prototype.getStatus.call(ctx);
+    expect(status.paused).toBe(false);
+    expect(status.playing).toBe(false);
+    expect(status.currentIndex).toBe(-1);
+    expect(BotInstance.prototype.isPlayerIdle.call(ctx)).toBe(true);
+  });
+
+  it("#13: !move surfaces joinChannel errors instead of returning false success", async () => {
+    const ctx: any = {
+      tsClient: {
+        joinChannel: vi.fn(async () => {
+          throw new Error('Channel "GhostRoom" not found');
+        }),
+      },
+    };
+    const reply = await (BotInstance.prototype as any).cmdMove.call(ctx, parseCommand("!move GhostRoom", "!")!);
+    expect(reply).toContain('Channel "GhostRoom" not found');
+    expect(reply).not.toMatch(/^Moved to channel:/);
+  });
+
+  it("#17: concurrent !add commands serialize via runExclusive so track 1 plays and track 2 queues", async () => {
+    const queue = new PlayQueue();
+    let playerState: "idle" | "playing" = "idle";
+    const firstLookup = deferred<{ song: any }>();
+    let lookupCalls = 0;
+
+    const ctx: any = {
+      id: "b1",
+      connected: true,
+      playGate: Promise.resolve(),
+      playbackRequest: undefined,
+      config: { commandPrefix: "!" },
+      queue,
+      player: {
+        getState: () => playerState,
+        isStopping: () => false,
+        resetFailures: vi.fn(),
+      },
+      withRequester: (s: any) => ({ ...s }),
+      requesterNameFromMessage: () => undefined,
+      runExclusive: BotInstance.prototype.runExclusive,
+      isPlayerIdle: BotInstance.prototype.isPlayerIdle,
+      isPurePlaylistUrl: (BotInstance.prototype as any).isPurePlaylistUrl,
+      cmdAdd: (BotInstance.prototype as any).cmdAdd,
+      resolvePlayQuery: vi.fn(async (cmd: any) => {
+        lookupCalls++;
+        if (lookupCalls === 1) return firstLookup.promise;
+        return {
+          song: { id: "s2", name: "Track 2", artist: "Art", album: "", duration: 120, coverUrl: "", platform: "youtube" },
+        };
+      }),
+      resolveAndPlay: vi.fn(async () => {
+        playerState = "playing";
+        return true;
+      }),
+      emit: vi.fn(),
+    };
+
+    const p1 = BotInstance.prototype.executeCommand.call(ctx, parseCommand("!add Track 1", "!")!);
+    const p2 = BotInstance.prototype.executeCommand.call(ctx, parseCommand("!add Track 2", "!")!);
+
+    // Second lookup must not have started while first !add is still serialized
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(lookupCalls).toBe(1);
+
+    firstLookup.resolve({
+      song: { id: "s1", name: "Track 1", artist: "Art", album: "", duration: 120, coverUrl: "", platform: "youtube" },
+    });
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toContain("Now playing: Track 1");
+    expect(r2).toContain("Added to queue: Track 2 - Art (position 2)");
+    expect(queue.list().map((s) => s.id)).toEqual(["s1", "s2"]);
+    expect(queue.current()?.id).toBe("s1");
+    expect(ctx.resolveAndPlay).toHaveBeenCalledTimes(1);
+  });
+
+  it("#21: extractId only extracts IDs from HTTP(S) URLs and never mangles non-URL queries like '24/7 lofi'", () => {
+    const extractId = (BotInstance.prototype as any).extractId as (input: string) => string;
+    expect(extractId("24/7 lofi")).toBe("24/7 lofi");
+    expect(extractId("90/00s hits")).toBe("90/00s hits");
+    expect(extractId("https://example.com/playlist/12345")).toBe("12345");
+    expect(extractId("https://example.com/album?id=6789")).toBe("6789");
+  });
+
+  it("#22: !play and !add delegate pure YouTube playlist / SoundCloud set URLs to cmdPlaylist (replace vs append)", async () => {
+    const cmdPlaylist = vi.fn(async (cmd: any) =>
+      cmd.flags.has("a") ? `appended:${cmd.args}` : `replaced:${cmd.args}`,
+    );
+    const resolvePlayQuery = vi.fn(async () => ({
+      song: { id: "vid1", name: "Video", artist: "Ch", album: "", duration: 60, coverUrl: "", platform: "youtube" },
+    }));
+    const playSingleSong = vi.fn(async () => true);
+    const ctx: any = {
+      config: { commandPrefix: "!" },
+      isPurePlaylistUrl: (BotInstance.prototype as any).isPurePlaylistUrl,
+      cmdPlaylist,
+      resolvePlayQuery,
+      playSingleSong,
+    };
+
+    const ytPl = "https://www.youtube.com/playlist?list=PL123456";
+    expect(await (BotInstance.prototype as any).cmdPlay.call(ctx, parseCommand(`!play ${ytPl}`, "!")!)).toBe(`replaced:${ytPl}`);
+
+    const scSet = "https://soundcloud.com/artist/sets/my-mix";
+    expect(await (BotInstance.prototype as any).cmdAdd.call(ctx, parseCommand(`!add ${scSet}`, "!")!)).toBe(`appended:${scSet}`);
+
+    // Pure playlist rejected cleanly in !playnext instead of falling through to StreamProvider
+    const pnReply = await (BotInstance.prototype as any).cmdPlayNext.call(ctx, parseCommand(`!playnext ${ytPl}`, "!")!);
+    expect(pnReply).toContain("Playlist URLs cannot be inserted with playnext");
+
+    // YouTube single video URL with &list= stays a single-video !play
+    const ytWatchWithList = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123456";
+    expect(await (BotInstance.prototype as any).cmdPlay.call(ctx, parseCommand(`!play ${ytWatchWithList}`, "!")!)).toBe(
+      "Now playing: Video - Ch",
+    );
+    expect(resolvePlayQuery).toHaveBeenCalledTimes(1);
+    expect(playSingleSong).toHaveBeenCalledTimes(1);
+  });
+});

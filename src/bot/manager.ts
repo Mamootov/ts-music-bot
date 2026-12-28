@@ -170,6 +170,9 @@ export class BotManager extends EventEmitter {
     const allowedGroups = normalizeAllowedGroups(params.allowedGroups);
     const allowedUsers = normalizeAllowedUsers(params.allowedUsers);
 
+    const defaultChannel = params.defaultChannel?.trim() ?? "";
+    const channelId = params.channelId?.trim() ?? "";
+
     const bot = this.buildBotInstance(
       id,
       params.name,
@@ -178,8 +181,8 @@ export class BotManager extends EventEmitter {
         port: params.serverPort,
         queryPort: params.queryPort ?? (params.serverProtocol === "ts6" ? 10080 : 10011),
         nickname: params.nickname,
-        defaultChannel: params.defaultChannel,
-        channelId: params.channelId,
+        defaultChannel: defaultChannel || undefined,
+        channelId: channelId || undefined,
         channelPassword: params.channelPassword,
         serverPassword: params.serverPassword,
         serverProtocol: (params.serverProtocol || undefined) as ServerProtocol | undefined,
@@ -198,8 +201,8 @@ export class BotManager extends EventEmitter {
       serverAddress: params.serverAddress,
       serverPort: params.serverPort,
       nickname: params.nickname,
-      defaultChannel: params.defaultChannel ?? "",
-      channelId: params.channelId ?? "",
+      defaultChannel,
+      channelId,
       channelPassword: params.channelPassword ?? "",
       autoStart: params.autoStart ?? false,
       serverProtocol: params.serverProtocol ?? "",
@@ -230,7 +233,12 @@ export class BotManager extends EventEmitter {
     this.logger.info({ botId: id }, "Bot instance removed");
   }
 
-  updateBot(id: string, params: Partial<CreateBotParams>): void {
+  updateBot(id: string, params: Partial<CreateBotParams>): {
+    channelChanged: boolean;
+    reconnectRequired: boolean;
+    targetChannel: string;
+    channelPassword: string;
+  } {
     const instances = this.database.getBotInstances();
     const existing = instances.find((i) => i.id === id);
     if (!existing) throw new Error(`Bot ${id} not found`);
@@ -242,23 +250,48 @@ export class BotManager extends EventEmitter {
       ? normalizeAllowedUsers(params.allowedUsers)
       : normalizeAllowedUsers(existing.allowedUsers);
 
+    const nextServerAddress = params.serverAddress ?? existing.serverAddress;
+    const nextServerPort = params.serverPort ?? existing.serverPort;
+    const nextNickname = params.nickname ?? existing.nickname;
+    const nextDefaultChannel = params.defaultChannel !== undefined
+      ? params.defaultChannel.trim()
+      : existing.defaultChannel;
+    const nextChannelId = params.channelId !== undefined
+      ? params.channelId.trim()
+      : existing.channelId;
+    const nextChannelPassword = params.channelPassword ?? existing.channelPassword;
+    const nextServerProtocol = params.serverProtocol ?? existing.serverProtocol;
+    const nextServerPassword = params.serverPassword ?? existing.serverPassword;
+
+    const reconnectRequired =
+      nextServerAddress !== existing.serverAddress ||
+      nextServerPort !== existing.serverPort ||
+      nextNickname !== existing.nickname ||
+      nextServerProtocol !== existing.serverProtocol ||
+      nextServerPassword !== existing.serverPassword;
+
+    const channelChanged =
+      nextDefaultChannel !== existing.defaultChannel ||
+      nextChannelId !== existing.channelId ||
+      nextChannelPassword !== existing.channelPassword;
+
     this.database.saveBotInstance({
       ...existing,
       name: params.name ?? existing.name,
-      serverAddress: params.serverAddress ?? existing.serverAddress,
-      serverPort: params.serverPort ?? existing.serverPort,
-      nickname: params.nickname ?? existing.nickname,
-      defaultChannel: params.defaultChannel ?? existing.defaultChannel,
-      channelId: params.channelId ?? existing.channelId,
-      channelPassword: params.channelPassword ?? existing.channelPassword,
+      serverAddress: nextServerAddress,
+      serverPort: nextServerPort,
+      nickname: nextNickname,
+      defaultChannel: nextDefaultChannel,
+      channelId: nextChannelId,
+      channelPassword: nextChannelPassword,
       autoStart: params.autoStart ?? existing.autoStart,
-      serverProtocol: params.serverProtocol ?? existing.serverProtocol,
+      serverProtocol: nextServerProtocol,
       ts6ApiKey: params.ts6ApiKey ?? existing.ts6ApiKey,
-      serverPassword: params.serverPassword ?? existing.serverPassword,
+      serverPassword: nextServerPassword,
       allowedGroups,
       allowedUsers,
     });
-    // Update in-memory name and poke allow-lists immediately (connection changes need reconnect)
+    // Update in-memory name and poke allow-lists immediately
     const bot = this.bots.get(id);
     if (bot) {
       if (params.name) {
@@ -268,7 +301,13 @@ export class BotManager extends EventEmitter {
         bot.updateAllowLists(allowedGroups, allowedUsers);
       }
     }
-    this.logger.info({ botId: id }, "Bot instance config updated (connection changes need restart)");
+    this.logger.info({ botId: id, channelChanged, reconnectRequired }, "Bot instance config updated");
+    return {
+      channelChanged,
+      reconnectRequired,
+      targetChannel: nextChannelId || nextDefaultChannel,
+      channelPassword: nextChannelPassword,
+    };
   }
 
   getBotConfig(id: string): SavedBotInstance | undefined {

@@ -43,6 +43,7 @@ export interface BotStatus {
   playing: boolean;
   paused: boolean;
   currentSong: Song | null;
+  currentIndex?: number;
   queueSize: number;
   volume: number;
   playMode: string;
@@ -216,6 +217,17 @@ export const usePlayerStore = defineStore('player', {
       this.scopedBotId = null;
     },
 
+    resetSessionState() {
+      this.bots = [];
+      this.activeBotId = null;
+      this.scopedBotId = null;
+      this.queues = {};
+      this.timings = {};
+      this.favoritedPlaylists = [];
+      this.savedQueuesEnabled = false;
+      this.lastFetchTime = 0;
+    },
+
     applyScopeFromQuery(requestedId: string | null) {
       const r = resolveScopedBot(requestedId, this.bots.map((b) => b.id));
       if (r) {
@@ -357,6 +369,9 @@ export const usePlayerStore = defineStore('player', {
       try {
         const res = await axios.get(`/api/player/${botId}/queue`);
         this.queues[botId] = res.data.queue ?? [];
+        if (res.data?.status && typeof res.data.status.id === 'string') {
+          this.updateBotStatus(botId, res.data.status);
+        }
       } catch {
         // ignore
       }
@@ -437,18 +452,30 @@ export const usePlayerStore = defineStore('player', {
 
     async addToQueue(query: string, platform: Platform = 'youtube') {
       if (!this.activeBotId) return;
-      await axios.post(`/api/player/${this.activeBotId}/add`, { query, platform });
+      const res = await axios.post(`/api/player/${this.activeBotId}/add`, { query, platform });
+      if (res.data?.message) this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
+      void this.fetchQueue();
     },
 
     async addToQueueById(songId: string, platform: Platform = 'youtube') {
       if (!this.activeBotId) return;
-      await axios.post(`/api/player/${this.activeBotId}/add-by-id`, { songId, platform });
+      const res = await axios.post(`/api/player/${this.activeBotId}/add-by-id`, { songId, platform });
+      if (res.data?.message) this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
+      void this.fetchQueue();
     },
 
     async addSong(song: Song) {
       if (!this.activeBotId) return;
-      const res = await axios.post(`/api/player/${this.activeBotId}/add-song`, { song });
-      if (res.data?.ok === false && res.data?.message) this.notify(res.data.message, 'error');
+      try {
+        const res = await axios.post(`/api/player/${this.activeBotId}/add-song`, { song });
+        if (res.data?.message) {
+          this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
+        }
+        void this.fetchQueue();
+      } catch (e: any) {
+        const msg = e?.response?.data?.error || e?.response?.data?.message || 'Failed to add track to queue';
+        this.notify(msg, 'error');
+      }
     },
 
     async playPlaylist(playlistId: string, platform: Platform = 'youtube') {

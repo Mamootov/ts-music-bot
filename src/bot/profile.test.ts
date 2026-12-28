@@ -473,4 +473,41 @@ describe("BotProfileManager checked TS6 profile lifecycle", () => {
     expect(warnCall![0].url).toBe("https://cdn.example.com/cover.jpg");
     expect(JSON.stringify(warnCall)).not.toContain("TOP_SECRET");
   });
+
+  it("routes cover download through ProxyRuntime when enabled and updates text metadata before slow cover download finishes", async () => {
+    const ts = makeMockTs() as any;
+    const logger: any = { child: () => logger, info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const coverDeferred = deferred<Response>();
+    const fetchWithProxy = vi.fn(() => coverDeferred.promise);
+    const proxyRuntime = { isEnabled: () => true, fetchWithProxy };
+    const pm = new BotProfileManager(
+      ts,
+      logger,
+      { ...cfgOff, avatarEnabled: true, nicknameEnabled: true, descriptionEnabled: true },
+      "Bot",
+      undefined,
+      undefined,
+      proxyRuntime,
+    );
+
+    const changePromise = pm.onSongChange({
+      ...fakeSong,
+      coverUrl: "https://i.ytimg.com/vi/abc/hqdefault.jpg",
+    });
+
+    // Wait a tick: nickname + description must ALREADY be sent while cover download is still pending!
+    await flush();
+    expect(ts.execCommand).toHaveBeenCalledWith(expect.stringContaining("client_nickname="));
+    expect(ts.execCommand).toHaveBeenCalledWith(expect.stringContaining("client_description="));
+    expect(fetchWithProxy).toHaveBeenCalledWith(
+      "https://i.ytimg.com/vi/abc/hqdefault.jpg",
+      expect.objectContaining({ method: "GET", timeoutMs: 8000 }),
+    );
+
+    const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    coverDeferred.resolve(new Response(jpg, { status: 200 }));
+    await changePromise;
+    expect(ts.uploadCalls).toHaveLength(1);
+    expect(ts.uploadCalls[0]).toEqual(jpg);
+  });
 });

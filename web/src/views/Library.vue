@@ -2,6 +2,22 @@
   <div class="library-page">
     <h1 class="page-title">Library</h1>
 
+    <section v-if="jellyfinAlbums.length > 0" class="section">
+      <h2 class="section-title">Recently Added (Jellyfin)</h2>
+      <div class="playlist-grid">
+        <RouterLink
+          v-for="album in jellyfinAlbums"
+          :key="album.id"
+          :to="{ name: 'album', params: { id: album.id }, query: { platform: 'jellyfin' } }"
+          class="playlist-card hover-scale"
+        >
+          <CoverArt :url="album.coverUrl" :size="160" :radius="10" :show-shadow="true" />
+          <div class="playlist-name">{{ album.name }}</div>
+          <div class="playlist-count">{{ album.artist }}</div>
+        </RouterLink>
+      </div>
+    </section>
+
     <section v-if="subsonicAlbums.length > 0" class="section">
       <h2 class="section-title">Recently Added (Subsonic)</h2>
       <div class="playlist-grid">
@@ -60,6 +76,26 @@
       </div>
     </section>
 
+    <!-- Uploaded Local Audio -->
+    <section v-if="localAudioEnabled && localSongs.length > 0" class="section">
+      <h2 class="section-title">
+        Uploaded Local Audio
+        <span class="section-count">{{ localSongs.length }}</span>
+      </h2>
+      <div class="song-list">
+        <SongCard
+          v-for="(song, i) in localSongs"
+          :key="`local-${song.id}`"
+          :song="song"
+          :index="i + 1"
+          :active="store.currentSong?.id === song.id"
+          @play="store.playSong(song)"
+          @playNext="store.playNextSong(song)"
+          @add="store.addSong(song)"
+        />
+      </div>
+    </section>
+
     <!-- Recently Played -->
     <section class="section">
       <h2 class="section-title">
@@ -82,7 +118,7 @@
       </div>
     </section>
 
-    <div v-if="!historyLoading && subsonicAlbums.length === 0 && userAvailable.length === 0 && history.length === 0" class="empty-state">
+    <div v-if="isLibraryEmpty" class="empty-state">
       <Icon icon="mdi:music-box-outline" class="empty-icon" />
       <div>Search YouTube, SoundCloud, or paste a stream URL to build your listening library.</div>
     </div>
@@ -101,10 +137,13 @@ import SongCard from '../components/SongCard.vue';
 import SourceTabs from '../components/SourceTabs.vue';
 
 const store = usePlayerStore();
+const jellyfinAlbums = computed(() => store.enabledProviders.includes('jellyfin') ? store.jellyfinLatestAlbums : []);
 const subsonicAlbums = computed(() => store.enabledProviders.includes('subsonic') ? store.subsonicLatestAlbums : []);
+const localAudioEnabled = computed(() => store.enabledProviders.includes('local'));
 
 const history = ref<Song[]>([]);
 const historyLoading = ref(true);
+const localSongs = ref<Song[]>([]);
 
 const userAvailable = computed<Source[]>(() => store.availableSources);
 const userSource = ref<Source>(loadTabSource('library.user', 'jellyfin'));
@@ -118,23 +157,73 @@ const userSourceSafe = computed<Source>(() =>
 
 const currentUserPlaylists = computed(() => store.userPlaylists[userSourceSafe.value] ?? []);
 
+const isLibraryEmpty = computed(() =>
+  !historyLoading.value &&
+  jellyfinAlbums.value.length === 0 &&
+  subsonicAlbums.value.length === 0 &&
+  store.favoritedPlaylists.length === 0 &&
+  localSongs.value.length === 0 &&
+  userAvailable.value.length === 0 &&
+  history.value.length === 0,
+);
+
+async function fetchLocalSongs() {
+  if (!localAudioEnabled.value) {
+    localSongs.value = [];
+    return;
+  }
+  try {
+    const res = await axios.get<{ songs?: Song[] }>('/api/music/local/list');
+    localSongs.value = Array.isArray(res.data?.songs) ? res.data.songs : [];
+  } catch {
+    localSongs.value = [];
+  }
+}
+
+let historyRequestSeq = 0;
+async function fetchHistory(botId: string | null) {
+  const seq = ++historyRequestSeq;
+  if (!botId) {
+    history.value = [];
+    historyLoading.value = false;
+    return;
+  }
+  historyLoading.value = true;
+  try {
+    const res = await axios.get(`/api/player/${encodeURIComponent(botId)}/history`);
+    if (seq === historyRequestSeq) {
+      history.value = res.data.history ?? [];
+    }
+  } catch {
+    if (seq === historyRequestSeq) history.value = [];
+  } finally {
+    if (seq === historyRequestSeq) historyLoading.value = false;
+  }
+}
+
+watch(
+  () => store.activeBotId,
+  (botId) => {
+    void fetchHistory(botId);
+  },
+  { immediate: true },
+);
+
+watch(localAudioEnabled, () => {
+  void fetchLocalSongs();
+});
+
 onMounted(async () => {
   if (!store.activeBotId) {
-    await store.fetchBots();
-  }
-
-  store.fetchHomeData();
-
-  if (store.activeBotId) {
     try {
-      const res = await axios.get(`/api/player/${store.activeBotId}/history`);
-      history.value = res.data.history ?? [];
+      await store.fetchBots();
     } catch {
-      // API may not be ready
+      // handled when session hydrates
     }
   }
 
-  historyLoading.value = false;
+  await store.fetchHomeData();
+  await fetchLocalSongs();
 });
 </script>
 

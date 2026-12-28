@@ -6,6 +6,7 @@ import { HttpQueryError } from "../ts-protocol/http-query.js";
 import type { ProfileConfig } from "../data/database.js";
 import type { QueuedSong } from "../audio/queue.js";
 import type { Logger } from "../logger.js";
+import type { ProxyRuntime } from "../net/proxy.js";
 
 const TS3_NICKNAME_MAX = 30;
 /** TS3 avatar max size — server default is ~300 KB. Use 200 KB to be safe. */
@@ -84,6 +85,7 @@ export class BotProfileManager {
     defaultNickname: string,
     private readonly resolveSubsonicCover?: (coverUrl: string) => Promise<Buffer | null> | undefined,
     private readonly resolveJellyfinCover?: (coverUrl: string) => Promise<Buffer | null> | undefined,
+    private readonly proxyRuntime?: Pick<ProxyRuntime, "fetchWithProxy" | "isEnabled">,
   ) {
     this.tsClient = tsClient;
     this.logger = logger.child({ component: "profile" });
@@ -144,23 +146,21 @@ export class BotProfileManager {
     this.currentSong = song;
     const context = this.createUpdateContext();
 
-    // 1. Avatar first — file transfer uses its own response tracker and
-    //    must run before sendCommandNoWait calls whose orphaned responses
-    //    could confuse the command matcher.
-    await this.updateAvatar(song, gen);
-    if (!this.isCurrentUpdate(context)) return;
-
-    // 2. Checked clientupdate sent by the visible client itself.
+    // 1. Apply lightweight text metadata first so slow/blocked cover image
+    //    downloads never stall nickname, description, or channel description updates.
+    //    All of these use checked execCommand/httpQuery rather than sendCommandNoWait.
     await this.updateClientProperties(song, context);
     if (!this.isCurrentUpdate(context)) return;
-    // 3. Description (clientedit on TS3, httpQuery on TS6)
     await this.updateDescription(song, context);
     if (!this.isCurrentUpdate(context)) return;
-    // 4. Checked channel description update.
     await this.updateChannelDescription(song, context);
     if (!this.isCurrentUpdate(context)) return;
-    // 5. Now-playing chat message
     if (song) await this.sendNowPlayingMessage(song);
+    if (!this.isCurrentUpdate(context)) return;
+
+    // 2. Avatar download & file transfer runs after text updates (guarded by
+    //    generation so superseded track transitions bail cleanly).
+    await this.updateAvatar(song, gen);
   }
 
   /** Reset permission-denied flags and bump generation on new connection. */
@@ -610,11 +610,27 @@ export class BotProfileManager {
   }
 
   private async downloadImage(url: string): Promise<Buffer | null> {
+    const maxBytes = 2 * 1024 * 1024; // 2 MB cap
     try {
+      if (this.proxyRuntime?.isEnabled()) {
+        const res = await this.proxyRuntime.fetchWithProxy(url, {
+          method: "GET",
+          timeoutMs: 8000,
+          maxResponseBytes: maxBytes + 1,
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length > maxBytes) {
+          throw new Error(`Cover image exceeds ${maxBytes} bytes`);
+        }
+        return buf;
+      }
       const resp = await axios.get(url, {
         responseType: "arraybuffer",
         timeout: 8000,
-        maxContentLength: 2 * 1024 * 1024, // 2 MB cap
+        maxContentLength: maxBytes,
       });
       return Buffer.from(resp.data);
     } catch (err) {

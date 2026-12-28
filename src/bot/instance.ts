@@ -111,6 +111,13 @@ async function startTrackForCommand(bot: BotInstance, song: QueuedSong | null): 
   if (!started) return reason ? `Cannot play: ${song.name} — ${reason}` : `Cannot play: ${song.name}`;
 }
 
+function serializeBotWork<T>(bot: unknown, fn: () => Promise<T>): Promise<T> {
+  const b = bot as { runExclusive?: <R>(work: () => Promise<R>) => Promise<R>; playGate?: Promise<unknown> };
+  return typeof b?.runExclusive === "function" && Boolean(b.playGate)
+    ? b.runExclusive(fn)
+    : fn();
+}
+
 /** Maps the persisted / command-line play-mode string to the PlayMode enum.
  *  Shared by the !mode command and the restart-restore path (#125). */
 const PLAY_MODE_BY_VALUE: Record<string, PlayMode> = {
@@ -169,6 +176,7 @@ export interface BotStatus {
   playing: boolean;
   paused: boolean;
   currentSong: QueuedSong | null;
+  currentIndex?: number;
   queueSize: number;
   volume: number;
   playMode: PlayMode;
@@ -354,6 +362,7 @@ export class BotInstance extends EventEmitter {
         ? this.subsonicProvider?.getProfileCover(coverUrl) : undefined,
       (coverUrl) => isProviderEnabled(this.config, "jellyfin")
         ? jfReportable?.getProfileCover?.(coverUrl) : undefined,
+      this.proxyRuntime,
     );
 
     // Best-effort: a corrupted/locked avatar file must not block bot startup.
@@ -457,6 +466,10 @@ export class BotInstance extends EventEmitter {
         .catch((err) => {
           this.logger.error({ err }, "playNext failed after trackEnd");
         });
+    });
+
+    this.player.on("stopped", () => {
+      this.emit("stateChange");
     });
 
     this.player.on("error", (err: Error) => {
@@ -1154,66 +1167,97 @@ export class BotInstance extends EventEmitter {
     if (!this.connected && AUDIO_COMMANDS.has(cmd.name)) {
       throw new Error("Bot is not connected to TeamSpeak.");
     }
-    switch (cmd.name) {
-      case "search":
-      case "find":
-        return this.cmdSearch(cmd);
-      case "play":
-        return this.cmdPlay(cmd, requesterName, requesterKey);
-      case "add":
-        return this.cmdAdd(cmd, requesterName, requesterKey);
-      case "playnext":
-      case "pn":
-        return this.cmdPlayNext(cmd, requesterName, requesterKey);
-      case "pause":
-        return this.cmdPause();
-      case "resume":
-        return this.cmdResume();
-      case "stop":
-        return this.cmdStop();
-      case "next":
-      case "skip":
-        return (await this.skipToNext()).message;
-      case "prev":
-        return this.cmdPrev();
-      case "vol":
-        return this.cmdVol(cmd);
-      case "now":
-        return this.cmdNow();
-      case "queue":
-      case "list":
-        return this.cmdQueue();
-      case "clear":
-        return this.cmdClear();
-      case "remove":
-        return this.cmdRemove(cmd);
-      case "mode":
-        return this.cmdMode(cmd);
-      case "playlist":
-        return this.cmdPlaylist(cmd, requesterName, requesterKey);
-      case "album":
-        return this.cmdAlbum(cmd, requesterName, requesterKey);
-      case "artist":
-        return this.cmdArtist(cmd, requesterName, requesterKey);
-      case "vote":
-        return this.cmdVote(msg);
-      case "lyrics":
-        return this.cmdLyrics();
-      case "move":
-        return this.cmdMove(cmd);
-      case "follow":
-        return this.cmdFollow(msg);
-      case "save":
-        return this.cmdSaveQueue(cmd);
-      case "load":
-        return this.cmdLoadQueue(cmd, requesterName, requesterKey);
-      case "queues":
-        return this.cmdListQueues();
-      case "help":
-        return this.cmdHelp();
-      default:
-        return `Unknown command: ${cmd.name}. Type ${this.config.commandPrefix}help for help.`;
-    }
+    const SERIALIZED_COMMANDS = new Set([
+      "play",
+      "add",
+      "playnext",
+      "pn",
+      "pause",
+      "resume",
+      "stop",
+      "next",
+      "skip",
+      "prev",
+      "clear",
+      "remove",
+      "playlist",
+      "album",
+      "artist",
+      "load",
+    ]);
+    const dispatch = async (): Promise<string | null> => {
+      switch (cmd.name) {
+        case "search":
+        case "find":
+          return this.cmdSearch(cmd);
+        case "play":
+          return this.cmdPlay(cmd, requesterName, requesterKey);
+        case "add":
+          return this.cmdAdd(cmd, requesterName, requesterKey);
+        case "playnext":
+        case "pn":
+          return this.cmdPlayNext(cmd, requesterName, requesterKey);
+        case "pause":
+          return this.cmdPause();
+        case "resume":
+          return this.cmdResume();
+        case "stop":
+          return this.cmdStop();
+        case "next":
+        case "skip":
+          return (await this.skipToNext()).message;
+        case "prev":
+          return this.cmdPrev();
+        case "vol":
+          return this.cmdVol(cmd);
+        case "now":
+          return this.cmdNow();
+        case "queue":
+        case "list":
+          return this.cmdQueue();
+        case "clear":
+          return this.cmdClear();
+        case "remove":
+          return this.cmdRemove(cmd);
+        case "mode":
+          return this.cmdMode(cmd);
+        case "playlist":
+          return this.cmdPlaylist(cmd, requesterName, requesterKey);
+        case "album":
+          return this.cmdAlbum(cmd, requesterName, requesterKey);
+        case "artist":
+          return this.cmdArtist(cmd, requesterName, requesterKey);
+        case "vote":
+          return this.cmdVote(msg);
+        case "lyrics":
+          return this.cmdLyrics();
+        case "move":
+          return this.cmdMove(cmd);
+        case "follow":
+          return this.cmdFollow(msg);
+        case "save":
+          return this.cmdSaveQueue(cmd);
+        case "load":
+          return this.cmdLoadQueue(cmd, requesterName, requesterKey);
+        case "queues":
+          return this.cmdListQueues();
+        case "help":
+          return this.cmdHelp();
+        default:
+          return `Unknown command: ${cmd.name}. Type ${this.config.commandPrefix}help for help.`;
+      }
+    };
+    return SERIALIZED_COMMANDS.has(cmd.name) ? serializeBotWork(this, dispatch) : dispatch();
+  }
+
+  /**
+   * True when no track is actively playing, paused (excluding stop-fade tail),
+   * or mid-resolution for startup.
+   */
+  isPlayerIdle(): boolean {
+    const state = this.player.getState();
+    const isStoppingFade = typeof this.player.isStopping === "function" && this.player.isStopping();
+    return (state === "idle" || isStoppingFade) && this.playbackRequest === undefined;
   }
 
   getProviderFor(platform: Platform): MusicProvider {
@@ -1670,8 +1714,19 @@ export class BotInstance extends EventEmitter {
     ].join("\n");
   }
 
+  private isPurePlaylistUrl(rawArgs: string): boolean {
+    const playlistRef = parsePlaylistRef(rawArgs);
+    if (!playlistRef) return false;
+    // A YouTube watch URL with &list=... carries a concrete video id; keep !play/!add focused on that video.
+    const songRef = parseSongRef(rawArgs);
+    return !(playlistRef.platform === "youtube" && songRef?.platform === "youtube");
+  }
+
   private async cmdPlay(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
     if (!cmd.args) return `Usage: ${this.config.commandPrefix}play <song name | #N | id <id> | URL>`;
+    if (this.isPurePlaylistUrl(cmd.args)) {
+      return this.cmdPlaylist(cmd, requesterName, requesterKey);
+    }
     const { song, error } = await this.resolvePlayQuery(cmd);
     if (error) return error;
     const song0 = song!;
@@ -1738,6 +1793,24 @@ export class BotInstance extends EventEmitter {
     requesterName?: string,
     requesterKey?: string,
   ): Promise<void> {
+    return serializeBotWork(this, () =>
+      (typeof this.loadSavedQueueUnlocked === "function"
+        ? this.loadSavedQueueUnlocked.bind(this)
+        : BotInstance.prototype.loadSavedQueueUnlocked.bind(this))(
+        songs,
+        mode,
+        requesterName,
+        requesterKey,
+      ),
+    );
+  }
+
+  private async loadSavedQueueUnlocked(
+    songs: StoredSong[],
+    mode: "replace" | "append",
+    requesterName?: string,
+    requesterKey?: string,
+  ): Promise<void> {
     const tagged = songs.map((s) =>
       this.withRequester(s, requesterName, requesterKey),
     );
@@ -1751,7 +1824,9 @@ export class BotInstance extends EventEmitter {
       this.player.resetFailures();
       if (first) await this.resolveAndPlay(first);
     } else {
-      const wasIdle = this.player.getState() === "idle";
+      const wasIdle = typeof this.isPlayerIdle === "function"
+        ? this.isPlayerIdle()
+        : this.player.getState() === "idle";
       this.queue.addMany(tagged);
       if (wasIdle && tagged.length > 0) {
         this.queue.playAt(this.queue.list().indexOf(tagged[0]));
@@ -1764,11 +1839,21 @@ export class BotInstance extends EventEmitter {
 
   private async cmdAdd(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
     if (!cmd.args) return `Usage: ${this.config.commandPrefix}add <song name | #N | id <id> | URL>`;
+    if (this.isPurePlaylistUrl(cmd.args)) {
+      const appendCmd: ParsedCommand = {
+        ...cmd,
+        name: "playlist",
+        flags: new Set([...cmd.flags, "a"]),
+      };
+      return this.cmdPlaylist(appendCmd, requesterName, requesterKey);
+    }
     const { song, error } = await this.resolvePlayQuery(cmd);
     if (error) return error;
     const s = song!;
 
-    const wasIdle = this.player.getState() === "idle";
+    const wasIdle = typeof this.isPlayerIdle === "function"
+      ? this.isPlayerIdle()
+      : this.player.getState() === "idle";
     const index = this.queue.add(this.withRequester(s, requesterName, requesterKey));
 
     // If nothing was playing, start this newly-added song immediately.
@@ -1788,11 +1873,16 @@ export class BotInstance extends EventEmitter {
 
   private async cmdPlayNext(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
     if (!cmd.args) return `Usage: ${this.config.commandPrefix}playnext <song name | #N | id <id> | URL>`;
+    if (this.isPurePlaylistUrl(cmd.args)) {
+      return `Playlist URLs cannot be inserted with playnext. Use ${this.config.commandPrefix}playlist <url> or ${this.config.commandPrefix}add <url>.`;
+    }
     const { song, error } = await this.resolvePlayQuery(cmd);
     if (error) return error;
     const s = song!;
 
-    const wasIdle = this.player.getState() === "idle";
+    const wasIdle = typeof this.isPlayerIdle === "function"
+      ? this.isPlayerIdle()
+      : this.player.getState() === "idle";
     // Capture the slot addNext WILL insert at, before mutating the queue.
     // addNext pushes when currentIndex<0 (slot = size); otherwise splices
     // at currentIndex+1. Using size-1 after addNext was wrong when the
@@ -2064,6 +2154,25 @@ export class BotInstance extends EventEmitter {
     const songs = await provider.getPlaylistSongs(playlistId);
     if (songs.length === 0) return "Playlist is empty or not found";
 
+    if (cmd.flags.has("a")) {
+      const wasIdle = typeof this.isPlayerIdle === "function"
+        ? this.isPlayerIdle()
+        : this.player.getState() === "idle";
+      const firstIndex = this.queue.size();
+      for (const song of songs) {
+        this.queue.add(this.withRequester({ ...song, platform: provider.platform }, requesterName, requesterKey));
+      }
+      if (wasIdle) {
+        const first = this.queue.playAt(firstIndex);
+        this.player.resetFailures();
+        const failure = await startTrackForCommand(this, first);
+        this.emit("stateChange");
+        return failure ?? `Appended ${songs.length} songs. Now playing: ${first?.name ?? "unknown"}`;
+      }
+      this.emit("stateChange");
+      return `Appended ${songs.length} songs to queue.`;
+    }
+
     this.listening?.finish("skipped");
     this.player.stop();
     this.queue.clear();
@@ -2184,8 +2293,12 @@ export class BotInstance extends EventEmitter {
 
   private async cmdMove(cmd: ParsedCommand): Promise<string> {
     if (!cmd.args) return "Usage: !move <channel name or ID>";
-    await this.tsClient.joinChannel(cmd.args);
-    return `Moved to channel: ${cmd.args}`;
+    try {
+      await this.tsClient.joinChannel(cmd.args);
+      return `Moved to channel: ${cmd.args}`;
+    } catch (err) {
+      return `Failed to move to channel "${cmd.args}": ${(err as Error).message}`;
+    }
   }
 
   private async cmdFollow(msg?: TS3TextMessage): Promise<string> {
@@ -2241,8 +2354,11 @@ export class BotInstance extends EventEmitter {
     const full = meta ? this.database.getSavedQueue(meta.id) : null;
     if (!full) return `Saved queue not found: "${name}".`;
     const mode = cmd.flags.has("a") ? "append" : "replace";
-    if (requesterName || requesterKey) await this.loadSavedQueue(full.songs, mode, requesterName, requesterKey);
-    else await this.loadSavedQueue(full.songs, mode);
+    const loader = typeof this.loadSavedQueueUnlocked === "function"
+      ? this.loadSavedQueueUnlocked.bind(this)
+      : this.loadSavedQueue.bind(this);
+    if (requesterName || requesterKey) await loader(full.songs, mode, requesterName, requesterKey);
+    else await loader(full.songs, mode);
     return mode === "append"
       ? `Appended "${name}" (${full.songs.length} tracks) to queue.`
       : `Loaded "${name}" (${full.songs.length} tracks).`;
@@ -2505,9 +2621,11 @@ export class BotInstance extends EventEmitter {
   }
 
   private extractId(input: string): string {
-    const match = input.match(/[?&]id=(\d+)/);
+    const trimmed = input.trim();
+    if (!/^https?:\/\//i.test(trimmed)) return input;
+    const match = trimmed.match(/[?&]id=(\d+)/);
     if (match) return match[1];
-    const pathMatch = input.match(/\/(\d+)/);
+    const pathMatch = trimmed.match(/\/(\d+)/);
     if (pathMatch) return pathMatch[1];
     return input;
   }
@@ -2533,6 +2651,7 @@ export class BotInstance extends EventEmitter {
 
   getStatus(): BotStatus {
     const playerState = this.player.getState();
+    const isStoppingFade = typeof this.player.isStopping === "function" && this.player.isStopping();
     const recovery = this.streamRecovery;
     const recoveryPaused = playerState === "idle" && recovery?.pauseRequested &&
       recovery.song === this.queue.current() && recovery.generation === this.lifecycleGeneration &&
@@ -2542,14 +2661,19 @@ export class BotInstance extends EventEmitter {
       name: this.name,
       connected: this.connected,
       playing: playerState === "playing",
-      paused: playerState === "paused" || !!recoveryPaused,
+      paused: (playerState === "paused" && !isStoppingFade) || !!recoveryPaused,
       currentSong: this.queue.current(),
+      currentIndex: this.queue.getCurrentIndex(),
       queueSize: this.queue.size(),
       volume: this.player.getVolume(),
       playMode: this.queue.getMode(),
       elapsed: this.player.getElapsed(),
       effectiveDuration: this.effectiveDuration,
     };
+  }
+
+  async joinChannel(channelName: string, password?: string): Promise<void> {
+    await this.tsClient.joinChannel(channelName, password);
   }
 
   getQueue(): QueuedSong[] {

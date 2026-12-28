@@ -11,7 +11,7 @@ import { jellyfinQueueSong } from "../../music/jellyfin.js";
 import { subsonicQueueSong } from "../../music/subsonic.js";
 import { GUEST_USERNAME } from "../../data/users.js";
 import type { Logger } from "../../logger.js";
-import { parseCommand } from "../../bot/commands.js";
+import { parseCommand, type ParsedCommand } from "../../bot/commands.js";
 import { parsePlaylistRef, parseSongRef } from "../../bot/song-ref.js";
 import { requireBotAccess } from "../middleware/requirePermission.js";
 import { authorize } from "../middleware/authorize.js";
@@ -119,13 +119,39 @@ export function createPlayerRouter(
     });
   }
 
-  const platformFlag = (platform: unknown): string => {
-    if (platform === "youtube") return "-y";
-    if (platform === "soundcloud") return "-s";
-    if (platform === "jellyfin") return "-j";
-    if (platform === "subsonic") return "-u";
-    return "";
+  const platformFlagChar = (platform: unknown): string | null => {
+    if (platform === "youtube") return "y";
+    if (platform === "soundcloud") return "s";
+    if (platform === "jellyfin") return "j";
+    if (platform === "subsonic") return "u";
+    return null;
   };
+
+  const buildCommand = (
+    name: string,
+    args: string,
+    platform?: unknown,
+    extraFlags: string[] = [],
+  ): ParsedCommand => {
+    const flags = new Set<string>(extraFlags);
+    const pFlag = platformFlagChar(platform);
+    if (pFlag) flags.add(pFlag);
+    const trimmed = args.trim();
+    return {
+      name,
+      args: trimmed,
+      rawArgs: trimmed ? trimmed.split(/\s+/) : [],
+      flags,
+    };
+  };
+
+  const isBotIdle = (bot: BotInstance): boolean =>
+    typeof bot.isPlayerIdle === "function"
+      ? bot.isPlayerIdle()
+      : bot.getPlayer().getState() === "idle";
+
+  const isCommandFailureReply = (reply: string): boolean =>
+    /^(?:Cannot play|Unsupported URL|Proxy connection failed|Could not reach|No song found|No results found|No playlists found|No albums found|Failed to|Playlist is empty|Playlist URLs cannot|Bot is not connected|yt-dlp is not installed|Source |Local audio|Usage:|Invalid |Error:)/i.test(reply);
 
   function rejectDisabledSource(res: Response, bot: BotInstance, platform: unknown): boolean {
     if (platform === "local" && typeof bot.isLocalAudioEnabled === "function" && !bot.isLocalAudioEnabled()) {
@@ -160,15 +186,11 @@ export function createPlayerRouter(
       const bot = (req as any).bot;
       const { query, platform } = req.body;
       if (rejectDisabledSource(res, bot, platform)) return;
-      if (!query) {
+      if (typeof query !== "string" || !query.trim()) {
         res.status(400).json({ error: "query is required" });
         return;
       }
-      const cmd = parseCommand(`!play ${platformFlag(platform)} ${query}`.trim(), "!");
-      if (!cmd) {
-        res.status(400).json({ error: "Invalid command" });
-        return;
-      }
+      const cmd = buildCommand("play", query, platform);
       const response = await bot.executeCommand(cmd, undefined, requesterName(req), requesterKey(req));
       res.json({ message: response });
     } catch (err) {
@@ -176,7 +198,21 @@ export function createPlayerRouter(
     }
   });
 
-  router.post("/:botId/play-url", authorize({ roomPlayback: true, capability: "player.control" }), async (req, res) => {
+  const authorizePlayUrl = (req: Request<Record<string, string>>, res: Response, next: () => void) => {
+    const enqueue = req.body?.enqueue === true;
+    const rawUrl = typeof req.body?.url === "string" ? req.body.url.trim() : "";
+    if (enqueue) {
+      return authorize({ roomPlayback: true, capability: "player.queue", guestFlag: "addToQueue" })(req, res, next);
+    }
+    const isPlaylist = Boolean(rawUrl && parsePlaylistRef(rawUrl));
+    return authorize({
+      roomPlayback: true,
+      capability: "player.control",
+      guestFlag: isPlaylist ? "playCollection" : "playNow",
+    })(req, res, next);
+  };
+
+  router.post("/:botId/play-url", authorizePlayUrl, async (req, res) => {
     try {
       const bot = (req as any).bot;
       const rawUrl = typeof req.body?.url === "string" ? req.body.url.trim() : "";
@@ -196,21 +232,25 @@ export function createPlayerRouter(
       const targetPlatform = playlistRef?.platform ?? songRef!.platform!;
       if (rejectDisabledSource(res, bot, targetPlatform)) return;
 
-      const cmdStr = playlistRef
-        ? `!playlist ${rawUrl}`
-        : enqueue
-          ? `!add ${rawUrl}`
-          : `!play ${rawUrl}`;
-      const cmd = parseCommand(cmdStr, "!");
-      if (!cmd) {
-        res.status(400).json({ error: "Invalid URL command" });
+      if (typeof bot.isConnected === "function" && !bot.isConnected()) {
+        res.json({ ok: false, message: "Bot is not connected to TeamSpeak." });
         return;
       }
+
+      const cmd = playlistRef
+        ? buildCommand("playlist", rawUrl, undefined, enqueue ? ["a"] : [])
+        : buildCommand(enqueue ? "add" : "play", rawUrl);
       const response = await bot.executeCommand(cmd, undefined, requesterName(req), requesterKey(req));
-      const failed = /^(?:Cannot play|Unsupported URL|Proxy connection failed|Could not reach|No song found|No results found|Failed to|Playlist |yt-dlp is not installed)/i.test(response);
-      res.json({ ok: !failed, message: response });
+      const reply = typeof response === "string" ? response : "";
+      const failed = !reply || isCommandFailureReply(reply);
+      res.json({ ok: !failed, message: reply });
     } catch (err) {
-      res.status(500).json({ error: musicRequestError(err).message });
+      const message = musicRequestError(err).message;
+      if (/Bot is not connected/i.test(message)) {
+        res.json({ ok: false, message });
+        return;
+      }
+      res.status(500).json({ error: message });
     }
   });
 
@@ -224,11 +264,7 @@ export function createPlayerRouter(
         return;
       }
       if (rejectDisabledSource(res, bot, platform)) return;
-      const cmd = parseCommand(`!add ${platformFlag(platform)} ${target}`.trim(), "!");
-      if (!cmd) {
-        res.status(400).json({ error: "Invalid command" });
-        return;
-      }
+      const cmd = buildCommand("add", target, platform);
       const response = await bot.executeCommand(cmd, undefined, requesterName(req), requesterKey(req));
       res.json({ message: response });
     } catch (err) {
@@ -385,10 +421,8 @@ export function createPlayerRouter(
       const bot = (req as any).bot;
       const { playlistId, platform } = req.body;
       if (rejectDisabledSource(res, bot, platform)) return;
-      const cmd = parseCommand(
-        `!playlist ${platformFlag(platform)} ${platform === "subsonic" ? `id:${playlistId}` : playlistId}`.trim(),
-        "!"
-      )!;
+      const targetArg = platform === "subsonic" ? `id:${playlistId}` : String(playlistId ?? "");
+      const cmd = buildCommand("playlist", targetArg, platform);
       const response = await bot.executeCommand(cmd, undefined, requesterName(req), requesterKey(req));
       res.json({ message: response });
     } catch (err) {
@@ -507,7 +541,7 @@ export function createPlayerRouter(
       if (rejectDisabledSource(res, bot, song.platform)) return;
       const body = await bot.runExclusive(async () => {
         const queue = bot.getQueueManager();
-        const wasIdle = bot.getPlayer().getState() === "idle";
+        const wasIdle = isBotIdle(bot);
         const insertedAt =
           queue.getCurrentIndex() < 0 ? queue.size() : queue.getCurrentIndex() + 1;
         queue.addNext(withQueueRequester(song, requesterName(req), requesterKey(req)));
@@ -518,11 +552,13 @@ export function createPlayerRouter(
           let reason: string | undefined;
           const ok = await bot.resolveAndPlay(queue.current()!, (failure: PlayFailure) => { reason = failure.message; });
           if (!ok) {
+            bot.emit?.("stateChange");
             return { ok: false, message: whyUnplayable(song, reason) };
           }
           return { ok: true, message: `Now playing: ${song.name || "Unknown"} - ${song.artist || "Unknown"}` };
         }
 
+        bot.emit?.("stateChange");
         return { ok: true, message: `Up next: ${song.name || "Unknown"} - ${song.artist || "Unknown"}` };
       });
       res.json(body);
@@ -541,14 +577,22 @@ export function createPlayerRouter(
       }
       if (rejectDisabledSource(res, bot, song.platform)) return;
       const body = await bot.runExclusive(async () => {
-        const queue = bot.getQueueManager();
-        const insertedAt =
-          queue.getCurrentIndex() < 0 ? queue.size() : queue.getCurrentIndex() + 1;
-        queue.addNext(withQueueRequester(song, requesterName(req), requesterKey(req)));
-        queue.playAt(insertedAt);
-        bot.getPlayer().resetFailures();
+        const requested = withQueueRequester(song, requesterName(req), requesterKey(req));
         let reason: string | undefined;
-        const ok = await bot.resolveAndPlay(queue.current()!, (failure: PlayFailure) => { reason = failure.message; });
+        // Resolve the audio URL BEFORE mutating queue/currentIndex (matching playSingleSong)
+        // so failed resolution never desyncs current track UI from audible playback.
+        const ok = await bot.resolveAndPlay(
+          requested,
+          (failure: PlayFailure) => { reason = failure.message; },
+          () => {
+            const queue = bot.getQueueManager();
+            const insertedAt =
+              queue.getCurrentIndex() < 0 ? queue.size() : queue.getCurrentIndex() + 1;
+            queue.addNext(requested);
+            queue.playAt(insertedAt);
+            bot.getPlayer().resetFailures();
+          },
+        );
         if (!ok) {
           return { ok: false, message: whyUnplayable(song, reason) };
         }
@@ -571,7 +615,7 @@ export function createPlayerRouter(
       if (rejectDisabledSource(res, bot, song.platform)) return;
       const body = await bot.runExclusive(async () => {
         const queue = bot.getQueueManager();
-        const wasIdle = bot.getPlayer().getState() === "idle";
+        const wasIdle = isBotIdle(bot);
         const index = queue.add(withQueueRequester(song, requesterName(req), requesterKey(req)));
 
         if (wasIdle) {
@@ -580,12 +624,13 @@ export function createPlayerRouter(
           let reason: string | undefined;
           const ok = await bot.resolveAndPlay(added, failure => { reason = failure.message; });
           if (!ok) {
-            bot.emit("stateChange");
+            bot.emit?.("stateChange");
             return { ok: false, message: `Added to queue, but ${whyUnplayable(added, reason)}` };
           }
           return { ok: true, message: `Now playing: ${song.name || "Unknown"} - ${song.artist || "Unknown"}` };
         }
 
+        bot.emit?.("stateChange");
         return { ok: true, message: `Added to queue: ${song.name || "Unknown"} - ${song.artist || "Unknown"} (position ${index + 1})` };
       });
       res.json(body);
@@ -603,18 +648,27 @@ export function createPlayerRouter(
 
       const song = await provider.getSongDetail(songId);
       if (!song) {
-        res.json({ message: "Song not found" });
+        res.json({ ok: false, message: "Song not found" });
         return;
       }
 
       const body = await bot.runExclusive(async () => {
         const queue = bot.getQueueManager();
+        const wasIdle = isBotIdle(bot);
         const index = queue.add(withQueueRequester({ ...song, platform: provider.platform }, requesterName(req), requesterKey(req)));
-        if (bot.getPlayer().getState() === "idle") {
-          const first = queue.play();
-          if (first) await bot.resolveAndPlay(first);
+        if (wasIdle) {
+          const added = queue.playAt(index)!;
+          bot.getPlayer().resetFailures();
+          let reason: string | undefined;
+          const ok = await bot.resolveAndPlay(added, (failure: PlayFailure) => { reason = failure.message; });
+          if (!ok) {
+            bot.emit?.("stateChange");
+            return { ok: false, message: `Added to queue, but ${whyUnplayable(added, reason)}` };
+          }
+          return { ok: true, message: `Now playing: ${song.name} - ${song.artist}` };
         }
-        return { message: `Added: ${song.name} - ${song.artist} (position ${index + 1})` };
+        bot.emit?.("stateChange");
+        return { ok: true, message: `Added: ${song.name} - ${song.artist} (position ${index + 1})` };
       });
       res.json(body);
     } catch (err) {

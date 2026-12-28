@@ -398,4 +398,104 @@ describe("TS3Client voice send failure lifecycle", () => {
     expect(records.filter(record => record.level === "warn").filter(record => String(record.args[1]).includes("udp send error"))).toHaveLength(1);
     expect(JSON.stringify(records)).not.toContain("credential-secret");
   });
+
+  it("joinChannel resolves channel from client.view.channels (including Parent/Child paths) without ServerQuery channellist and throws on missing/bad password", async () => {
+    const sendSpy = vi.spyOn(sdk, "send").mockResolvedValue([]);
+    const chLobby = { id: 1n, name: "Lobby", parentID: 0n };
+    const chParent = { id: 2n, name: "Lounge", parentID: 0n };
+    const chMusic = { id: 12n, name: "Music Room", parentID: 2n };
+    (sdk as any).view = {
+      status: "live",
+      channels: new Map([
+        [1n, chLobby],
+        [2n, chParent],
+        [12n, chMusic],
+      ]),
+      path: (id: bigint) => (id === 12n ? [chParent, chMusic] : [chLobby]),
+      whenReady: async () => {},
+    };
+
+    // Resolves by trimmed case-insensitive name using client.view without invoking channellist
+    await client.joinChannel("  music room  ", "secret-pw");
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(sendSpy.mock.calls[0][0]).toMatchObject({
+      command: "clientmove",
+      params: [
+        ["clid", 42],
+        ["cid", 12n],
+        ["cpw", "secret-pw"],
+      ],
+    });
+
+    // Resolves by Parent/Child path
+    sendSpy.mockClear();
+    await client.joinChannel("Lounge/Music Room", "pw2");
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(sendSpy.mock.calls[0][0].command).toBe("clientmove");
+
+    // Skips moveClient if already in the target channel
+    sendSpy.mockClear();
+    sdk.channelID = 12n;
+    await client.joinChannel("Music Room");
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    // Missing channel throws an explicit error (not swallowed)
+    sdk.channelID = 1n;
+    await expect(client.joinChannel("Nonexistent Room")).rejects.toThrow('Channel "Nonexistent Room" not found');
+
+    // Invalid channel password (id=781) throws and is NOT swallowed
+    sendSpy.mockRejectedValueOnce(Object.assign(new Error("invalid channel password (id=781)"), { code: 781 }));
+    await expect(client.joinChannel("Music Room", "wrong")).rejects.toThrow(/invalid channel password/i);
+
+    // Error 770 (already member of channel) is treated as success
+    sendSpy.mockRejectedValueOnce(Object.assign(new Error("already member of channel (id=770)"), { code: 770 }));
+    await expect(client.joinChannel("Music Room")).resolves.toBeUndefined();
+  });
+
+  it("connect() passes defaultChannel/defaultChannelPassword in sdkOptions and rejects cleanly when joining channel fails", async () => {
+    client.disconnect();
+    let capturedOptions: SDKClientOptions | undefined;
+    onCreateSdk = (fake) => {
+      capturedOptions = fake.options;
+      vi.spyOn(fake, "send").mockImplementation(async (req) => {
+        if (req.command === "channellist") {
+          return [{ cid: "15", channel_name: "VIP", pid: "0", channel_order: "0" }];
+        }
+        if (req.command === "clientmove") {
+          throw Object.assign(new Error("invalid channel password (id=781)"), { code: 781 });
+        }
+        return [];
+      });
+    };
+    client = createClient({
+      defaultChannel: "  VIP  ",
+      channelPassword: "bad-password",
+    });
+    await expect(client.connect()).rejects.toThrow(/invalid channel password/i);
+    expect(capturedOptions?.defaultChannel).toBe("VIP");
+    expect(capturedOptions?.defaultChannelPassword).toBe("bad-password");
+  });
+
+  it("connect() resolves SRV/Nickname endpoint BEFORE detectServerProtocol and TS6HttpQuery", async () => {
+    client.disconnect();
+    const { TrackingVoiceEndpointResolver } = await import("./voice-endpoint.js");
+    const resolver = new TrackingVoiceEndpointResolver(
+      {
+        resolve: async () => [{ addr: "203.0.113.55:10025", source: "SRV" }],
+      },
+      async (h) => h,
+      null,
+    );
+    const detectSpy = vi.fn(async () => ({ protocol: "ts6" as const, queryPort: 10080, voicePort: 10025 }));
+    client = createClient({
+      host: "clan.example.org",
+      port: 9987,
+      serverProtocol: undefined,
+      voiceEndpointResolver: resolver,
+      detectServerProtocolFn: detectSpy,
+    });
+    await client.connect();
+    expect(detectSpy).toHaveBeenCalledWith("203.0.113.55", 10025, 3000, { ts3QueryPort: 10011, ts6HttpPort: 10080 });
+    expect((client.getHttpQuery() as any)?.options?.host).toBe("203.0.113.55");
+  });
 });

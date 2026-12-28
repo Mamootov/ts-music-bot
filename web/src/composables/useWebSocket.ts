@@ -5,19 +5,32 @@ export function useWebSocket() {
   const connected = ref(false);
   let ws: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let closedManually = false;
 
   function connect() {
+    closedManually = false;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${protocol}//${window.location.host}/ws`;
 
-    ws = new WebSocket(url);
+    const socket = new WebSocket(url);
+    ws = socket;
 
-    ws.onopen = () => {
+    socket.onopen = () => {
+      if (ws !== socket) return;
       connected.value = true;
       console.log('WebSocket connected');
     };
 
-    ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
+      if (ws !== socket) return;
       const data = JSON.parse(event.data);
       const store = usePlayerStore();
 
@@ -66,20 +79,35 @@ export function useWebSocket() {
       }
     };
 
-    ws.onclose = () => {
-      connected.value = false;
-      // Reconnect after 3 seconds
-      reconnectTimer = setTimeout(connect, 3000);
+    socket.onclose = () => {
+      if (ws === socket) {
+        ws = null;
+        connected.value = false;
+      }
+      if (!closedManually && !reconnectTimer) {
+        // Reconnect after 3 seconds
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          if (!closedManually) connect();
+        }, 3000);
+      }
     };
 
-    ws.onerror = () => {
-      ws?.close();
+    socket.onerror = () => {
+      socket.close();
     };
   }
 
   function disconnect() {
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    ws?.close();
+    closedManually = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    const active = ws;
+    ws = null;
+    connected.value = false;
+    active?.close();
   }
 
   onUnmounted(disconnect);

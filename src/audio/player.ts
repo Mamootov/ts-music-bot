@@ -401,6 +401,7 @@ export class AudioPlayer extends EventEmitter {
   stop(keepAlive = false): void {
     const wasRunning = this.frameLoopRunning;
     const deadline = this.nextFrameTime;
+    const wasStoppingFade = this.stopAfterPauseTail;
     this.transitionSilence = keepAlive;
     this.stopAfterPauseTail = false;
     this.sessionId++;
@@ -439,6 +440,9 @@ export class AudioPlayer extends EventEmitter {
       this.frameLoopRunning = true;
       this.nextFrameTime = wasRunning ? Math.max(performance.now(), deadline - FRAME_DURATION_MS) : performance.now();
       this.scheduleNextFrame();
+    }
+    if (wasStoppingFade) {
+      this.emit("stopped");
     }
   }
 
@@ -508,9 +512,10 @@ export class AudioPlayer extends EventEmitter {
       const frameSent = this.framesPlayed > framesBeforeTick;
 
       const elapsed = this.getElapsed();
-      const isNearEnd = this.currentSongDuration > 0
-        ? (this.currentSongDuration - elapsed) <= 5
-        : true;
+      // Only use the short 5-second end-of-track cutoff for finite tracks that are
+      // actually near their known duration. Live/direct streams (duration <= 0)
+      // must use the full 60-second stall watchdog so buffering/jitter doesn't kill them.
+      const isNearEnd = this.currentSongDuration > 0 && (this.currentSongDuration - elapsed) <= 5;
 
       if (this.state === "playing" && !frameSent && this.ffmpeg !== null && this.pcmBuffer.length < PCM_FRAME_BYTES) {
         this.emptyFrameAttempts++;
@@ -729,6 +734,7 @@ export class AudioPlayer extends EventEmitter {
 
   getDuckingGain(): number { return this.duckingGainAt(performance.now()); }
   getState(): PlayerState { return this.state; }
+  isStopping(): boolean { return this.stopAfterPauseTail; }
   getPlaybackSessionId(): number { return this.sessionId; }
   getLastFailureKind(): FfmpegFailureKind { return this.ffmpegDiagnostics?.getFailureKind() ?? null; }
   getLastDiagnosticSummary(): string | null { return this.ffmpegDiagnostics?.getSummary() ?? null; }

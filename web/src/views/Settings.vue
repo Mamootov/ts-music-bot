@@ -296,6 +296,10 @@
                       <label for="new-bot-channel-id">Channel ID (optional)</label>
                       <input id="new-bot-channel-id" v-model="newBotChannelId" :disabled="!!newBotChannel" class="input" :class="{ disabled: !!newBotChannel }" placeholder="e.g. 12" />
                     </div>
+                    <div class="form-group create-field-wide">
+                      <label for="new-bot-channel-password">Channel Password (optional)</label>
+                      <input id="new-bot-channel-password" v-model="newBotChannelPassword" class="input" type="password" placeholder="Leave blank if channel has no password" />
+                    </div>
                     <div class="form-group">
                       <label for="new-bot-allowed-groups">Allowed Server Groups (Poke)</label>
                       <input id="new-bot-allowed-groups" v-model="newBotAllowedGroupsText" class="input" placeholder="e.g. 6, 12" />
@@ -1247,6 +1251,7 @@ const newBotTs6ApiKey = ref('');
 const newBotNickname = ref('MusicBot');
 const newBotChannel = ref('');
 const newBotChannelId = ref('');
+const newBotChannelPassword = ref('');
 const newBotServerPassword = ref('');
 const newBotAllowedGroupsText = ref('');
 const newBotAllowedUsersText = ref('');
@@ -1672,8 +1677,9 @@ async function createBot() {
       serverProtocol: newBotProtocol.value,
       ts6ApiKey: newBotTs6ApiKey.value || undefined,
       nickname: newBotNickname.value.trim() || newBotName.value.trim(),
-      defaultChannel: newBotChannel.value || undefined,
-      channelId: newBotChannelId.value || undefined,
+      defaultChannel: newBotChannel.value.trim() || undefined,
+      channelId: newBotChannelId.value.trim() || undefined,
+      channelPassword: newBotChannelPassword.value || undefined,
       serverPassword: newBotServerPassword.value || undefined,
       allowedGroups: parseGroupList(newBotAllowedGroupsText.value),
       allowedUsers: parseUidList(newBotAllowedUsersText.value),
@@ -1694,6 +1700,7 @@ async function createBot() {
     newBotNickname.value = 'MusicBot';
     newBotChannel.value = '';
     newBotChannelId.value = '';
+    newBotChannelPassword.value = '';
     newBotServerPassword.value = '';
     newBotAllowedGroupsText.value = '';
     newBotAllowedUsersText.value = '';
@@ -1756,15 +1763,15 @@ async function saveEditBot() {
   if (!editingBot.value) return;
   editBotError.value = '';
   try {
-    await axios.put(`/api/bot/${editingBot.value}`, {
+    const res = await axios.put(`/api/bot/${editingBot.value}`, {
       name: editForm.name.trim(),
       serverAddress: editForm.serverAddress.trim(),
       serverPort: Number(editForm.serverPort),
       serverProtocol: editForm.serverProtocol,
       ...(editForm.ts6ApiKey ? { ts6ApiKey: editForm.ts6ApiKey } : {}),
       nickname: editForm.nickname.trim(),
-      defaultChannel: editForm.defaultChannel,
-      channelId: editForm.channelId,
+      defaultChannel: editForm.defaultChannel.trim(),
+      channelId: editForm.channelId.trim(),
       channelPassword: editForm.channelPassword,
       serverPassword: editForm.serverPassword,
       autoStart: editForm.autoStart,
@@ -1773,7 +1780,13 @@ async function saveEditBot() {
     });
     editingBot.value = null;
     await store.fetchBots();
-    store.notify('Bot settings saved', 'info');
+    if (res.data?.moveError) {
+      store.notify(`Bot settings saved, but could not move to channel: ${res.data.moveError}`, 'error');
+    } else if (res.data?.moved) {
+      store.notify('Bot settings saved and moved to channel', 'info');
+    } else {
+      store.notify('Bot settings saved', 'info');
+    }
   } catch (err: any) {
     editBotError.value = err?.response?.data?.error || 'Failed to update bot settings.';
   }

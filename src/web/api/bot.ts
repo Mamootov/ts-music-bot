@@ -650,10 +650,10 @@ export function createBotRouter(
         serverAddress: parsedAddress.host,
         serverPort: parsedAddress.hasExplicitPort ? parsedAddress.port : (portCheck.value ?? 9987),
         nickname: nickname.trim(),
-        defaultChannel,
-        channelId,
-        channelPassword,
-        serverPassword,
+        defaultChannel: typeof defaultChannel === "string" ? defaultChannel.trim() : undefined,
+        channelId: typeof channelId === "string" ? channelId.trim() : undefined,
+        channelPassword: typeof channelPassword === "string" ? channelPassword : undefined,
+        serverPassword: typeof serverPassword === "string" ? serverPassword : undefined,
         serverProtocol: protoCheck.value,
         ts6ApiKey: typeof ts6ApiKey === "string" ? ts6ApiKey : undefined,
         autoStart: autoStart ?? false,
@@ -733,22 +733,50 @@ export function createBotRouter(
         res.status(400).json({ error: "serverAddress must be a valid hostname, IP, or server nickname" });
         return;
       }
-      botManager.updateBot(req.params.id, {
+      const updateResult = botManager.updateBot(req.params.id, {
         name: typeof name === "string" ? name.trim() : undefined,
         serverAddress: parsedAddress ? parsedAddress.host : undefined,
         serverPort: parsedAddress?.hasExplicitPort ? parsedAddress.port : portCheck.value,
         nickname: typeof nickname === "string" ? nickname.trim() : undefined,
-        defaultChannel,
-        channelId,
-        channelPassword,
-        serverPassword,
+        defaultChannel: typeof defaultChannel === "string" ? defaultChannel.trim() : undefined,
+        channelId: typeof channelId === "string" ? channelId.trim() : undefined,
+        channelPassword: typeof channelPassword === "string" ? channelPassword : undefined,
+        serverPassword: typeof serverPassword === "string" ? serverPassword : undefined,
         serverProtocol: protoCheck.value,
         ts6ApiKey: typeof ts6ApiKey === "string" ? ts6ApiKey : undefined,
         autoStart,
         allowedGroups: groupsCheck.value,
         allowedUsers: usersCheck.value,
       });
-      res.json({ success: true });
+      // When the bot is already connected and the user changed channel settings without
+      // changing server/nickname/protocol, move it into the target channel immediately.
+      let moved: boolean | undefined;
+      let moveError: string | undefined;
+      if (
+        updateResult?.channelChanged &&
+        !updateResult.reconnectRequired &&
+        updateResult.targetChannel &&
+        typeof bot.isConnected === "function" &&
+        bot.isConnected() &&
+        typeof bot.joinChannel === "function"
+      ) {
+        try {
+          await bot.joinChannel(
+            updateResult.targetChannel,
+            updateResult.channelPassword || undefined,
+          );
+          moved = true;
+        } catch (err) {
+          moved = false;
+          moveError = (err as Error).message || "Failed to move to channel";
+          logger.warn({ err, botId: req.params.id, targetChannel: updateResult.targetChannel }, "Live channel move failed after bot update");
+        }
+      }
+      res.json({
+        success: true,
+        ...(moved !== undefined ? { moved } : {}),
+        ...(moveError ? { moveError } : {}),
+      });
     } catch (err) {
       logger.error({ err }, "Failed to update bot");
       res.status(500).json({ error: (err as Error).message });
