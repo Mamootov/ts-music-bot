@@ -680,7 +680,7 @@ export class JellyfinProvider implements MusicProvider {
         maxContentLength: MAX_COVER_BYTES,
       });
       const contentType = String(res.headers?.["content-type"] ?? "image/jpeg").split(";")[0].trim().toLowerCase();
-      if (!contentType.startsWith("image/")) return null;
+      if (!contentType.startsWith("image/") || contentType === "image/svg+xml") return null;
       const data = Buffer.from(res.data);
       if (data.length === 0 || data.length > MAX_COVER_BYTES) return null;
       return { data, contentType };

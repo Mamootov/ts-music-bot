@@ -260,6 +260,14 @@ describe("BotManager — per-bot allow-list persistence and live updates", () =>
       ts6ApiKey: "ts6-secret",
     });
 
+    // Re-submitting the same non-empty channelPassword still marks channelChanged=true so live move retries
+    const retryPwResult = manager.updateBot(created.id, {
+      channelPassword: "chan-secret",
+    });
+    expect(retryPwResult.channelChanged).toBe(true);
+    expect(retryPwResult.reconnectRequired).toBe(false);
+    expect(retryPwResult.channelPassword).toBe("chan-secret");
+
     // Explicit clear flags clear stored secrets and mark channelChanged/reconnectRequired accurately
     const clearResult = manager.updateBot(created.id, {
       clearChannelPassword: true,

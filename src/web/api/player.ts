@@ -12,7 +12,7 @@ import { subsonicQueueSong } from "../../music/subsonic.js";
 import { GUEST_USERNAME } from "../../data/users.js";
 import type { Logger } from "../../logger.js";
 import { parseCommand, type ParsedCommand } from "../../bot/commands.js";
-import { parsePlaylistRef, parseSongRef } from "../../bot/song-ref.js";
+import { parsePurePlaylistRef, parseSongRef } from "../../bot/song-ref.js";
 import { requireBotAccess } from "../middleware/requirePermission.js";
 import { authorize } from "../middleware/authorize.js";
 
@@ -204,7 +204,7 @@ export function createPlayerRouter(
     if (enqueue) {
       return authorize({ roomPlayback: true, capability: "player.queue", guestFlag: "addToQueue" })(req, res, next);
     }
-    const isPlaylist = Boolean(rawUrl && parsePlaylistRef(rawUrl));
+    const isPlaylist = Boolean(rawUrl && parsePurePlaylistRef(rawUrl));
     return authorize({
       roomPlayback: true,
       capability: "player.control",
@@ -221,7 +221,7 @@ export function createPlayerRouter(
         res.status(400).json({ error: "url is required" });
         return;
       }
-      const playlistRef = parsePlaylistRef(rawUrl);
+      const playlistRef = parsePurePlaylistRef(rawUrl);
       const songRef = playlistRef ? null : parseSongRef(rawUrl);
       if (!playlistRef && (!songRef || !songRef.platform)) {
         res.status(400).json({
@@ -288,7 +288,10 @@ export function createPlayerRouter(
   router.post("/:botId/next", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "skip" }), async (req, res) => {
     try {
       const bot: BotInstance = (req as any).bot;
-      res.json(await bot.skipToNext());
+      const result = typeof bot.runExclusive === "function"
+        ? await bot.runExclusive(() => bot.skipToNext())
+        : await bot.skipToNext();
+      res.json(result);
     } catch (err) {
       res.status(500).json({ error: musicRequestError(err).message });
     }

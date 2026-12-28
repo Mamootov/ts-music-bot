@@ -1,10 +1,11 @@
 <template>
-  <div class="player-wrapper" v-if="currentSong">
+  <div class="player-wrapper" v-if="currentSong || queueCount > 0">
     <Queue :open="showQueue" @close="showQueue = false" />
 
     <div class="player-bar frosted-glass">
       <!-- Progress bar (read-only display; seek interaction gated on transport and known duration) -->
       <div
+        v-if="currentSong"
         class="progress-bar-container"
         :class="{ 'no-seek': !canSeek }"
         ref="progressBarRef"
@@ -25,13 +26,13 @@
         </div>
       </div>
 
-      <div class="player-left" @click="toggleLyrics">
-        <CoverArt :url="currentSong.coverUrl" :size="40" />
+      <div class="player-left" @click="currentSong ? toggleLyrics() : (showQueue = !showQueue)">
+        <CoverArt :url="currentSong?.coverUrl ?? ''" :size="40" />
         <div class="song-info">
-          <div class="song-name" :title="currentSong.name">{{ currentSong.name }}</div>
+          <div class="song-name" :title="currentSong?.name ?? 'Play Queue'">{{ currentSong?.name ?? 'Play Queue' }}</div>
           <div class="song-artist">
             <span v-if="showBotBadge" class="bot-badge">{{ activeBot?.name }}</span>
-            <span class="artist-name" :title="currentSong.artist">{{ currentSong.artist }}</span>
+            <span class="artist-name" :title="currentSong?.artist ?? ''">{{ currentSong ? currentSong.artist : `${queueCount} ${queueCount === 1 ? 'track' : 'tracks'} queued` }}</span>
           </div>
         </div>
       </div>
@@ -74,10 +75,11 @@
             class="volume-slider"
           />
         </template>
-        <button class="control-btn" :class="{ active: showQueue }" @click="showQueue = !showQueue">
+        <button class="control-btn queue-toggle-btn" :class="{ active: showQueue }" @click="showQueue = !showQueue" title="Play queue">
           <Icon icon="mdi:playlist-music" />
+          <span v-if="queueCount > 0" class="queue-badge">{{ queueCount }}</span>
         </button>
-        <button class="control-btn lyrics-btn" :class="{ active: route.path === '/lyrics' }" @click="toggleLyrics">
+        <button v-if="currentSong" class="control-btn lyrics-btn" :class="{ active: route.path === '/lyrics' }" @click="toggleLyrics">
           <Icon icon="mdi:microphone" />
         </button>
       </div>
@@ -108,6 +110,7 @@ const canModeCtl = computed(() => store.canUsePlayback('player.control') || gues
 const store = usePlayerStore();
 const activeBot = computed(() => store.activeBot);
 const currentSong = computed(() => store.currentSong);
+const queueCount = computed(() => Math.max(store.queue.length, activeBot.value?.queueSize ?? 0));
 const canSeek = computed(() => canTransport.value && (currentSong.value?.duration ?? 0) > 0);
 const showBotBadge = computed(() => store.bots.length > 1);
 
@@ -473,6 +476,22 @@ function cycleMode() {
     border-radius: 50%;
     cursor: pointer;
   }
+}
+
+.queue-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.queue-badge {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: var(--color-primary-15);
+  color: var(--color-primary);
 }
 
 .lyrics-btn {

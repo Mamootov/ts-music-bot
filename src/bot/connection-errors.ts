@@ -20,6 +20,7 @@ export function classifyConnectionError(
     message?: unknown;
   };
   const errCode = typeof errObj.code === "string" ? errObj.code : "";
+  const errNumCode = typeof errObj.code === "number" ? errObj.code : null;
   const rawMessage = typeof errObj.message === "string" ? errObj.message : String(error ?? "");
   const lower = rawMessage.toLowerCase();
   const target = context.host
@@ -27,9 +28,11 @@ export function classifyConnectionError(
     : "the TeamSpeak server";
 
   if (
+    errNumCode === 781 ||
     lower.includes("invalid channel password") ||
     lower.includes("channel password") ||
-    lower.includes("id=781")
+    lower.includes("id=781") ||
+    /\(code\s+781\)/i.test(rawMessage)
   ) {
     return {
       code: "channel_password",
@@ -38,9 +41,11 @@ export function classifyConnectionError(
   }
 
   if (
+    errNumCode === 1028 ||
     lower.includes("invalid server password") ||
     lower.includes("server password") ||
-    lower.includes("id=1028")
+    lower.includes("id=1028") ||
+    /\(code\s+1028\)/i.test(rawMessage)
   ) {
     return {
       code: "server_password",
@@ -49,12 +54,14 @@ export function classifyConnectionError(
   }
 
   if (
+    errNumCode === 513 ||
     lower.includes("nickname is already in use") ||
     lower.includes("already in use") ||
     lower.includes("same identity") ||
     lower.includes("duplicate identity") ||
     lower.includes("already connected") ||
-    lower.includes("id=513")
+    lower.includes("id=513") ||
+    /\(code\s+513\)/i.test(rawMessage)
   ) {
     return {
       code: "duplicate_identity",

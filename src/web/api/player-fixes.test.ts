@@ -243,6 +243,24 @@ describe("Player API fixes (#9, #15, #16, #18, #19)", () => {
       .send({ url: "https://youtu.be/dQw4w9WgXcQ", enqueue: false })
       .expect(403);
 
+    // YouTube watch URL with &list=... stays a single-video !play under playNow (not a full playlist)
+    const guestPlayNow: any = {
+      id: "guest-playnow",
+      username: "Guest",
+      role: "guest",
+      capabilities: new Set(),
+      guest: { playNow: true, playCollection: false },
+      bots: "all",
+    };
+    const guestPlayNowApp = makeAppWithBot(bot, guestPlayNow);
+    const prevCount = received.length;
+    const watchWithList = await request(guestPlayNowApp)
+      .post("/api/player/bot-1/play-url")
+      .send({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ", enqueue: false })
+      .expect(200);
+    expect(watchWithList.body.ok).toBe(true);
+    expect(received[prevCount].name).toBe("play");
+
     // Error replies like "No playlists found..." and disconnected bot report ok: false
     const adminApp = makeAppWithBot(bot, adminUser);
     const notFoundRes = await request(adminApp)

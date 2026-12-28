@@ -59,11 +59,11 @@ This document captures a read-only, full-codebase logical bug audit of `ts-music
   - **Impact:** The removed track keeps playing audibly while WebUI and `!now` show the previous track, `trackEnd` advances from the wrong index, and local audio files can be deleted mid-stream.
   - **Suggested fix:** Capture `wasCurrent = index === this.queue.getCurrentIndex()` before calling `queue.remove(index)`. If true, stop the player and advance to the next track at the same index (or stop cleanly if the queue is now empty) before calling `sweepLocalAudio()`.
 
-- [x] **8. Jellyfin `api_key` / `AccessToken` exposed in `coverUrl` to browsers, guests, and logs**
-  - **Location:** [src/music/jellyfin.ts](src/music/jellyfin.ts#L78-L88), [src/bot/profile.ts](src/bot/profile.ts#L608)
-  - **Root cause:** `buildCoverUrl()` appends `&api_key=${encodeURIComponent(apiKey)}` directly to cover URLs returned in API responses (unlike `SubsonicProvider`, which serves covers through `/api/music/subsonic/cover`). On failed cover downloads, `BotProfileManager.downloadImage()` also logs the raw `url` containing `api_key`.
+- [x] **8. Jellyfin `api_key` / `AccessToken` exposed in `coverUrl` and queued `song.url` to browsers, guests, and logs**
+  - **Location:** [src/music/jellyfin.ts](src/music/jellyfin.ts#L78-L88), [src/bot/profile.ts](src/bot/profile.ts#L608), [src/bot/instance.ts](src/bot/instance.ts#L1480-L1500)
+  - **Root cause:** `buildCoverUrl()` appends `&api_key=${encodeURIComponent(apiKey)}` directly to cover URLs returned in API responses (unlike `SubsonicProvider`, which serves covers through `/api/music/subsonic/cover`). On failed cover downloads, `BotProfileManager.downloadImage()` also logs the raw `url` containing `api_key`. Furthermore, `BotInstance.resolveAndPlay()` and `resumeInterruptedStream()` wrote the authenticated Jellyfin stream URL (`?static=true&api_key=...`) onto `song.url` inside the queue, broadcasting it over WebSocket and REST APIs.
   - **Impact:** Any WebUI visitor (including guests) or log reader can extract the admin Jellyfin credential.
-  - **Suggested fix:** Proxy Jellyfin cover art through a backend endpoint (e.g., `/api/music/jellyfin/cover?itemId=...&tag=...`) matching Subsonic's pattern, and sanitize query strings before logging cover URLs.
+  - **Suggested fix:** Proxy Jellyfin cover art through a backend endpoint (`/api/music/jellyfin/cover?itemId=...&tag=...`) with raster-image validation and `nosniff`, keep authenticated Jellyfin stream URLs out of queued `song.url`, and sanitize query strings before logging cover URLs.
 
 ---
 
@@ -234,19 +234,19 @@ This document captures a read-only, full-codebase logical bug audit of `ts-music
 ## Live-Testing Issues Fixed Alongside Audit
 
 - [x] **L1. Bot Settings channel name + channel password did not move bot into target channel**
-  - **Location:** [src/ts-protocol/client.ts](src/ts-protocol/client.ts), [src/bot/manager.ts](src/bot/manager.ts), [src/web/api/bot.ts](src/web/api/bot.ts), [web/src/views/Settings.vue](web/src/views/Settings.vue), [web/src/views/Setup.vue](web/src/views/Setup.vue)
-  - **Root cause:** `TS3Client.joinChannel()` issued a ServerQuery-style `channellist` command (which ordinary voice clients lack permission for) instead of resolving from `client.view.channels`, did not pass `defaultChannel`/`defaultChannelPassword` during `clientinit`, swallowed errors silently (#13), `PUT /api/bot/:id` never moved an already-connected bot when channel settings changed, and Create Bot / Setup forms omitted the `Channel Password` input.
-  - **Fix:** Resolve channels from `client.view.channels` (supporting trimmed, case-insensitive, and `Parent/Child` paths) before falling back to `listChannels`, skip/tolerate error 770 when already in channel, forward `defaultChannel`/`defaultChannelPassword` in `clientinit`, live-move connected bots on `PUT /api/bot/:id` with error feedback, and add `Channel Password` to Create Bot & Setup forms.
+  - **Location:** [src/ts-protocol/client.ts](src/ts-protocol/client.ts), [src/bot/manager.ts](src/bot/manager.ts), [src/bot/connection-errors.ts](src/bot/connection-errors.ts), [src/web/api/bot.ts](src/web/api/bot.ts), [web/src/views/Settings.vue](web/src/views/Settings.vue), [web/src/views/Setup.vue](web/src/views/Setup.vue)
+  - **Root cause:** `TS3Client.joinChannel()` issued a ServerQuery-style `channellist` command (which ordinary voice clients lack permission for) instead of resolving from `client.view.channels`, did not pass `defaultChannel`/`defaultChannelPassword` during `clientinit`, swallowed errors silently (#13), `PUT /api/bot/:id` never moved an already-connected bot when channel settings changed, `classifyConnectionError()` missed `@honeybbq/teamspeak`'s numeric `ServerError.code` (781/1028/513), and Create Bot / Setup forms omitted the `Channel Password` input.
+  - **Fix:** Resolve channels from `client.view.channels` (waiting for loading welcome view on both name and numeric joins; supporting trimmed, case-insensitive, `Parent/Child`, and leading-slash `/Parent/Child` paths) before falling back to `listChannels`, skip/tolerate error 770 when already in channel, forward `defaultChannel`/`defaultChannelPassword` in `clientinit`, live-move connected bots on `PUT /api/bot/:id` (including retries when re-entering channel password) with error feedback, classify numeric SDK error codes cleanly, and add `Channel Password` to Create Bot & Setup forms.
 
-- [x] **L2. Queue panel highlighting, bot-switch sync, and action feedback**
-  - **Location:** [src/bot/instance.ts](src/bot/instance.ts), [web/src/components/Queue.vue](web/src/components/Queue.vue), [web/src/stores/player.ts](web/src/stores/player.ts)
-  - **Root cause:** `Queue.vue` matched active rows by `song.id` (mis-highlighting duplicate entries), did not refresh when switching bots while open, swallowed remove/clear errors, and `store.addSong()` neither refreshed the queue nor notified the user.
-  - **Fix:** Include `currentIndex` in `BotStatus`, highlight by `currentIndex`, watch `activeBotId` while open, surface remove/clear errors, and refresh/notify from `addSong` / `addToQueue` / `addToQueueById`.
+- [x] **L2. Queue panel highlighting, persistence when stopped/idle, bot-switch sync, and action feedback**
+  - **Location:** [src/bot/instance.ts](src/bot/instance.ts), [web/src/components/Player.vue](web/src/components/Player.vue), [web/src/components/Queue.vue](web/src/components/Queue.vue), [web/src/stores/player.ts](web/src/stores/player.ts), [web/src/composables/useWebSocket.ts](web/src/composables/useWebSocket.ts)
+  - **Root cause:** `Queue.vue` matched active rows by `song.id` (mis-highlighting duplicate entries), did not refresh when switching bots while open, swallowed remove/clear errors, `Player.vue` unmounted the Queue drawer whenever `currentSong` was `null` even with tracks queued, `useWebSocket` did not reconcile bots or refresh the queue on `init`/reconnect, and store playback/queue actions lacked error notifications.
+  - **Fix:** Include `currentIndex` in `BotStatus`, highlight by `currentIndex`, keep `Player.vue` and its Queue drawer accessible with a count badge whenever tracks are queued, watch `activeBotId` while open, reconcile bots and refresh queue on WebSocket `init`, and add error/status notifications across playback and queue store actions.
 
-- [x] **L3. Music Library missing Uploaded Local Audio, Jellyfin Recently Added Albums, and active-bot watcher**
-  - **Location:** [web/src/views/Library.vue](web/src/views/Library.vue)
-  - **Root cause:** `Library.vue` did not list uploaded local audio tracks or Jellyfin recently added albums, fetched play history only once on mount without watching `activeBotId`, and showed the empty-state banner even when favorites or local tracks existed.
-  - **Fix:** Display Uploaded Local Audio (with wired play/playNext/add handlers) and Jellyfin Recently Added Albums, watch `activeBotId` and `localAudioEnabled`, and fix the empty-state condition.
+- [x] **L3. Music Library missing Uploaded Local Audio, Jellyfin Recently Added Albums, active-bot/playback watchers, and clean empty states**
+  - **Location:** [web/src/views/Library.vue](web/src/views/Library.vue), [web/src/stores/player.ts](web/src/stores/player.ts)
+  - **Root cause:** `Library.vue` did not list uploaded local audio tracks or Jellyfin recently added albums, fetched play history only once on mount without watching `activeBotId` or playback changes, showed duplicate empty-state messages, and `player.ts` did not clear stale Jellyfin caches on logout or disable.
+  - **Fix:** Display Uploaded Local Audio (with wired play/playNext/add handlers) and Jellyfin Recently Added Albums, watch `activeBotId`, `localAudioEnabled`, and current track transitions, deduplicate empty states, and clear Jellyfin/Subsonic caches on logout or provider disable.
 
 ---
 

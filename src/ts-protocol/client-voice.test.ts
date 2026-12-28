@@ -427,11 +427,57 @@ describe("TS3Client voice send failure lifecycle", () => {
       ],
     });
 
-    // Resolves by Parent/Child path
+    // Resolves by Parent/Child path and leading-slash /Parent/Child path
     sendSpy.mockClear();
     await client.joinChannel("Lounge/Music Room", "pw2");
     expect(sendSpy).toHaveBeenCalledTimes(1);
     expect(sendSpy.mock.calls[0][0].command).toBe("clientmove");
+
+    sendSpy.mockClear();
+    await client.joinChannel("/Lounge/Music Room", "pw3");
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(sendSpy.mock.calls[0][0]).toMatchObject({
+      command: "clientmove",
+      params: [
+        ["clid", 42],
+        ["cid", 12n],
+        ["cpw", "pw3"],
+      ],
+    });
+
+    // Numeric channel join waits for loading view.whenReady so channelID is known before moving
+    sendSpy.mockClear();
+    let releaseView!: () => void;
+    const viewReady = new Promise<void>((r) => { releaseView = r; });
+    (sdk as any).view = {
+      status: "loading",
+      whenReady: vi.fn(async () => {
+        await viewReady;
+        sdk.channelID = 12n;
+      }),
+      channels: new Map(),
+      path: () => [],
+    };
+    sdk.channelID = 0n;
+    const numericJoin = client.joinChannel("12", "pw3");
+    expect(sendSpy).not.toHaveBeenCalled();
+    releaseView();
+    await numericJoin;
+    expect(sendSpy).not.toHaveBeenCalled(); // already in 12 once view finished loading
+
+    // Restore live view for subsequent assertions
+    (sdk as any).view = {
+      status: "live",
+      channels: new Map([
+        [1n, { id: 1n, name: "Lobby", parentID: 0n }],
+        [10n, { id: 10n, name: "Lounge", parentID: 0n }],
+        [12n, { id: 12n, name: "Music Room", parentID: 10n }],
+      ]),
+      path: (id: bigint) =>
+        id === 12n
+          ? [{ id: 10n, name: "Lounge" }, { id: 12n, name: "Music Room" }]
+          : [{ id, name: id === 10n ? "Lounge" : "Lobby" }],
+    };
 
     // Skips moveClient if already in the target channel
     sendSpy.mockClear();

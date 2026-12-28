@@ -455,5 +455,9 @@ describe("JellyfinProvider", () => {
     // Non-image content-type is rejected
     request.mockResolvedValueOnce({ data: Buffer.from("<html>"), headers: { "content-type": "text/html" }, config: {} });
     expect(await p.getCover("i1")).toBeNull();
+
+    // SVG content-type is rejected to prevent inline script execution
+    request.mockResolvedValueOnce({ data: Buffer.from("<svg/>"), headers: { "content-type": "image/svg+xml" }, config: {} });
+    expect(await p.getCover("i1")).toBeNull();
   });
 });

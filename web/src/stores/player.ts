@@ -223,6 +223,15 @@ export const usePlayerStore = defineStore('player', {
       this.scopedBotId = null;
       this.queues = {};
       this.timings = {};
+      this.enabledProviders = [];
+      this.providerStatuses = [];
+      this.userPlaylists = { jellyfin: [], subsonic: [] };
+      this.jellyfinLatestAlbums = [];
+      this.jellyfinMostPlayed = [];
+      this.jellyfinFavorites = [];
+      this.jellyfinGenres = [];
+      this.subsonicLatestAlbums = [];
+      this.authStatus = { jellyfin: false, subsonic: false };
       this.favoritedPlaylists = [];
       this.savedQueuesEnabled = false;
       this.lastFetchTime = 0;
@@ -389,9 +398,14 @@ export const usePlayerStore = defineStore('player', {
     async playAtIndex(index: number) {
       const botId = this.activeBotId;
       if (!botId) return;
-      const res = await axios.post(`/api/player/${botId}/play-at`, { index });
-      if (res.data?.ok === false && res.data?.message) this.notify(res.data.message, 'error');
-      if (res.data?.ok === true) void this.syncElapsed(botId);
+      try {
+        const res = await axios.post(`/api/player/${botId}/play-at`, { index });
+        if (res.data?.ok === false && res.data?.message) this.notify(res.data.message, 'error');
+        if (res.data?.ok === true) void this.syncElapsed(botId);
+      } catch (e: any) {
+        const msg = e?.response?.data?.error || e?.response?.data?.message || 'Failed to play track from queue';
+        this.notify(msg, 'error');
+      }
     },
 
     async play(query: string, platform: Platform = 'youtube') {
@@ -427,34 +441,60 @@ export const usePlayerStore = defineStore('player', {
       const botId = this.activeBotId;
       if (!botId) return;
       const endpoint = useSession().isGuest.value ? 'play-now-song' : 'play-song';
-      const res = await axios.post(`/api/player/${botId}/${endpoint}`, { song });
-      if (res.data?.ok === false && res.data?.message) {
-        this.notify(res.data.message, 'error');
+      try {
+        const res = await axios.post(`/api/player/${botId}/${endpoint}`, { song });
+        if (res.data?.ok === false && res.data?.message) {
+          this.notify(res.data.message, 'error');
+        }
+        if (res.data?.ok === true) {
+          void this.syncElapsed(botId);
+          void this.fetchQueueForBot(botId);
+        }
+      } catch (e: any) {
+        const msg = e?.response?.data?.error || e?.response?.data?.message || 'Failed to play track';
+        this.notify(msg, 'error');
       }
-      if (res.data?.ok === true) void this.syncElapsed(botId);
     },
 
     async playNextSong(song: Song) {
-      if (!this.activeBotId) return;
-      const res = await axios.post(`/api/player/${this.activeBotId}/play-next-song`, { song });
-      if (res.data?.message) {
-        this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
+      const botId = this.activeBotId;
+      if (!botId) return;
+      try {
+        const res = await axios.post(`/api/player/${botId}/play-next-song`, { song });
+        if (res.data?.message) {
+          this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
+        }
+        void this.fetchQueueForBot(botId);
+      } catch (e: any) {
+        const msg = e?.response?.data?.error || e?.response?.data?.message || 'Failed to queue track next';
+        this.notify(msg, 'error');
       }
-      this.fetchQueue();
     },
 
     async addToQueue(query: string, platform: Platform = 'youtube') {
-      if (!this.activeBotId) return;
-      const res = await axios.post(`/api/player/${this.activeBotId}/add`, { query, platform });
-      if (res.data?.message) this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
-      void this.fetchQueue();
+      const botId = this.activeBotId;
+      if (!botId) return;
+      try {
+        const res = await axios.post(`/api/player/${botId}/add`, { query, platform });
+        if (res.data?.message) this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
+        void this.fetchQueueForBot(botId);
+      } catch (e: any) {
+        const msg = e?.response?.data?.error || e?.response?.data?.message || 'Failed to add track to queue';
+        this.notify(msg, 'error');
+      }
     },
 
     async addToQueueById(songId: string, platform: Platform = 'youtube') {
-      if (!this.activeBotId) return;
-      const res = await axios.post(`/api/player/${this.activeBotId}/add-by-id`, { songId, platform });
-      if (res.data?.message) this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
-      void this.fetchQueue();
+      const botId = this.activeBotId;
+      if (!botId) return;
+      try {
+        const res = await axios.post(`/api/player/${botId}/add-by-id`, { songId, platform });
+        if (res.data?.message) this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
+        void this.fetchQueueForBot(botId);
+      } catch (e: any) {
+        const msg = e?.response?.data?.error || e?.response?.data?.message || 'Failed to add track to queue';
+        this.notify(msg, 'error');
+      }
     },
 
     async addSong(song: Song) {
@@ -553,16 +593,27 @@ export const usePlayerStore = defineStore('player', {
     async next() {
       const botId = this.activeBotId;
       if (!botId) return;
-      const res = await axios.post(`/api/player/${botId}/next`);
-      if (res.data?.ok === false && res.data?.message) this.notify(res.data.message, 'error');
-      if (res.data?.ok === true) void this.syncElapsed(botId);
+      try {
+        const res = await axios.post(`/api/player/${botId}/next`);
+        if (res.data?.ok === false && res.data?.message) this.notify(res.data.message, 'error');
+        if (res.data?.ok === true) void this.syncElapsed(botId);
+      } catch (e: any) {
+        const msg = e?.response?.data?.error || e?.response?.data?.message || 'Failed to skip track';
+        this.notify(msg, 'error');
+      }
     },
 
     async prev() {
-      if (!this.activeBotId) return;
-      await axios.post(`/api/player/${this.activeBotId}/prev`);
-      this._setTiming(this.activeBotId, { serverElapsed: 0 });
-      this._syncAfterAction();
+      const botId = this.activeBotId;
+      if (!botId) return;
+      try {
+        await axios.post(`/api/player/${botId}/prev`);
+        this._setTiming(botId, { serverElapsed: 0 });
+        this._syncAfterAction();
+      } catch (e: any) {
+        const msg = e?.response?.data?.error || e?.response?.data?.message || 'Failed to play previous track';
+        this.notify(msg, 'error');
+      }
     },
 
     async stop() {
@@ -650,6 +701,14 @@ export const usePlayerStore = defineStore('player', {
       this.enabledProviders = enabled;
       if (Array.isArray(statuses)) {
         this.providerStatuses = statuses;
+      }
+      if (!enabled.includes('jellyfin')) {
+        this.authStatus.jellyfin = false;
+        this.userPlaylists.jellyfin = [];
+        this.jellyfinLatestAlbums = [];
+        this.jellyfinMostPlayed = [];
+        this.jellyfinFavorites = [];
+        this.jellyfinGenres = [];
       }
       if (!enabled.includes('subsonic')) {
         this.authStatus.subsonic = false;

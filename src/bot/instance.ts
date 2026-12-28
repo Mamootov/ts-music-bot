@@ -28,6 +28,7 @@ import {
   parseSongRef,
   parseSelectionIndex,
   parsePlaylistRef,
+  parsePurePlaylistRef,
 } from "./song-ref.js";
 import { splitTextIntoChunks } from "./text-chunk.js";
 import type { Logger } from "../logger.js";
@@ -268,6 +269,8 @@ export class BotInstance extends EventEmitter {
   /** Results of the most recent !search, for "#N" selection (issue #90). */
   private lastSearchResults: Song[] = [];
   private playbackRequest?: symbol;
+  /** Count of in-flight resolveAndPlay() lookups (so isPlayerIdle stays accurate after playback ends). */
+  private pendingPlaybackResolves = 0;
   /** Effective playback duration for the current track; assigned in resolveAndPlay. */
   private effectiveDuration: number | undefined;
   /** Format metadata belongs to the selected queue entry and its current URL. */
@@ -572,6 +575,7 @@ export class BotInstance extends EventEmitter {
       // short-circuited on !this.connected, leaving player stuck as "playing".
       this.lifecycleGeneration++;
       this.connected = false;
+      this.pendingPlaybackResolves = 0;
       this.autoplayRequest = undefined;
       this.listening?.finish("stopped");
       this.openProtocol?.reset();
@@ -772,6 +776,7 @@ export class BotInstance extends EventEmitter {
   disconnect(): void {
     this.listening?.finish("stopped");
     this.lifecycleGeneration++;
+    this.pendingPlaybackResolves = 0;
     this._cancelIdleTimer();
     this.voiceDucking.reset(true);
     // Cancel any pending live-queue snapshot before clearing so it can't fire
@@ -1296,7 +1301,7 @@ export class BotInstance extends EventEmitter {
   isPlayerIdle(): boolean {
     const state = this.player.getState();
     const isStoppingFade = typeof this.player.isStopping === "function" && this.player.isStopping();
-    return (state === "idle" || isStoppingFade) && this.playbackRequest === undefined;
+    return (state === "idle" || isStoppingFade) && (this.pendingPlaybackResolves ?? 0) === 0;
   }
 
   getProviderFor(platform: Platform): MusicProvider {
@@ -1395,6 +1400,13 @@ export class BotInstance extends EventEmitter {
     if (!stillWanted) this.autoplayRequest = undefined;
     const request = Symbol();
     this.playbackRequest = request;
+    this.pendingPlaybackResolves = (this.pendingPlaybackResolves ?? 0) + 1;
+    let resolveTracked = true;
+    const finishResolveTracking = () => {
+      if (!resolveTracked) return;
+      resolveTracked = false;
+      this.pendingPlaybackResolves = Math.max(0, (this.pendingPlaybackResolves ?? 1) - 1);
+    };
     const generation = this.lifecycleGeneration;
     const current = this.queue.current();
     const subsonicSession = this.subsonicSession;
@@ -1408,10 +1420,12 @@ export class BotInstance extends EventEmitter {
       onFailure?.({ platform: song.platform, songId: song.id, code: "unknown", message });
     };
     if (!this.connected) {
+      finishResolveTracking();
       fail("Bot is not connected to TeamSpeak.");
       return false;
     }
     if (song.platform === "local" && !this.isLocalAudioEnabled()) {
+      finishResolveTracking();
       fail("Local audio playback is disabled in settings.");
       this.listening?.sourceResult(song.platform, "disabled");
       return false;
@@ -1476,8 +1490,10 @@ export class BotInstance extends EventEmitter {
         : null;
       if (isCancelled()) return false;
       this.playResolvedStream(result, 0, this.effectiveDuration, httpProxyUrl);
-      // OpenSubsonic stream URLs carry reusable authentication parameters.
-      if (song.platform !== "subsonic") song.url = result.url;
+      // OpenSubsonic and Jellyfin stream URLs carry reusable authentication
+      // credentials (`api_key` / token) and must stay out of queued song objects
+      // broadcast over WebSocket / REST APIs.
+      if (song.platform !== "subsonic" && song.platform !== "jellyfin") song.url = result.url;
       const duration = this.effectiveDuration ?? 0;
       this.currentStream = {
         song, url: result.url, quality: result.quality ?? selectedQuality,
@@ -1497,6 +1513,7 @@ export class BotInstance extends EventEmitter {
       onFailure?.(failure);
       return false;
     } finally {
+      finishResolveTracking();
       if (this.playbackRequest === request) this.listening?.endLookup();
     }
 
@@ -1583,9 +1600,10 @@ export class BotInstance extends EventEmitter {
       return false;
     }
     const subsonic = song.platform === "subsonic";
+    const secretStream = subsonic || song.platform === "jellyfin";
     if (subsonic && !isProviderEnabled(this.config, song.platform)) return false;
     const playback = this.currentStream?.song === song &&
-      (subsonic || this.currentStream.url === song.url)
+      (secretStream || this.currentStream.url === song.url)
       ? this.currentStream : undefined;
     const sourceUrl = playback?.url ?? song.url;
     const source = sourceUrl ? URL.parse(sourceUrl) : null;
@@ -1665,7 +1683,7 @@ export class BotInstance extends EventEmitter {
           }
           // Lookup retries do not consume the actual decoder resume budget.
           state.attempts++;
-          if (!subsonic) song.url = result.url;
+          if (!secretStream) song.url = result.url;
           if (playback) playback.url = result.url;
           const httpProxyUrl = this.proxyRuntime?.isEnabled()
             ? await this.proxyRuntime.getFfmpegHttpProxyUrl()
@@ -1754,11 +1772,7 @@ export class BotInstance extends EventEmitter {
   }
 
   private isPurePlaylistUrl(rawArgs: string): boolean {
-    const playlistRef = parsePlaylistRef(rawArgs);
-    if (!playlistRef) return false;
-    // A YouTube watch URL with &list=... carries a concrete video id; keep !play/!add focused on that video.
-    const songRef = parseSongRef(rawArgs);
-    return !(playlistRef.platform === "youtube" && songRef?.platform === "youtube");
+    return parsePurePlaylistRef(rawArgs) !== null;
   }
 
   private async cmdPlay(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
@@ -2095,21 +2109,23 @@ export class BotInstance extends EventEmitter {
     const index = parseInt(cmd.args, 10) - 1;
     if (isNaN(index) || index < 0) return `Usage: ${this.config.commandPrefix}remove <position>`;
     const wasCurrent = index === this.queue.getCurrentIndex();
-    const wasActive = this.player.getState() !== "idle";
+    const wasActive =
+      this.player.getState() !== "idle" || (this.pendingPlaybackResolves ?? 0) > 0;
     const removed = this.queue.remove(index);
     if (!removed) return "Invalid queue position.";
 
     if (wasCurrent) {
       this.playbackRequest = undefined;
       this.listening?.finish("skipped");
-      if (wasActive) {
-        this.player.stop(true);
+      const canAdvance = wasActive && this.connected && !this.isAdvancing;
+      if (this.player.getState() !== "idle") {
+        this.player.stop(canAdvance);
       }
       this.jellyfinReporter?.onStop();
       // Sweep ONLY AFTER stopping playback so an active local file isn't deleted mid-stream.
       this.sweepLocalAudio("removed_from_queue");
 
-      if (wasActive && this.connected) {
+      if (canAdvance) {
         const advanced = await this.playNext();
         if (advanced) {
           const next = this.queue.current();
@@ -2117,6 +2133,7 @@ export class BotInstance extends EventEmitter {
             ? `Removed: ${removed.name}. Now playing: ${next.name}`
             : `Removed: ${removed.name}`;
         }
+        this.player.stop();
         this.queue.resetCurrent();
         this.profileManager.onSongChange(null).catch((err) => {
           this.logger.warn({ err }, "Profile restore failed after removing current track");

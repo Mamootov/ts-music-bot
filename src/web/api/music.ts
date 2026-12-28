@@ -6,7 +6,7 @@ import type { Logger } from "../../logger.js";
 import { isProviderEnabled, defaultPlatform, saveConfig, type BotConfig } from "../../data/config.js";
 import { getFfmpegStatus } from "../../audio/player.js";
 import type { YtDlpRunner } from "../../music/ytdlp.js";
-import { parsePlaylistRef, parseSongRef } from "../../bot/song-ref.js";
+import { parsePurePlaylistRef, parseSongRef } from "../../bot/song-ref.js";
 import { requirePermission } from "../middleware/requirePermission.js";
 import { requireNotGuest } from "../middleware/requireNotGuest.js";
 import { authorize } from "../middleware/authorize.js";
@@ -225,7 +225,7 @@ export function createMusicRouter(options: MusicRouterOptions): Router {
       return;
     }
 
-    const playlistRef = parsePlaylistRef(rawUrl);
+    const playlistRef = parsePurePlaylistRef(rawUrl);
     const songRef = playlistRef ? null : parseSongRef(rawUrl);
     if (!playlistRef && (!songRef || !songRef.platform)) {
       res.status(400).json({
@@ -615,7 +615,11 @@ export function createMusicRouter(options: MusicRouterOptions): Router {
         res.sendStatus(404);
         return;
       }
-      res.set("Cache-Control", "private, max-age=300").type(cover.contentType).send(cover.data);
+      res
+        .set("Cache-Control", "private, max-age=300")
+        .set("X-Content-Type-Options", "nosniff")
+        .type(cover.contentType)
+        .send(cover.data);
     } catch {
       res.sendStatus(502);
     }
@@ -661,7 +665,11 @@ export function createMusicRouter(options: MusicRouterOptions): Router {
         res.sendStatus(404);
         return;
       }
-      res.set("Cache-Control", "private, max-age=300").type(cover.contentType).send(cover.data);
+      res
+        .set("Cache-Control", "private, max-age=300")
+        .set("X-Content-Type-Options", "nosniff")
+        .type(cover.contentType)
+        .send(cover.data);
     } catch {
       res.sendStatus(502);
     }

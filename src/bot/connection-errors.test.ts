@@ -38,18 +38,34 @@ describe("TeamSpeak connection error classification", () => {
     const result = classifyConnectionError(new Error("TS3 error id=1028 msg=invalid server password"));
     expect(result.code).toBe("server_password");
     expect(result.message).toMatch(/invalid server password/i);
+
+    // @honeybbq/teamspeak ServerError shape: numeric code + "invalid password (code 1028)"
+    const sdkErr = Object.assign(
+      new Error("TeamSpeak server error: invalid password (code 1028)"),
+      { code: 1028 },
+    );
+    expect(classifyConnectionError(sdkErr).code).toBe("server_password");
   });
 
   it("classifies wrong channel password cleanly", () => {
     const result = classifyConnectionError(new Error("TS3 error id=781 msg=invalid channel password"));
     expect(result.code).toBe("channel_password");
     expect(result.message).toMatch(/channel password/i);
+
+    const sdkErr = Object.assign(
+      new Error("TeamSpeak server error: invalid password (code 781)"),
+      { code: 781 },
+    );
+    expect(classifyConnectionError(sdkErr).code).toBe("channel_password");
   });
 
   it("classifies duplicate bot identity / nickname already connected cleanly", () => {
     const nickInUse = classifyConnectionError(new Error("TS3 error id=513 msg=nickname is already in use"));
     expect(nickInUse.code).toBe("duplicate_identity");
     expect(nickInUse.message).toMatch(/already connected|already in use/i);
+
+    const sdkNick = Object.assign(new Error("TeamSpeak server error: in use (code 513)"), { code: 513 });
+    expect(classifyConnectionError(sdkNick).code).toBe("duplicate_identity");
 
     const sameId = classifyConnectionError(new Error("max clients with same identity reached"));
     expect(sameId.code).toBe("duplicate_identity");

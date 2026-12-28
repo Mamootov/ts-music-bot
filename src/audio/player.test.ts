@@ -592,6 +592,29 @@ describe("AudioPlayer stall/EOF end-detection is gated on playing state", () => 
       vi.useRealTimers();
     }
   });
+
+  it("ignores resume() during stopWithFade() and does not emit stopped on keepAlive transition stop(true)", () => {
+    vi.useFakeTimers(FAKE_TIMER_OPTS);
+    try {
+      const player = makeStalledPlaying(120);
+      let stoppedEvents = 0;
+      player.on("stopped", () => stoppedEvents++);
+
+      player.stopWithFade();
+      expect(player.isStopping()).toBe(true);
+      player.resume();
+      // Must NOT resurrect playback during stop fade
+      expect(player.getState()).toBe("paused");
+      expect(player.isStopping()).toBe(true);
+
+      // Transitioning directly to a new track via stop(true) suppresses idle "stopped" event
+      player.stop(true);
+      expect(stoppedEvents).toBe(0);
+      player.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("AudioPlayer proxy propagation on play() and seek() (T047)", () => {

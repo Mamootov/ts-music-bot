@@ -13,7 +13,12 @@ import { createRequireAuth } from "../middleware/requireAuth.js";
 import { createUsersRouter } from "./users.js";
 import { SESSION_COOKIE_NAME } from "../auth/validateSession.js";
 
-function makeApp(botDb: BotDatabase, users: UserStore, sessions: SessionStore) {
+function makeApp(
+  botDb: BotDatabase,
+  users: UserStore,
+  sessions: SessionStore,
+  onUserScopeChanged?: (userId: string, bots: "all" | string[] | null) => void,
+) {
   const app = express();
   app.use(express.json());
   app.use(cookieParser());
@@ -21,7 +26,10 @@ function makeApp(botDb: BotDatabase, users: UserStore, sessions: SessionStore) {
   const requireAuth = createRequireAuth(sessions, permissions, () => getDefaultConfig().guestMode);
   const audit = createAuditStore(botDb.db);
   app.use("/api", requireAuth);
-  app.use("/api/users", createUsersRouter(users, sessions, audit, pino({ level: "silent" }), permissions));
+  app.use(
+    "/api/users",
+    createUsersRouter(users, sessions, audit, pino({ level: "silent" }), permissions, undefined, undefined, onUserScopeChanged),
+  );
   return { app, permissions, audit };
 }
 
@@ -386,5 +394,29 @@ describe("users router", () => {
         .send({ capabilities: ["player.control"], bots: "all" });
       expect(res.status).toBe(404);
     });
+  });
+
+  it("POST /:id/reset-password revokes target user's WebSockets when resetting another user (not self)", async () => {
+    const scopeEvents: Array<{ userId: string; bots: "all" | string[] | null }> = [];
+    const { app: trackedApp } = makeApp(botDb, users, sessions, (userId, bots) => {
+      scopeEvents.push({ userId, bots });
+    });
+
+    // Resetting bob's password notifies WS controller to close bob's sockets
+    const otherRes = await request(trackedApp)
+      .post(`/api/users/${bobId}/reset-password`)
+      .set("Cookie", aliceCookie)
+      .send({ newPassword: "new-bob-password-1" });
+    expect(otherRes.status).toBe(204);
+    expect(scopeEvents).toEqual([{ userId: bobId, bots: null }]);
+
+    // Resetting own password preserves actor's active session & WebSocket
+    scopeEvents.length = 0;
+    const selfRes = await request(trackedApp)
+      .post(`/api/users/${aliceId}/reset-password`)
+      .set("Cookie", aliceCookie)
+      .send({ newPassword: "new-alice-password-1" });
+    expect(selfRes.status).toBe(204);
+    expect(scopeEvents).toEqual([]);
   });
 });

@@ -97,7 +97,7 @@
     </section>
 
     <!-- Recently Played -->
-    <section class="section">
+    <section v-if="!isLibraryEmpty" class="section">
       <h2 class="section-title">
         Recently Played
         <RouterLink class="history-link" to="/history">View all <Icon icon="mdi:chevron-right" /></RouterLink>
@@ -212,6 +212,15 @@ watch(
 watch(localAudioEnabled, () => {
   void fetchLocalSongs();
 });
+
+watch(
+  () => `${store.currentSong?.platform ?? ''}:${store.currentSong?.id ?? ''}`,
+  (key, prevKey) => {
+    if (!key || key === ':' || key === prevKey) return;
+    if (store.activeBotId) void fetchHistory(store.activeBotId);
+    if (localAudioEnabled.value) void fetchLocalSongs();
+  },
+);
 
 onMounted(async () => {
   if (!store.activeBotId) {

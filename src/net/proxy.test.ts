@@ -615,6 +615,15 @@ describe("ProxyRuntime yt-dlp args, HTTP proxy, and loopback HTTP->SOCKS5 bridge
     const body = Buffer.from(await bounded.arrayBuffer());
     expect(body.length).toBe(256);
 
+    // Zero maxResponseBytes resolves immediately without hanging
+    const zeroBounded = await runtime.fetchWithProxy("http://icecast.mock.test:8000/live", {
+      method: "GET",
+      timeoutMs: 3000,
+      maxResponseBytes: 0,
+    });
+    expect(zeroBounded.status).toBe(200);
+    expect((await zeroBounded.arrayBuffer()).byteLength).toBe(0);
+
     // Give the torn-down sockets a brief tick to close on the server side
     await new Promise((r) => setTimeout(r, 50));
     expect(serverSawClose).toBe(true);

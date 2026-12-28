@@ -127,6 +127,9 @@ export function createUsersRouter(
     // A password reset must also kill the target's API keys — they are
     // long-lived credentials that otherwise survive credential rotation.
     apiKeys?.deleteAllForUser(targetId);
+    if (targetId !== req.user!.id) {
+      onUserScopeChanged?.(targetId, null);
+    }
     try {
       audit.record({
         actorId: req.user!.id, actorUsername: req.user!.username,

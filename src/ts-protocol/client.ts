@@ -499,37 +499,53 @@ export class TS3Client extends EventEmitter {
     if (isCurrent()) this.emit("connected");
   }
 
+  private async waitForViewIfLoading(client: TS3FullClient): Promise<void> {
+    const view = client.view;
+    if (view && view.status === "loading" && typeof view.whenReady === "function") {
+      try {
+        await view.whenReady({ signal: AbortSignal.timeout(5_000) });
+      } catch {
+        // proceed with whatever channels arrived or fall back to listChannels
+      }
+    }
+  }
+
   private async resolveChannelByName(
     client: TS3FullClient,
     targetName: string,
   ): Promise<{ id: ChannelID; name: string } | undefined> {
+    const normalizedPath = targetName.replace(/^\/+/, "").trim();
     const matchInList = (
       channels: ReadonlyArray<{ id: ChannelID; name: string }>,
       getPath?: (id: ChannelID) => string,
     ): { id: ChannelID; name: string } | undefined => {
       const lower = targetName.toLowerCase();
-      if (targetName.includes("/") && getPath) {
-        const exactPath = channels.find((ch) => getPath(ch.id) === targetName);
+      const lowerPath = normalizedPath.toLowerCase();
+      if ((targetName.includes("/") || normalizedPath.includes("/")) && getPath) {
+        const exactPath = channels.find((ch) => {
+          const p = getPath(ch.id);
+          return p === targetName || p === normalizedPath;
+        });
         if (exactPath) return exactPath;
-        const ciPath = channels.find((ch) => getPath(ch.id).toLowerCase() === lower);
+        const ciPath = channels.find((ch) => {
+          const p = getPath(ch.id).toLowerCase();
+          return p === lower || p === lowerPath;
+        });
         if (ciPath) return ciPath;
       }
-      const exact = channels.find((ch) => ch.name === targetName);
+      const exact = channels.find((ch) => ch.name === targetName || ch.name === normalizedPath);
       if (exact) return exact;
-      return channels.find((ch) => ch.name.trim().toLowerCase() === lower);
+      return channels.find((ch) => {
+        const nameLower = ch.name.trim().toLowerCase();
+        return nameLower === lower || nameLower === lowerPath;
+      });
     };
 
     // 1) Prefer the SDK's live server view (populated from the welcome channellist
     //    stream on every voice client without requiring ServerQuery channellist perms).
     const view = client.view;
     if (view) {
-      if (view.status === "loading" && typeof view.whenReady === "function") {
-        try {
-          await view.whenReady({ signal: AbortSignal.timeout(2_000) });
-        } catch {
-          // proceed with whatever channels arrived or fall back to listChannels
-        }
-      }
+      await this.waitForViewIfLoading(client);
       if (view.channels && view.channels.size > 0) {
         const viewChannels = Array.from(view.channels.values());
         const found = matchInList(viewChannels, (id) =>
@@ -573,6 +589,8 @@ export class TS3Client extends EventEmitter {
     let resolvedByName = false;
 
     if (isNumeric) {
+      await this.waitForViewIfLoading(client);
+      if (!isCurrent()) return;
       targetCid = asChannelID(BigInt(target));
     } else {
       let channel: { id: ChannelID; name: string } | undefined;

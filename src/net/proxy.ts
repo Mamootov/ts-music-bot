@@ -876,6 +876,19 @@ export class ProxyRuntime {
     if (target.protocol === "http:") {
       return new Promise<Response>((resolve, reject) => {
         let settled = false;
+        let onAbort: (() => void) | undefined;
+        const finishResolve = (response: Response) => {
+          if (settled) return;
+          settled = true;
+          if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
+          resolve(response);
+        };
+        const finishReject = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        };
         const headers: Record<string, string> = {
           ...opts.headers,
           Host: target.host,
@@ -894,35 +907,41 @@ export class ProxyRuntime {
             timeout: timeoutMs,
           },
           (res) => {
+            res.on("error", (err) => {
+              finishReject(new ProxyConnectionError(proxySnapshot, err.message));
+            });
             const status = res.statusCode ?? 502;
             if (status === 407 || (status === 502 && proxySnapshot.protocol === "socks5")) {
               res.resume();
-              if (!settled) {
-                settled = true;
-                reject(new ProxyConnectionError(proxySnapshot, `Proxy returned HTTP ${status}`));
-              }
+              finishReject(new ProxyConnectionError(proxySnapshot, `Proxy returned HTTP ${status}`));
               return;
             }
             const webHeaders = nodeHeadersToWebHeaders(res.headers);
-            if (opts.headersOnly || opts.method === "HEAD" || NULL_BODY_STATUSES.has(status)) {
-              if (!settled) {
-                settled = true;
-                res.destroy();
-                req.destroy();
-                resolve(
-                  new Response(null, {
-                    status,
-                    statusText: res.statusMessage,
-                    headers: webHeaders,
-                  }),
-                );
-              }
-              return;
-            }
             const maxBytes =
               typeof opts.maxResponseBytes === "number" && opts.maxResponseBytes >= 0
                 ? opts.maxResponseBytes
                 : undefined;
+            if (
+              opts.headersOnly ||
+              opts.method === "HEAD" ||
+              NULL_BODY_STATUSES.has(status) ||
+              maxBytes === 0
+            ) {
+              const payload =
+                opts.headersOnly || opts.method === "HEAD" || NULL_BODY_STATUSES.has(status)
+                  ? null
+                  : new Uint8Array(0);
+              res.destroy();
+              req.destroy();
+              finishResolve(
+                new Response(payload, {
+                  status,
+                  statusText: res.statusMessage,
+                  headers: webHeaders,
+                }),
+              );
+              return;
+            }
             const chunks: Buffer[] = [];
             let receivedBytes = 0;
             res.on("data", (c: Buffer) => {
@@ -933,10 +952,9 @@ export class ProxyRuntime {
                 if (c.length >= remaining) {
                   chunks.push(c.subarray(0, remaining));
                   receivedBytes = maxBytes;
-                  settled = true;
                   res.destroy();
                   req.destroy();
-                  resolve(
+                  finishResolve(
                     new Response(Buffer.concat(chunks), {
                       status,
                       statusText: res.statusMessage,
@@ -949,16 +967,8 @@ export class ProxyRuntime {
               chunks.push(c);
               receivedBytes += c.length;
             });
-            res.on("error", (err) => {
-              if (!settled) {
-                settled = true;
-                reject(new ProxyConnectionError(proxySnapshot, err.message));
-              }
-            });
             res.on("end", () => {
-              if (settled) return;
-              settled = true;
-              resolve(
+              finishResolve(
                 new Response(Buffer.concat(chunks), {
                   status,
                   statusText: res.statusMessage,
@@ -969,12 +979,9 @@ export class ProxyRuntime {
           },
         );
 
-        const onAbort = () => {
+        onAbort = () => {
           req.destroy();
-          if (!settled) {
-            settled = true;
-            reject(new Error("Request aborted"));
-          }
+          finishReject(new Error("Request aborted"));
         };
         if (opts.signal) {
           if (opts.signal.aborted) {
@@ -986,16 +993,10 @@ export class ProxyRuntime {
 
         req.once("timeout", () => {
           req.destroy();
-          if (!settled) {
-            settled = true;
-            reject(new ProxyConnectionError(proxySnapshot, "Proxy request timed out"));
-          }
+          finishReject(new ProxyConnectionError(proxySnapshot, "Proxy request timed out"));
         });
         req.once("error", (err) => {
-          if (!settled) {
-            settled = true;
-            reject(new ProxyConnectionError(proxySnapshot, err.message));
-          }
+          finishReject(new ProxyConnectionError(proxySnapshot, err.message));
         });
 
         if (bodyBuffer !== undefined) req.write(bodyBuffer);
@@ -1023,6 +1024,22 @@ export class ProxyRuntime {
 
       return new Promise<Response>((resolve, reject) => {
         let settled = false;
+        let onAbort: (() => void) | undefined;
+        const finishResolve = (response: Response) => {
+          if (settled) return;
+          settled = true;
+          if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
+          resolve(response);
+        };
+        const finishReject = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          if (onAbort) opts.signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        };
+        tlsSocket.on("error", (err) => {
+          finishReject(new ProxyConnectionError(proxySnapshot, err.message));
+        });
         const headers: Record<string, string> = {
           ...opts.headers,
           Host: target.host,
@@ -1041,28 +1058,37 @@ export class ProxyRuntime {
             timeout: timeoutMs,
           },
           (res) => {
+            res.on("error", (err) => {
+              finishReject(err);
+            });
             const status = res.statusCode ?? 502;
             const webHeaders = nodeHeadersToWebHeaders(res.headers);
-            if (opts.headersOnly || opts.method === "HEAD" || NULL_BODY_STATUSES.has(status)) {
-              if (!settled) {
-                settled = true;
-                res.destroy();
-                req.destroy();
-                tlsSocket.destroy();
-                resolve(
-                  new Response(null, {
-                    status,
-                    statusText: res.statusMessage,
-                    headers: webHeaders,
-                  }),
-                );
-              }
-              return;
-            }
             const maxBytes =
               typeof opts.maxResponseBytes === "number" && opts.maxResponseBytes >= 0
                 ? opts.maxResponseBytes
                 : undefined;
+            if (
+              opts.headersOnly ||
+              opts.method === "HEAD" ||
+              NULL_BODY_STATUSES.has(status) ||
+              maxBytes === 0
+            ) {
+              const payload =
+                opts.headersOnly || opts.method === "HEAD" || NULL_BODY_STATUSES.has(status)
+                  ? null
+                  : new Uint8Array(0);
+              res.destroy();
+              req.destroy();
+              tlsSocket.destroy();
+              finishResolve(
+                new Response(payload, {
+                  status,
+                  statusText: res.statusMessage,
+                  headers: webHeaders,
+                }),
+              );
+              return;
+            }
             const chunks: Buffer[] = [];
             let receivedBytes = 0;
             res.on("data", (c: Buffer) => {
@@ -1073,11 +1099,10 @@ export class ProxyRuntime {
                 if (c.length >= remaining) {
                   chunks.push(c.subarray(0, remaining));
                   receivedBytes = maxBytes;
-                  settled = true;
                   res.destroy();
                   req.destroy();
                   tlsSocket.destroy();
-                  resolve(
+                  finishResolve(
                     new Response(Buffer.concat(chunks), {
                       status,
                       statusText: res.statusMessage,
@@ -1090,16 +1115,8 @@ export class ProxyRuntime {
               chunks.push(c);
               receivedBytes += c.length;
             });
-            res.on("error", (err) => {
-              if (!settled) {
-                settled = true;
-                reject(err);
-              }
-            });
             res.on("end", () => {
-              if (settled) return;
-              settled = true;
-              resolve(
+              finishResolve(
                 new Response(Buffer.concat(chunks), {
                   status,
                   statusText: res.statusMessage,
@@ -1110,13 +1127,10 @@ export class ProxyRuntime {
           },
         );
 
-        const onAbort = () => {
+        onAbort = () => {
           req.destroy();
           tlsSocket.destroy();
-          if (!settled) {
-            settled = true;
-            reject(new Error("Request aborted"));
-          }
+          finishReject(new Error("Request aborted"));
         };
         if (opts.signal) {
           if (opts.signal.aborted) {
@@ -1129,17 +1143,11 @@ export class ProxyRuntime {
         req.once("timeout", () => {
           req.destroy();
           tlsSocket.destroy();
-          if (!settled) {
-            settled = true;
-            reject(new ProxyConnectionError(proxySnapshot, "HTTPS request through proxy timed out"));
-          }
+          finishReject(new ProxyConnectionError(proxySnapshot, "HTTPS request through proxy timed out"));
         });
         req.once("error", (err) => {
           tlsSocket.destroy();
-          if (!settled) {
-            settled = true;
-            reject(new ProxyConnectionError(proxySnapshot, err.message));
-          }
+          finishReject(new ProxyConnectionError(proxySnapshot, err.message));
         });
 
         if (bodyBuffer !== undefined) req.write(bodyBuffer);

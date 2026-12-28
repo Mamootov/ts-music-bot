@@ -440,7 +440,7 @@ export class AudioPlayer extends EventEmitter {
       this.nextFrameTime = wasRunning ? Math.max(performance.now(), deadline - FRAME_DURATION_MS) : performance.now();
       this.scheduleNextFrame();
     }
-    if (wasStoppingFade) {
+    if (wasStoppingFade && !keepAlive) {
       this.emit("stopped");
     }
   }
@@ -680,7 +680,7 @@ export class AudioPlayer extends EventEmitter {
   }
 
   seek(seconds: number, httpProxyUrlOverride?: string | null): void {
-    if (this.currentUrl && Number.isFinite(seconds) && seconds >= 0) {
+    if (this.currentUrl && !this.stopAfterPauseTail && Number.isFinite(seconds) && seconds >= 0) {
       const paused = this.state === "paused";
       const proxyUrl =
         httpProxyUrlOverride !== undefined ? httpProxyUrlOverride : this.currentHttpProxyUrl;
@@ -704,7 +704,7 @@ export class AudioPlayer extends EventEmitter {
   }
 
   resume(): void {
-    if (this.state === "paused") {
+    if (this.state === "paused" && !this.stopAfterPauseTail) {
       this.pauseFrames = 0;
       this.resumeSilenceFrames = 3;
       this.setTransportRamp(1, 3, 5);

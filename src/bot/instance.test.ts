@@ -1996,4 +1996,179 @@ describe("BotInstance Low / Edge Case fixes (#27, #28, #34)", () => {
       vi.useRealTimers();
     }
   });
+
+  it("regression (#17/#10): isPlayerIdle returns true after a track plays and finishes naturally so subsequent !add plays", async () => {
+    const queue = new PlayQueue();
+    let playerState: "idle" | "playing" | "paused" = "idle";
+    let releaseFirstLookup!: () => void;
+    const firstLookupDone = new Promise<void>((r) => {
+      releaseFirstLookup = r;
+    });
+    const playedUrls: string[] = [];
+
+    const ctx: any = {
+      id: "bot-idle-reg",
+      connected: true,
+      lifecycleGeneration: 1,
+      subsonicSession: 0,
+      pendingPlaybackResolves: 0,
+      playGate: Promise.resolve(),
+      config: { commandPrefix: "!", playUrlRetries: 0, enabledProviders: ["youtube"], localAudioEnabled: true },
+      queue,
+      player: {
+        getState: () => playerState,
+        isStopping: () => false,
+        play: vi.fn((url: string) => {
+          playedUrls.push(url);
+          playerState = "playing";
+        }),
+        stop: vi.fn(() => {
+          playerState = "idle";
+        }),
+        resetFailures: vi.fn(),
+        getPlaybackSessionId: () => 1,
+      },
+      voteSkipUsers: new Set(),
+      database: { addPlayHistory: vi.fn() },
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      emit: vi.fn(),
+      syncProfileToSong: vi.fn(async () => {}),
+      isLocalAudioEnabled: () => true,
+      requesterNameFromMessage: () => undefined,
+      withRequester,
+      runExclusive: BotInstance.prototype.runExclusive,
+      isPlayerIdle: BotInstance.prototype.isPlayerIdle,
+      isPurePlaylistUrl: (BotInstance.prototype as any).isPurePlaylistUrl,
+      resolveAndPlay: BotInstance.prototype.resolveAndPlay,
+      playResolvedStream: (BotInstance.prototype as any).playResolvedStream,
+      getProviderFor: () => ({
+        platform: "youtube",
+        getSongUrl: vi.fn(async (id: string) => {
+          if (id === "t1") await firstLookupDone;
+          return { url: `https://cdn.example/${id}.webm` };
+        }),
+      }),
+      resolvePlayQuery: vi.fn(async (cmd: any) => ({
+        song: {
+          id: cmd.args,
+          name: cmd.args,
+          artist: "Art",
+          album: "",
+          duration: 60,
+          coverUrl: "",
+          platform: "youtube",
+        },
+      })),
+      cmdAdd: (BotInstance.prototype as any).cmdAdd,
+    };
+
+    // Start track 1: while resolving, isPlayerIdle() must be false
+    const song1 = { id: "t1", name: "t1", artist: "Art", album: "", duration: 60, coverUrl: "", platform: "youtube" as const };
+    queue.add(song1);
+    queue.playAt(0);
+    const p1 = ctx.resolveAndPlay(song1);
+    expect(ctx.isPlayerIdle()).toBe(false);
+
+    releaseFirstLookup();
+    expect(await p1).toBe(true);
+    expect(playerState).toBe("playing");
+    expect(ctx.isPlayerIdle()).toBe(false);
+    // PlaybackRequest remains set (used by onTrackEnd / playNext), then track finishes naturally
+    expect(ctx.playbackRequest).toBeDefined();
+    playerState = "idle";
+
+    // Regression check: even with playbackRequest still set from track 1, bot is idle now
+    expect(ctx.isPlayerIdle()).toBe(true);
+
+    // Subsequent !add must immediately start playing track 2
+    const reply = await BotInstance.prototype.executeCommand.call(ctx, parseCommand("!add t2", "!")!);
+    expect(reply).toContain("Now playing: t2");
+    expect(playedUrls).toEqual(["https://cdn.example/t1.webm", "https://cdn.example/t2.webm"]);
+  });
+
+  it("regression (#8): resolveAndPlay does not write Jellyfin authenticated stream URL onto queued song.url", async () => {
+    const queue = new PlayQueue();
+    const song: any = {
+      id: "jf-track-1",
+      name: "Secret Track",
+      artist: "Artist",
+      album: "Album",
+      duration: 180,
+      coverUrl: "/api/music/jellyfin/cover?itemId=jf-track-1&tag=t1",
+      platform: "jellyfin",
+    };
+    queue.add(song);
+    queue.playAt(0);
+
+    const playSpy = vi.fn();
+    const ctx: any = {
+      id: "bot-jf-secret",
+      connected: true,
+      lifecycleGeneration: 1,
+      subsonicSession: 0,
+      pendingPlaybackResolves: 0,
+      config: { playUrlRetries: 0, enabledProviders: ["jellyfin"], localAudioEnabled: true },
+      queue,
+      player: {
+        getState: () => "playing",
+        play: playSpy,
+        resetFailures: vi.fn(),
+      },
+      voteSkipUsers: new Set(),
+      database: { addPlayHistory: vi.fn() },
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      emit: vi.fn(),
+      syncProfileToSong: vi.fn(async () => {}),
+      isLocalAudioEnabled: () => true,
+      playResolvedStream: (BotInstance.prototype as any).playResolvedStream,
+      getProviderFor: () => ({
+        platform: "jellyfin",
+        getSongUrl: vi.fn(async () => ({
+          url: "https://jf.internal/Audio/jf-track-1/stream?static=true&api_key=SUPER_SECRET_KEY",
+        })),
+      }),
+    };
+
+    const started = await BotInstance.prototype.resolveAndPlay.call(ctx, song);
+    expect(started).toBe(true);
+    expect(playSpy).toHaveBeenCalledWith(
+      "https://jf.internal/Audio/jf-track-1/stream?static=true&api_key=SUPER_SECRET_KEY",
+      0,
+      180,
+    );
+    // Must stay server-side in currentStream, NEVER written onto queued song.url
+    expect(song.url).toBeUndefined();
+    expect(ctx.currentStream?.url).toContain("api_key=SUPER_SECRET_KEY");
+  });
+
+  it("regression (#7): cmdRemove stops without keepAlive when disconnected or advancing and handles mid-resolution removal", async () => {
+    const queue = new PlayQueue();
+    queue.add({ id: "a", name: "Track A", artist: "Art", album: "", duration: 100, coverUrl: "", platform: "youtube" });
+    queue.add({ id: "b", name: "Track B", artist: "Art", album: "", duration: 100, coverUrl: "", platform: "youtube" });
+    queue.play();
+
+    const stopSpy = vi.fn();
+    const playNextSpy = vi.fn(async () => false);
+    const ctx: any = {
+      connected: false,
+      isAdvancing: false,
+      pendingPlaybackResolves: 0,
+      config: { commandPrefix: "!" },
+      queue,
+      player: {
+        getState: () => "playing",
+        stop: stopSpy,
+      },
+      profileManager: { onSongChange: vi.fn(async () => {}) },
+      sweepLocalAudio: vi.fn(),
+      playNext: playNextSpy,
+      emit: vi.fn(),
+    };
+
+    const reply = await (BotInstance.prototype as any).cmdRemove.call(ctx, parseCommand("!remove 1", "!")!);
+    expect(reply).toBe("Removed: Track A");
+    expect(stopSpy).toHaveBeenCalledWith(false);
+    expect(playNextSpy).not.toHaveBeenCalled();
+    expect(queue.getCurrentIndex()).toBe(-1);
+  });
 });

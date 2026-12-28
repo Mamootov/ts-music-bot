@@ -35,11 +35,27 @@ export function useWebSocket() {
       const store = usePlayerStore();
 
       switch (data.type) {
-        case 'init':
+        case 'init': {
+          const incomingIds = new Set<string>();
           for (const bot of data.bots) {
+            incomingIds.add(bot.id);
             store.updateBotStatus(bot.id, bot);
           }
+          for (const existing of [...store.bots]) {
+            if (!incomingIds.has(existing.id)) {
+              store.removeBotStatus(existing.id);
+            }
+          }
+          if (!store.activeBotId && store.bots.length > 0) {
+            store.activeBotId = store.bots[0].id;
+          } else if (store.activeBotId && !incomingIds.has(store.activeBotId)) {
+            store.activeBotId = store.bots[0]?.id ?? null;
+          }
+          if (store.activeBotId) {
+            void store.fetchQueueForBot(store.activeBotId);
+          }
           break;
+        }
         case 'stateChange':
           store.updateBotStatus(data.botId, data.status);
           if (data.queue) {

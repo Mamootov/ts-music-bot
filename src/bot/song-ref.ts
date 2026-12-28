@@ -160,3 +160,18 @@ export function parsePlaylistRef(raw: string): PlaylistRef | null {
 
   return null;
 }
+
+/**
+ * Detect a URL that points strictly to a playlist/set (not a concrete YouTube
+ * watch/short video that happens to carry `&list=...`).
+ * Used by !play, !add, /play-url, and /resolve-url so watch URLs stay single tracks.
+ */
+export function parsePurePlaylistRef(raw: string): PlaylistRef | null {
+  const playlistRef = parsePlaylistRef(raw);
+  if (!playlistRef) return null;
+  const songRef = parseSongRef(raw);
+  if (playlistRef.platform === "youtube" && songRef?.platform === "youtube") {
+    return null;
+  }
+  return playlistRef;
+}

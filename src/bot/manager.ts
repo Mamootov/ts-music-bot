@@ -289,10 +289,13 @@ export class BotManager extends EventEmitter {
       nextServerProtocol !== existing.serverProtocol ||
       nextServerPassword !== existing.serverPassword;
 
+    const channelPasswordSubmitted =
+      typeof params.channelPassword === "string" && params.channelPassword.length > 0;
     const channelChanged =
       nextDefaultChannel !== existing.defaultChannel ||
       nextChannelId !== existing.channelId ||
-      nextChannelPassword !== existing.channelPassword;
+      nextChannelPassword !== existing.channelPassword ||
+      channelPasswordSubmitted;
 
     this.database.saveBotInstance({
       ...existing,
