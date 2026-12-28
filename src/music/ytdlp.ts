@@ -114,11 +114,20 @@ export function classifyYtDlpError(
   const errCode = typeof errObj.code === "string" ? errObj.code : "";
   const stderr = typeof errObj.stderr === "string" ? errObj.stderr : "";
   const message = typeof errObj.message === "string" ? errObj.message : String(error ?? "");
-  const combined = `${stderr}\n${message}`;
-  const lower = combined.toLowerCase();
+  // Node's execFile prepends "Command failed: yt-dlp --proxy socks5h://... <args>\n" to err.message.
+  // Strip that command-echo line before classification so "--proxy socks5h://..." never triggers
+  // false-positive proxy_error classifications on ordinary extractor failures (404, private video, etc.).
+  const sanitizedMessage = message.replace(/^Command failed:[^\r\n]*(?:\r?\n)?/i, "");
+  const diagnostic = stderr.trim() ? `${stderr}\n${sanitizedMessage}` : sanitizedMessage;
+  const lower = diagnostic.toLowerCase();
 
   // 1) Binary missing
-  if (errCode === "ENOENT" || lower.includes("enoent") || lower.includes("not recognized as an internal or external command")) {
+  if (
+    errCode === "ENOENT" ||
+    lower.includes("enoent") ||
+    message.toLowerCase().includes("enoent") ||
+    lower.includes("not recognized as an internal or external command")
+  ) {
     return {
       platform,
       songId,
@@ -127,20 +136,9 @@ export function classifyYtDlpError(
     };
   }
 
-  // 2) Proxy connection failure (when a proxy is configured)
+  // 2) Explicit proxy transport/auth failures (specific signatures that cannot collide with extractor errors)
   const hasProxy = Boolean(context.proxyUrl);
-  if (
-    hasProxy &&
-    (lower.includes("proxyerror") ||
-      lower.includes("unable to connect to proxy") ||
-      lower.includes("tunnel connection failed") ||
-      lower.includes("socks") ||
-      lower.includes("proxy connection") ||
-      lower.includes("502 bad gateway") ||
-      lower.includes("connection refused") ||
-      lower.includes("timed out") ||
-      errObj.killed === true)
-  ) {
+  const proxyFailure = (): PlayFailure => {
     const label = formatProxyLabel(context.proxyUrl ?? null, context.proxyDisplay);
     return {
       platform,
@@ -150,6 +148,24 @@ export function classifyYtDlpError(
         ? `Proxy connection failed (${label}). Check that your proxy is running and reachable.`
         : "Proxy connection failed. Check that your proxy is running and reachable.",
     };
+  };
+  if (
+    hasProxy &&
+    (lower.includes("proxyerror") ||
+      lower.includes("unable to connect to proxy") ||
+      lower.includes("failed to connect to proxy") ||
+      lower.includes("tunnel connection failed") ||
+      lower.includes("socksconnectionerror") ||
+      lower.includes("socksproxyerror") ||
+      lower.includes("pysocks") ||
+      lower.includes("general socks server failure") ||
+      lower.includes("socks error") ||
+      lower.includes("proxy connection") ||
+      lower.includes("proxy authentication required") ||
+      lower.includes("http error 407") ||
+      lower.includes("502 bad gateway"))
+  ) {
+    return proxyFailure();
   }
 
   // 3) Unsupported URL or no playable streams
@@ -187,7 +203,20 @@ export function classifyYtDlpError(
     };
   }
 
-  // 5) Network unreachable / blocked / timeout (without proxy)
+  // 5) Transport / timeout failure when a proxy is configured
+  if (
+    hasProxy &&
+    (lower.includes("connection refused") ||
+      lower.includes("timed out") ||
+      lower.includes("connection reset") ||
+      lower.includes("network is unreachable") ||
+      lower.includes("unable to download webpage") ||
+      errObj.killed === true)
+  ) {
+    return proxyFailure();
+  }
+
+  // 6) Network unreachable / blocked / timeout (without proxy)
   if (
     errObj.killed === true ||
     errObj.signal === "SIGTERM" ||
@@ -216,7 +245,9 @@ export function classifyYtDlpError(
     };
   }
 
-  const summaryLine = redactCredentials(stderr.trim().split(/\r?\n/).filter(Boolean).pop() ?? message).slice(0, 180);
+  const summaryLine = redactCredentials(
+    stderr.trim().split(/\r?\n/).filter(Boolean).pop() ?? sanitizedMessage.trim() ?? message,
+  ).slice(0, 180);
   return {
     platform,
     songId,

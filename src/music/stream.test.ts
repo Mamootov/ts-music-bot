@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { StreamProvider } from "./stream.js";
+import { StreamProvider, parsePlsPlaylist } from "./stream.js";
 import { YtDlpRunner, type YtDlpExecFn } from "./ytdlp.js";
 import { SongUrlUnavailable } from "./provider.js";
 import { ProxyConnectionError } from "../net/proxy.js";
@@ -46,7 +46,7 @@ describe("StreamProvider (T053)", () => {
     expect(fetchWithProxy).not.toHaveBeenCalled();
   });
 
-  it("recognizes direct audio and HLS/playlist extensions directly without invoking yt-dlp", async () => {
+  it("recognizes direct audio and HLS extensions directly without invoking yt-dlp", async () => {
     const { runner, exec } = makeRunner();
     const fetchWithProxy = vi.fn(async () => new Response(null, { status: 200, headers: { "content-type": "audio/mpeg" } }));
     const provider = new StreamProvider(runner, {
@@ -54,7 +54,7 @@ describe("StreamProvider (T053)", () => {
       isEnabled: () => false,
     });
 
-    for (const ext of [".mp3", ".ogg", ".opus", ".flac", ".aac", ".m4a", ".wav", ".m3u8", ".pls"]) {
+    for (const ext of [".mp3", ".ogg", ".opus", ".flac", ".aac", ".m4a", ".wav", ".m3u8"]) {
       const url = `https://media.example.com/tracks/sample${ext}`;
       const detail = await provider.getSongDetail(url);
       expect(detail).toMatchObject({
@@ -66,6 +66,88 @@ describe("StreamProvider (T053)", () => {
       expect(resolved).toEqual({ url });
     }
     expect(exec).not.toHaveBeenCalled();
+  });
+
+  it("parses .pls playlists into playable HTTP stream URLs instead of passing raw .pls to FFmpeg", async () => {
+    const plsText = [
+      "[playlist]",
+      "NumberOfEntries=2",
+      "File2=http://ice2.somafm.com/groovesalad-128-mp3",
+      "Title2=Backup Stream",
+      "File1=http://ice1.somafm.com/groovesalad-128-mp3",
+      "Title1=SomaFM Groove Salad",
+      "Version=2",
+    ].join("\r\n");
+
+    expect(parsePlsPlaylist(plsText)).toEqual([
+      { url: "http://ice1.somafm.com/groovesalad-128-mp3", title: "SomaFM Groove Salad" },
+      { url: "http://ice2.somafm.com/groovesalad-128-mp3", title: "Backup Stream" },
+    ]);
+
+    const { runner, exec } = makeRunner();
+    const fetchWithProxy = vi.fn(async () =>
+      new Response(plsText, {
+        status: 200,
+        headers: { "content-type": "audio/x-scpls" },
+      }),
+    );
+    const provider = new StreamProvider(runner, {
+      fetchWithProxy,
+      isEnabled: () => false,
+    });
+
+    const resolved = await provider.resolveUrl("https://somafm.com/groovesalad.pls");
+    expect(resolved.isPlaylist).toBe(true);
+    expect(resolved.songs).toHaveLength(2);
+    expect(resolved.songs[0]).toMatchObject({
+      id: "http://ice1.somafm.com/groovesalad-128-mp3",
+      name: "SomaFM Groove Salad",
+      platform: "stream",
+    });
+
+    // getSongUrl on either the resolved stream ID or the original .pls URL returns the underlying stream URL
+    expect(await provider.getSongUrl(resolved.songs[0].id)).toEqual({
+      url: "http://ice1.somafm.com/groovesalad-128-mp3",
+    });
+    expect(await provider.getSongUrl("https://somafm.com/groovesalad.pls")).toEqual({
+      url: "http://ice1.somafm.com/groovesalad-128-mp3",
+    });
+    expect(exec).not.toHaveBeenCalled();
+
+    // Empty / invalid .pls fails cleanly with unsupported_url
+    fetchWithProxy.mockResolvedValueOnce(
+      new Response("[playlist]\nNumberOfEntries=0\n", { status: 200, headers: { "content-type": "audio/x-scpls" } }),
+    );
+    await expect(provider.resolveUrl("https://somafm.com/empty.pls")).rejects.toMatchObject({
+      name: "SongUrlUnavailable",
+      failure: { code: "unsupported_url" },
+    });
+  });
+
+  it("requests headersOnly on probeHeaders and cancels unproxied range response bodies to prevent socket leaks", async () => {
+    const { runner } = makeRunner();
+    const cancelSpy = vi.fn(async () => {});
+    const fetchWithProxy = vi.fn(async (_url: string, init?: { method?: string; headersOnly?: boolean }) => {
+      expect(init?.headersOnly).toBe(true);
+      if (init?.method === "HEAD") {
+        return new Response(null, { status: 405 });
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "audio/mpeg", "icy-name": "Cancel Test FM" }),
+        body: { cancel: cancelSpy },
+      } as unknown as Response;
+    });
+
+    const provider = new StreamProvider(runner, {
+      fetchWithProxy,
+      isEnabled: () => true,
+    });
+
+    const detail = await provider.getSongDetail("https://ice.example.com/live");
+    expect(detail?.name).toBe("Cancel Test FM");
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
 
   it("detects extensionless direct audio, HLS, and Icecast/Shoutcast radio streams via proxied HEAD/range probe with duration: 0", async () => {

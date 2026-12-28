@@ -27,6 +27,16 @@ interface ProfileUpdateContext {
  * Every update is permission-safe: if a feature fails due to insufficient
  * server permissions, it silently disables itself until the next reconnect.
  */
+function sanitizeCoverUrlForLog(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    const q = rawUrl.indexOf("?");
+    return q >= 0 ? rawUrl.slice(0, q) : rawUrl;
+  }
+}
+
 export class BotProfileManager {
   private tsClient: TS3Client;
   private logger: Logger;
@@ -73,6 +83,7 @@ export class BotProfileManager {
     config: ProfileConfig,
     defaultNickname: string,
     private readonly resolveSubsonicCover?: (coverUrl: string) => Promise<Buffer | null> | undefined,
+    private readonly resolveJellyfinCover?: (coverUrl: string) => Promise<Buffer | null> | undefined,
   ) {
     this.tsClient = tsClient;
     this.logger = logger.child({ component: "profile" });
@@ -223,7 +234,9 @@ export class BotProfileManager {
       // including when a user supplies the cover URL in a queue request.
       const imageBuffer = song.platform === "subsonic"
         ? await this.resolveSubsonicCover?.(coverUrl)
-        : await this.downloadImage(this.thumbnailUrl(coverUrl));
+        : song.platform === "jellyfin"
+          ? await this.resolveJellyfinCover?.(coverUrl)
+          : await this.downloadImage(this.thumbnailUrl(coverUrl));
 
       // Check generation after the slow download — bail if superseded.
       if (this.generation !== gen) return;
@@ -605,7 +618,7 @@ export class BotProfileManager {
       });
       return Buffer.from(resp.data);
     } catch (err) {
-      this.logger.warn({ err, url }, "Failed to download cover image");
+      this.logger.warn({ err, url: sanitizeCoverUrlForLog(url) }, "Failed to download cover image");
       return null;
     }
   }

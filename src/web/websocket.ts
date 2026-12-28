@@ -11,6 +11,11 @@ export interface WebSocketController {
    * each guest socket is live re-scoped so out-of-scope bots stop streaming.
    */
   refreshGuestPolicy: (cfg: { enabled: boolean; bots: "all" | string[] }) => void;
+  /**
+   * Re-apply a member/admin user's bot scope to all of their already-open sockets.
+   * Passing `null` force-closes their sockets (e.g. when the user is deleted).
+   */
+  refreshUserScope: (userId: string, bots: "all" | string[] | null) => void;
 }
 
 export function setupWebSocket(
@@ -21,13 +26,13 @@ export function setupWebSocket(
   const clients = new Set<WebSocket>();
 
   /**
-   * Whether a given bot is visible to a WebSocket client. Member/admin clients
-   * (non-guest) and guests with full scope see everything; scoped guests only
+   * Whether a given bot is visible to a WebSocket client. Clients with full
+   * scope (`"all"`) see everything; scoped guests and restricted members only
    * see bots in their allowed set.
    */
   function visibleToClient(ws: WebSocket, botId: string): boolean {
     const w = ws as unknown as { isGuest?: boolean; botScope?: "all" | Set<string> };
-    if (!w.isGuest || w.botScope === "all" || !w.botScope) return true;
+    if (w.botScope === "all" || !w.botScope) return true;
     return w.botScope.has(botId);
   }
 
@@ -189,5 +194,21 @@ export function setupWebSocket(
     }
   };
 
-  return { cleanup, refreshGuestPolicy };
+  const refreshUserScope = (userId: string, bots: "all" | string[] | null) => {
+    for (const ws of clients) {
+      const w = ws as unknown as { userId?: string; isGuest?: boolean; botScope?: "all" | Set<string> };
+      if (w.isGuest || w.userId !== userId) continue;
+      if (bots === null) {
+        try {
+          ws.close(1008, "account revoked");
+        } catch {
+          // socket may already be closing; ignore
+        }
+      } else {
+        w.botScope = bots === "all" ? "all" : new Set(bots);
+      }
+    }
+  };
+
+  return { cleanup, refreshGuestPolicy, refreshUserScope };
 }

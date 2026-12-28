@@ -178,4 +178,70 @@ describe("WebSocket refreshGuestPolicy", () => {
     expect(guest.ws.botScope.has("bot2")).toBe(true);
     expect(guest.ws.botScope.has("bot1")).toBe(false);
   });
+
+  it("enforces member botScope on init and live broadcasts and updates live via refreshUserScope", () => {
+    const fakeWss: any = {
+      on: (ev: string, cb: any) => {
+        if (ev === "connection") fakeWss._conn = cb;
+      },
+    };
+    const listeners = new Map<string, Record<string, () => void>>();
+    const makeBot = (id: string) => ({
+      id,
+      getStatus: () => ({ id }),
+      getQueue: () => [],
+      on: (ev: string, cb: () => void) => {
+        const entry = listeners.get(id) ?? {};
+        entry[ev] = cb;
+        listeners.set(id, entry);
+      },
+      removeListener: () => {},
+    });
+    const botManager: any = {
+      getAllBots: () => [makeBot("bot1"), makeBot("bot2")],
+      on: () => {},
+      off: () => {},
+      removeListener: () => {},
+    };
+    const controller = setupWebSocket(fakeWss, botManager, {
+      debug() {},
+      error() {},
+      info() {},
+      warn() {},
+    } as any);
+
+    const memberSent: any[] = [];
+    const closeCalls: Array<{ code?: number; reason?: string }> = [];
+    const memberWs: any = {
+      readyState: 1,
+      userId: "member-1",
+      isGuest: false,
+      botScope: new Set(["bot1"]),
+      send: (m: string) => memberSent.push(JSON.parse(m)),
+      on: () => {},
+      close: (code?: number, reason?: string) => closeCalls.push({ code, reason }),
+    };
+
+    fakeWss._conn(memberWs);
+
+    // Initial snapshot only includes bot1
+    expect(memberSent[0]).toEqual({ type: "init", bots: [{ id: "bot1" }] });
+
+    // Broadcasts for bot2 must NOT reach restricted member; bot1 must
+    listeners.get("bot2")!.stateChange();
+    listeners.get("bot1")!.stateChange();
+    expect(memberSent.slice(1).map((m) => m.botId)).toEqual(["bot1"]);
+
+    // Live permission narrowing swaps member scope from bot1 -> bot2
+    controller.refreshUserScope("member-1", ["bot2"]);
+    listeners.get("bot1")!.stateChange();
+    listeners.get("bot2")!.stateChange();
+    expect(memberSent.slice(2).map((m) => m.botId)).toEqual(["bot2"]);
+
+    // Revoking account closes open member socket
+    controller.refreshUserScope("member-1", null);
+    expect(closeCalls).toHaveLength(1);
+    expect(closeCalls[0].code).toBe(1008);
+    controller.cleanup();
+  });
 });

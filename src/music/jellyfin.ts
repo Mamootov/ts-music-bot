@@ -69,22 +69,54 @@ export interface JellyfinItem {
   Overview?: string;
 }
 
+export const JELLYFIN_COVER_PATH = "/api/music/jellyfin/cover";
+const MAX_COVER_BYTES = 2 * 1024 * 1024;
+
+function isValidCoverItemId(id: string): boolean {
+  return /^[A-Za-z0-9_-]{1,128}$/.test(id);
+}
+
 /**
  * Primary cover art URL for an item; falls back to the parent album's primary
  * image (AlbumPrimaryImageTag) and finally to "" (the UI renders a placeholder
- * for missing art). The api_key query param authenticates browser <img> loads
- * and the TS-avatar download alike.
+ * for missing art). Returns a backend-proxied relative path so Jellyfin
+ * credentials (`api_key` / `AccessToken`) are never exposed to browsers, guests,
+ * or logs.
  */
-export function buildCoverUrl(baseUrl: string, apiKey: string, item: JellyfinItem): string {
+export function buildCoverUrl(baseUrl: string, _apiKey: string, item: JellyfinItem): string {
   if (!baseUrl) return "";
-  const key = apiKey ? `&api_key=${encodeURIComponent(apiKey)}` : "";
-  if (item.ImageTags?.Primary) {
-    return `${baseUrl}/Items/${item.Id}/Images/Primary?maxWidth=512&tag=${item.ImageTags.Primary}${key}`;
+  if (item.ImageTags?.Primary && isValidCoverItemId(String(item.Id ?? ""))) {
+    const params = new URLSearchParams({
+      itemId: String(item.Id),
+      tag: item.ImageTags.Primary,
+    });
+    return `${JELLYFIN_COVER_PATH}?${params.toString()}`;
   }
-  if (item.AlbumId && item.AlbumPrimaryImageTag) {
-    return `${baseUrl}/Items/${item.AlbumId}/Images/Primary?maxWidth=512&tag=${item.AlbumPrimaryImageTag}${key}`;
+  if (item.AlbumId && item.AlbumPrimaryImageTag && isValidCoverItemId(String(item.AlbumId))) {
+    const params = new URLSearchParams({
+      itemId: String(item.AlbumId),
+      tag: item.AlbumPrimaryImageTag,
+    });
+    return `${JELLYFIN_COVER_PATH}?${params.toString()}`;
   }
   return "";
+}
+
+/** Sanitize a client-supplied Jellyfin song so raw Jellyfin URLs with credentials cannot enter the queue. */
+export function jellyfinQueueSong(song: Song): Song {
+  const { id, name, artist, album, platform, duration } = song;
+  let coverUrl = "";
+  if (typeof song.coverUrl === "string" && song.coverUrl.startsWith(`${JELLYFIN_COVER_PATH}?`)) {
+    const sp = new URLSearchParams(song.coverUrl.slice(JELLYFIN_COVER_PATH.length));
+    const itemId = sp.get("itemId") ?? "";
+    const tag = sp.get("tag") ?? "";
+    if (isValidCoverItemId(itemId)) {
+      const next = new URLSearchParams({ itemId });
+      if (tag) next.set("tag", tag);
+      coverUrl = `${JELLYFIN_COVER_PATH}?${next.toString()}`;
+    }
+  }
+  return { id, name, artist, album, platform, duration, coverUrl };
 }
 
 /** Direct (untranscoded) stream URL — the default playback path. */
@@ -614,6 +646,59 @@ export class JellyfinProvider implements MusicProvider {
       },
     });
     return random?.Items?.[0]?.Id ?? null;
+  }
+
+  // --- Cover art proxy (keeps Jellyfin credentials server-side) ---
+
+  async getCover(
+    itemId: string,
+    tag?: string,
+    maxWidth = 512,
+    retried = false,
+  ): Promise<{ data: Buffer; contentType: string } | null> {
+    if (!this.isConfigured() || !isValidCoverItemId(itemId)) return null;
+    await this.ensureAuth();
+    const safeWidth = Number.isSafeInteger(maxWidth) && maxWidth > 0 ? Math.min(maxWidth, 1024) : 512;
+    try {
+      const res = await this.api.request<ArrayBuffer>({
+        method: "get",
+        url: `${this.cfg.serverUrl}/Items/${encodeURIComponent(itemId)}/Images/Primary`,
+        params: {
+          maxWidth: safeWidth,
+          ...(tag ? { tag } : {}),
+        },
+        headers: { "X-Emby-Token": this.token },
+        responseType: "arraybuffer",
+        maxContentLength: MAX_COVER_BYTES,
+      });
+      const contentType = String(res.headers?.["content-type"] ?? "image/jpeg").split(";")[0].trim().toLowerCase();
+      if (!contentType.startsWith("image/")) return null;
+      const data = Buffer.from(res.data);
+      if (data.length === 0 || data.length > MAX_COVER_BYTES) return null;
+      return { data, contentType };
+    } catch (err) {
+      const status = (err as AxiosError).response?.status;
+      if (status === 404) return null;
+      if (status === 401 && this.cfg.authMode === "userpass" && !retried) {
+        this.token = "";
+        this.userId = "";
+        return this.getCover(itemId, tag, safeWidth, true);
+      }
+      throw err;
+    }
+  }
+
+  async getProfileCover(coverUrl: string): Promise<Buffer | null> {
+    if (!coverUrl.startsWith(`${JELLYFIN_COVER_PATH}?`)) return null;
+    const sp = new URLSearchParams(coverUrl.slice(JELLYFIN_COVER_PATH.length));
+    const itemId = sp.get("itemId") ?? "";
+    const tag = sp.get("tag") ?? undefined;
+    if (!isValidCoverItemId(itemId)) return null;
+    try {
+      return (await this.getCover(itemId, tag, 200))?.data ?? null;
+    } catch {
+      return null;
+    }
   }
 
   // --- Home sections ---

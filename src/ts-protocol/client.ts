@@ -550,6 +550,40 @@ export class TS3Client extends EventEmitter {
   }
 
   /**
+   * Resolve a client's current channel ID by numeric client ID.
+   * Checks the live voice view cache first, then falls back to `clientinfo` and `clientlist`.
+   */
+  async getClientChannelId(clid: number): Promise<string | null> {
+    const client = this.client;
+    if (!client || this.disconnecting || !Number.isSafeInteger(clid) || clid <= 0) return null;
+    try {
+      const fromView = client.view?.client(asClientID(clid));
+      if (fromView && fromView.channelID > 0n) {
+        return fromView.channelID.toString();
+      }
+    } catch {
+      // fall through to command queries
+    }
+    try {
+      const info = await getClientProperties(client, asClientID(clid));
+      const cid = (info.cid ?? "").trim();
+      if (/^\d+$/.test(cid) && BigInt(cid) > 0n) return cid;
+    } catch {
+      // fall through to listClients
+    }
+    try {
+      const allClients = await listClients(client);
+      const match = allClients.find((c) => Number(c.id) === clid);
+      if (match && match.channelID > 0n) {
+        return match.channelID.toString();
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  /**
    * Resolve a client's CURRENT server groups by client id, server-wide (works
    * regardless of channel/view) via a targeted `clientinfo` query. The raw
    * `client_servergroups` field is a comma-separated list (same field

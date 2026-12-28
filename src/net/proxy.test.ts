@@ -150,6 +150,8 @@ async function startMockSocks5Server(options: {
         });
         upstream.on("error", () => client.destroy());
         client.on("error", () => upstream.destroy());
+        upstream.on("close", () => { if (!client.destroyed) client.destroy(); });
+        client.on("close", () => { if (!upstream.destroyed) upstream.destroy(); });
       }
     };
 
@@ -544,5 +546,77 @@ describe("ProxyRuntime yt-dlp args, HTTP proxy, and loopback HTTP->SOCKS5 bridge
     // Runtime's saved config was NOT mutated
     expect(runtime.isEnabled()).toBe(false);
     expect(runtime.getConfig().host).toBe("");
+  });
+
+  it("headersOnly resolves immediately on infinite live radio streams behind a SOCKS5 proxy without timing out", async () => {
+    const timers = new Set<ReturnType<typeof setInterval>>();
+    let serverSawClose = false;
+    const radioServer = http.createServer((_req, res) => {
+      // Simulate an Icecast/Shoutcast stream that ignores Range and streams forever (never calls res.end)
+      res.writeHead(200, {
+        "Content-Type": "audio/mpeg",
+        "icy-name": "Infinite Live FM",
+        "icy-genre": "Electronic",
+      });
+      res.write(Buffer.alloc(512, 0xaa));
+      const iv = setInterval(() => {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(Buffer.alloc(512, 0xbb));
+        }
+      }, 25);
+      timers.add(iv);
+      res.on("close", () => {
+        serverSawClose = true;
+        clearInterval(iv);
+        timers.delete(iv);
+      });
+    });
+    await new Promise<void>((resolve) => radioServer.listen(0, "127.0.0.1", resolve));
+    const radioPort = (radioServer.address() as AddressInfo).port;
+    cleanups.push(async () => {
+      for (const iv of timers) clearInterval(iv);
+      timers.clear();
+      await new Promise<void>((resolve) => radioServer.close(() => resolve()));
+    });
+
+    const socks = await startMockSocks5Server({ forwardToPort: radioPort });
+    cleanups.push(() => socks.close());
+
+    const runtime = new ProxyRuntime(
+      baseProxy({
+        enabled: true,
+        protocol: "socks5",
+        host: "127.0.0.1",
+        port: socks.port,
+      }),
+    );
+    cleanups.push(() => runtime.stop());
+
+    const started = Date.now();
+    const res = await runtime.fetchWithProxy("http://icecast.mock.test:8000/live", {
+      method: "GET",
+      headers: { Range: "bytes=0-1023", "Icy-MetaData": "1" },
+      timeoutMs: 3000,
+      headersOnly: true,
+    });
+    const elapsed = Date.now() - started;
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("icy-name")).toBe("Infinite Live FM");
+    expect(res.headers.get("content-type")).toBe("audio/mpeg");
+    expect(elapsed).toBeLessThan(2000);
+
+    // Bounded maxResponseBytes also caps infinite responses without hanging
+    const bounded = await runtime.fetchWithProxy("http://icecast.mock.test:8000/live", {
+      method: "GET",
+      timeoutMs: 3000,
+      maxResponseBytes: 256,
+    });
+    const body = Buffer.from(await bounded.arrayBuffer());
+    expect(body.length).toBe(256);
+
+    // Give the torn-down sockets a brief tick to close on the server side
+    await new Promise((r) => setTimeout(r, 50));
+    expect(serverSawClose).toBe(true);
   });
 });

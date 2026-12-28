@@ -25,6 +25,7 @@ export function createUsersRouter(
   permissions: PermissionStore,
   apiKeys?: ApiKeyStore,
   botManager?: Pick<BotManager, "getBot">,
+  onUserScopeChanged?: (userId: string, bots: "all" | string[] | null) => void,
 ): Router {
   const router = Router();
 
@@ -90,6 +91,7 @@ export function createUsersRouter(
     // FK CASCADE removes sessions; explicit call is belt-and-suspenders
     sessions.deleteAllForUser(targetId);
     apiKeys?.deleteAllForUser(targetId);
+    onUserScopeChanged?.(targetId, null);
     try {
       audit.record({
         actorId: req.user!.id, actorUsername: req.user!.username,
@@ -165,6 +167,10 @@ export function createUsersRouter(
     // Only audit when the role actually changed
     if (targetBefore.role !== newRole) {
       permissions.revokeTemporaryDj(targetId);
+      onUserScopeChanged?.(
+        targetId,
+        newRole === "admin" ? "all" : permissions.getBotAccess(targetId),
+      );
       try {
         audit.record({
           actorId: req.user!.id, actorUsername: req.user!.username,
@@ -206,6 +212,7 @@ export function createUsersRouter(
     const bots: "all" | string[] =
       body.bots === "all" ? "all" : Array.isArray(body.bots) ? body.bots.map(String) : [];
     permissions.setPermissions(user.id, { capabilities: caps, bots });
+    onUserScopeChanged?.(user.id, user.role === "admin" ? "all" : bots);
     try {
       audit.record({
         actorId: req.user!.id, actorUsername: req.user!.username,

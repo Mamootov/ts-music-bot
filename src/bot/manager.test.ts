@@ -163,4 +163,53 @@ describe("BotManager — per-bot allow-list persistence and live updates", () =>
     expect(restored.getAllowedUsers()).toEqual(["uid-carol="]);
     manager2.shutdown();
   });
+
+  it("startBot preserves autoStart=true alongside newly generated identity and concurrent updateBot edits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tsmusicbot-autostart-"));
+    dirs.push(dir);
+    const configPath = join(dir, "config.json");
+    const config = getDefaultConfig();
+    saveConfig(configPath, config);
+    db = createDatabase(":memory:");
+    const permissions = createPermissionStore(db.db);
+
+    const manager = new BotManager({
+      youtubeProvider: { platform: "youtube" } as unknown as MusicProvider,
+      database: db,
+      config,
+      logger: stubLogger,
+      avatarStore: { read: () => null } as unknown as AvatarStore,
+      permissions,
+      configPath,
+    });
+
+    const created = await manager.createBot({
+      name: "Fresh Bot",
+      serverAddress: "127.0.0.1",
+      serverPort: 9987,
+      nickname: "FreshBot",
+      autoStart: false,
+    });
+    expect(manager.getBotConfig(created.id)?.autoStart).toBe(false);
+
+    // Replace buildBotInstance on this manager to simulate a bot that generates a new identity
+    // during connect AND experiences a concurrent updateBot() edit while connecting.
+    const origBuild = (manager as any).buildBotInstance.bind(manager);
+    (manager as any).buildBotInstance = (...args: any[]) => {
+      const inst = origBuild(...args);
+      inst.connect = async () => {
+        manager.updateBot(created.id, { name: "Renamed Mid-Connect" });
+      };
+      inst.getIdentityExport = () => "NEW_GENERATED_IDENTITY_V1";
+      return inst;
+    };
+
+    await manager.startBot(created.id);
+
+    const saved = manager.getBotConfig(created.id);
+    expect(saved?.autoStart).toBe(true);
+    expect(saved?.identity).toBe("NEW_GENERATED_IDENTITY_V1");
+    expect(saved?.name).toBe("Renamed Mid-Connect");
+    manager.shutdown();
+  });
 });

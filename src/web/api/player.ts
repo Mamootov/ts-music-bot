@@ -7,6 +7,7 @@ import type { BotDatabase } from "../../data/database.js";
 import { isProviderEnabled, type BotConfig } from "../../data/config.js";
 import type { MusicProvider, Song, ArtistSongPage, PlayFailure } from "../../music/provider.js";
 import { musicRequestError } from "../../music/request-error.js";
+import { jellyfinQueueSong } from "../../music/jellyfin.js";
 import { subsonicQueueSong } from "../../music/subsonic.js";
 import { GUEST_USERNAME } from "../../data/users.js";
 import type { Logger } from "../../logger.js";
@@ -52,7 +53,11 @@ export function createPlayerRouter(
   config?: Partial<Pick<BotConfig, "enabledProviders" | "localAudioEnabled">>,
 ): Router {
   const router = Router();
-  const queueSong = (song: Song) => song?.platform === "subsonic" ? subsonicQueueSong(song) : song;
+  const queueSong = (song: Song) => {
+    if (song?.platform === "subsonic") return subsonicQueueSong(song);
+    if (song?.platform === "jellyfin") return jellyfinQueueSong(song);
+    return song;
+  };
 
   const PASSTHROUGH = new Set(["youtube", "soundcloud", "stream", "local", "jellyfin", "subsonic"]);
   const providerFor = (bot: any, platform: unknown): MusicProvider =>

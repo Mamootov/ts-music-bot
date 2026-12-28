@@ -128,6 +128,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
   // ─── Protected routes ───────────────────────────────────────────────────
   let onGuestPolicyChanged: (cfg: GuestModeConfig) => void = () => {};
+  let onUserScopeChanged: (userId: string, bots: "all" | string[] | null) => void = () => {};
   app.use(
     "/api/bot",
     createBotRouter(
@@ -191,7 +192,20 @@ export function createWebServer(options: WebServerOptions): WebServer {
   );
 
   // admin-only routes
-  app.use("/api/users", requireAdmin, createUsersRouter(users, sessions, audit, logger, permissions, apiKeys, options.botManager));
+  app.use(
+    "/api/users",
+    requireAdmin,
+    createUsersRouter(
+      users,
+      sessions,
+      audit,
+      logger,
+      permissions,
+      apiKeys,
+      options.botManager,
+      (userId, bots) => onUserScopeChanged(userId, bots),
+    ),
+  );
   app.use("/api/audit", requireAdmin, createAuditRouter(audit));
 
   // API-key management — interactive sessions only
@@ -241,11 +255,16 @@ export function createWebServer(options: WebServerOptions): WebServer {
       socket.destroy();
       return;
     }
-    const guestBots = options.config.guestMode.bots;
-    const botScope: "all" | Set<string> =
-      result.role === "guest"
-        ? guestBots === "all" ? "all" : new Set(guestBots)
-        : "all";
+    let botScope: "all" | Set<string>;
+    if (result.role === "guest") {
+      const guestBots = options.config.guestMode.bots;
+      botScope = guestBots === "all" ? "all" : new Set(guestBots);
+    } else if (result.role === "admin") {
+      botScope = "all";
+    } else {
+      const memberBots = permissions.getBotAccess(result.userId);
+      botScope = memberBots === "all" ? "all" : new Set(memberBots);
+    }
     wss.handleUpgrade(req, socket, head, (ws) => {
       const w = ws as unknown as { userId: string; isGuest: boolean; botScope: "all" | Set<string> };
       w.userId = result.userId;
@@ -256,6 +275,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
   });
   const controller = setupWebSocket(wss, options.botManager, logger);
   onGuestPolicyChanged = controller.refreshGuestPolicy;
+  onUserScopeChanged = controller.refreshUserScope;
 
   let cleanupTimer: ReturnType<typeof setInterval> | null = null;
 

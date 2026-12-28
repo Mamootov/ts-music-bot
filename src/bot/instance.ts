@@ -337,9 +337,10 @@ export class BotInstance extends EventEmitter {
     }
 
     // Structural typing (like localProvider.sweepUnreferenced): only the real
-    // JellyfinProvider exposes createPlaybackReporter.
+    // JellyfinProvider exposes createPlaybackReporter / getProfileCover.
     const jfReportable = this.jellyfinProvider as (MusicProvider & {
       createPlaybackReporter?: () => JellyfinPlaybackReporter;
+      getProfileCover?: (coverUrl: string) => Promise<Buffer | null>;
     }) | undefined;
     this.jellyfinReporter = jfReportable?.createPlaybackReporter?.() ?? null;
 
@@ -351,6 +352,8 @@ export class BotInstance extends EventEmitter {
       options.tsOptions.nickname,
       (coverUrl) => isProviderEnabled(this.config, "subsonic")
         ? this.subsonicProvider?.getProfileCover(coverUrl) : undefined,
+      (coverUrl) => isProviderEnabled(this.config, "jellyfin")
+        ? jfReportable?.getProfileCover?.(coverUrl) : undefined,
     );
 
     // Best-effort: a corrupted/locked avatar file must not block bot startup.
@@ -1960,8 +1963,42 @@ export class BotInstance extends EventEmitter {
   private async cmdRemove(cmd: ParsedCommand): Promise<string> {
     const index = parseInt(cmd.args, 10) - 1;
     if (isNaN(index) || index < 0) return `Usage: ${this.config.commandPrefix}remove <position>`;
+    const wasCurrent = index === this.queue.getCurrentIndex();
+    const wasActive = this.player.getState() !== "idle";
     const removed = this.queue.remove(index);
     if (!removed) return "Invalid queue position.";
+
+    if (wasCurrent) {
+      this.playbackRequest = undefined;
+      this.listening?.finish("skipped");
+      if (wasActive) {
+        this.player.stop(true);
+      }
+      this.jellyfinReporter?.onStop();
+      // Sweep ONLY AFTER stopping playback so an active local file isn't deleted mid-stream.
+      this.sweepLocalAudio("removed_from_queue");
+
+      if (wasActive && this.connected) {
+        const advanced = await this.playNext();
+        if (advanced) {
+          const next = this.queue.current();
+          return next
+            ? `Removed: ${removed.name}. Now playing: ${next.name}`
+            : `Removed: ${removed.name}`;
+        }
+        this.queue.resetCurrent();
+        this.profileManager.onSongChange(null).catch((err) => {
+          this.logger.warn({ err }, "Profile restore failed after removing current track");
+        });
+        this.emit("stateChange");
+        return `Removed: ${removed.name}`;
+      }
+
+      this.queue.resetCurrent();
+      this.emit("stateChange");
+      return `Removed: ${removed.name}`;
+    }
+
     // Sweep after the entry is gone — the file is deleted only if no other
     // queue position (or bot) still references this upload.
     this.sweepLocalAudio("removed_from_queue");
@@ -2153,7 +2190,20 @@ export class BotInstance extends EventEmitter {
 
   private async cmdFollow(msg?: TS3TextMessage): Promise<string> {
     if (!msg) return "Follow can only be used in TeamSpeak";
-    return "Following you to your channel";
+    const clid = Number(msg.invokerId);
+    if (!Number.isSafeInteger(clid) || clid <= 0) {
+      return "Could not determine your current channel.";
+    }
+    const channelId = await this.tsClient.getClientChannelId?.(clid);
+    if (!channelId) {
+      return "Could not find your current channel.";
+    }
+    try {
+      await this.tsClient.joinChannel(channelId);
+      return "Moved to your channel";
+    } catch (err) {
+      return `Failed to join your channel: ${(err as Error).message}`;
+    }
   }
 
   // ─── Saved queues (chat side, #119) ──────────────────────────────────────

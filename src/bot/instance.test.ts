@@ -1615,3 +1615,123 @@ describe("BotInstance — OpenProtocol & command routing", () => {
     expect(openProtocol.reset).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("BotInstance !follow and !remove current track fixes", () => {
+  it("!follow resolves invoker channel and calls tsClient.joinChannel", async () => {
+    const joinChannel = vi.fn(async () => {});
+    const getClientChannelId = vi.fn(async (clid: number) => (clid === 42 ? "17" : null));
+    const ctx: any = {
+      tsClient: { joinChannel, getClientChannelId },
+    };
+
+    // Without TS message
+    expect(await (BotInstance.prototype as any).cmdFollow.call(ctx, undefined)).toBe(
+      "Follow can only be used in TeamSpeak",
+    );
+
+    // Invoker found -> moves bot to channel 17
+    const okMsg = await (BotInstance.prototype as any).cmdFollow.call(ctx, {
+      invokerId: "42",
+      invokerName: "Alice",
+      invokerUid: "uid-alice",
+      message: "!follow",
+      targetMode: 2,
+      invokerGroups: [],
+    });
+    expect(getClientChannelId).toHaveBeenCalledWith(42);
+    expect(joinChannel).toHaveBeenCalledWith("17");
+    expect(okMsg).toBe("Moved to your channel");
+
+    // Invoker channel not found
+    const missingMsg = await (BotInstance.prototype as any).cmdFollow.call(ctx, {
+      invokerId: "99",
+      invokerName: "Ghost",
+      invokerUid: "uid-ghost",
+      message: "!follow",
+      targetMode: 2,
+      invokerGroups: [],
+    });
+    expect(missingMsg).toBe("Could not find your current channel.");
+
+    // joinChannel rejects (e.g. password-protected channel)
+    joinChannel.mockRejectedValueOnce(new Error("invalid channel password"));
+    const failMsg = await (BotInstance.prototype as any).cmdFollow.call(ctx, {
+      invokerId: "42",
+      invokerName: "Alice",
+      invokerUid: "uid-alice",
+      message: "!follow",
+      targetMode: 2,
+      invokerGroups: [],
+    });
+    expect(failMsg).toContain("invalid channel password");
+  });
+
+  it("!remove on currently playing track stops player before sweeping local audio and advances cleanly", async () => {
+    const queue = new PlayQueue();
+    queue.add({ id: "a", name: "Song A", artist: "Art", album: "", duration: 60, coverUrl: "", platform: "local" });
+    queue.add({ id: "b", name: "Song B", artist: "Art", album: "", duration: 60, coverUrl: "", platform: "local" });
+    queue.add({ id: "c", name: "Song C", artist: "Art", album: "", duration: 60, coverUrl: "", platform: "local" });
+    queue.playAt(1); // currently playing Song B
+
+    const events: string[] = [];
+    const ctx: any = {
+      config: { commandPrefix: "!" },
+      queue,
+      connected: true,
+      playbackRequest: Symbol("req"),
+      player: {
+        getState: () => "playing",
+        stop: vi.fn(() => events.push("player.stop")),
+      },
+      listening: { finish: vi.fn(() => events.push("listening.finish")) },
+      jellyfinReporter: { onStop: vi.fn(() => events.push("jellyfin.stop")) },
+      sweepLocalAudio: vi.fn(() => events.push("sweepLocalAudio")),
+      profileManager: { onSongChange: vi.fn(async () => {}) },
+      logger: { warn: vi.fn() },
+      emit: vi.fn(),
+      playNext: vi.fn(async () => {
+        events.push("playNext");
+        const next = queue.next();
+        return next !== null;
+      }),
+    };
+
+    const reply = await (BotInstance.prototype as any).cmdRemove.call(ctx, parseCommand("!remove 2", "!")!);
+    expect(reply).toBe("Removed: Song B. Now playing: Song C");
+    expect(events).toEqual(["listening.finish", "player.stop", "jellyfin.stop", "sweepLocalAudio", "playNext"]);
+    expect(queue.list().map((s) => s.id)).toEqual(["a", "c"]);
+    expect(queue.current()?.id).toBe("c");
+  });
+
+  it("!remove on the last playing track stops playback and clears currentSong instead of pointing to previous track", async () => {
+    const queue = new PlayQueue();
+    queue.add({ id: "a", name: "Song A", artist: "Art", album: "", duration: 60, coverUrl: "", platform: "youtube" });
+    queue.add({ id: "b", name: "Song B", artist: "Art", album: "", duration: 60, coverUrl: "", platform: "youtube" });
+    queue.playAt(1); // playing last song B in sequential mode
+
+    const ctx: any = {
+      config: { commandPrefix: "!" },
+      queue,
+      connected: true,
+      playbackRequest: Symbol("req"),
+      player: {
+        getState: () => "playing",
+        stop: vi.fn(),
+      },
+      listening: { finish: vi.fn() },
+      jellyfinReporter: { onStop: vi.fn() },
+      sweepLocalAudio: vi.fn(),
+      profileManager: { onSongChange: vi.fn(async () => {}) },
+      logger: { warn: vi.fn() },
+      emit: vi.fn(),
+      playNext: vi.fn(async () => queue.next() !== null),
+    };
+
+    const reply = await (BotInstance.prototype as any).cmdRemove.call(ctx, parseCommand("!remove 2", "!")!);
+    expect(reply).toBe("Removed: Song B");
+    expect(ctx.player.stop).toHaveBeenCalledWith(true);
+    expect(queue.current()).toBeNull();
+    expect(ctx.profileManager.onSongChange).toHaveBeenCalledWith(null);
+    expect(ctx.emit).toHaveBeenCalledWith("stateChange");
+  });
+});

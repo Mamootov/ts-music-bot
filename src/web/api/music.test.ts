@@ -815,4 +815,34 @@ describe("music router POST /resolve-url and GET /local/list (T054)", () => {
       .send({ url: "https://ice1.somafm.com/live.mp3" })
       .expect(403);
   });
+
+  it("GET /api/music/jellyfin/cover proxies Jellyfin cover art without exposing api_key", async () => {
+    const img = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    const getCover = vi.fn(async (itemId: string, tag?: string) =>
+      itemId === "i1" ? { data: img, contentType: "image/png", tag } : null,
+    );
+    const config = getDefaultConfig();
+    config.enabledProviders = ["youtube", "jellyfin"];
+    const app = express();
+    app.use(express.json());
+    app.use(
+      "/api/music",
+      createMusicRouter({
+        youtubeProvider: { platform: "youtube", search: vi.fn(), getSongDetail: vi.fn(), getSongUrl: vi.fn() } as any,
+        jellyfinProvider: { platform: "jellyfin", getCover } as any,
+        logger: pino({ level: "silent" }),
+        config,
+        configPath: "",
+      }),
+    );
+
+    const okRes = await request(app).get("/api/music/jellyfin/cover?itemId=i1&tag=tag1").expect(200);
+    expect(okRes.headers["content-type"]).toContain("image/png");
+    expect(okRes.headers["cache-control"]).toBe("private, max-age=300");
+    expect(Buffer.from(okRes.body)).toEqual(img);
+    expect(getCover).toHaveBeenCalledWith("i1", "tag1");
+
+    await request(app).get("/api/music/jellyfin/cover").expect(400);
+    await request(app).get("/api/music/jellyfin/cover?itemId=missing").expect(404);
+  });
 });

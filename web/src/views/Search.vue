@@ -297,7 +297,16 @@
       <section v-if="localAudioEnabled && storedLocalSongs.length" class="local-library-section">
         <div class="history-tags-title">Uploaded Local Audio ({{ storedLocalSongs.length }})</div>
         <div class="song-list">
-          <SongCard v-for="(s, i) in storedLocalSongs" :key="`local-${s.id}`" :song="s" :index="i" />
+          <SongCard
+            v-for="(s, i) in storedLocalSongs"
+            :key="`local-${s.id}`"
+            :song="s"
+            :index="i + 1"
+            :active="store.currentSong?.id === s.id"
+            @play="store.playSong(s)"
+            @playNext="store.playNextSong(s)"
+            @add="store.addSong(s)"
+          />
         </div>
       </section>
     </div>
@@ -869,6 +878,10 @@ function badgeClass(platform: string): string {
   if (platform === 'subsonic') return 'badge-subsonic';
   return 'badge-youtube';
 }
+
+watch(localAudioEnabled, () => {
+  void loadLocalSongs();
+});
 
 onMounted(async () => {
   historyEntries.value = loadHistory();

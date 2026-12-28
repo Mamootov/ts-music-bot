@@ -627,6 +627,7 @@ export function createMusicRouter(options: MusicRouterOptions): Router {
     getFavoriteSongs?: (limit?: number) => Promise<Song[]>;
     getGenres?: (limit?: number) => Promise<{ id: string; name: string }[]>;
     getGenreSongs?: (genreId: string, limit?: number) => Promise<Song[]>;
+    getCover?: (itemId: string, tag?: string, maxWidth?: number) => Promise<{ data: Buffer; contentType: string } | null>;
   };
   const jellyfinHome = jellyfinProvider as JellyfinHomeProvider | undefined;
 
@@ -641,6 +642,30 @@ export function createMusicRouter(options: MusicRouterOptions): Router {
     }
     return jellyfinHome;
   }
+
+  router.get("/jellyfin/cover", async (req, res) => {
+    const p = jellyfinOrReject(res);
+    if (!p || typeof p.getCover !== "function") {
+      if (p) res.sendStatus(501);
+      return;
+    }
+    const itemId = typeof req.query.itemId === "string" ? req.query.itemId : "";
+    const tag = typeof req.query.tag === "string" && req.query.tag ? req.query.tag : undefined;
+    if (!itemId) {
+      res.sendStatus(400);
+      return;
+    }
+    try {
+      const cover = await p.getCover(itemId, tag);
+      if (!cover) {
+        res.sendStatus(404);
+        return;
+      }
+      res.set("Cache-Control", "private, max-age=300").type(cover.contentType).send(cover.data);
+    } catch {
+      res.sendStatus(502);
+    }
+  });
 
   router.get("/jellyfin/latest-albums", async (req, res) => {
     try {

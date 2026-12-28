@@ -17,49 +17,49 @@ This document captures a read-only, full-codebase logical bug audit of `ts-music
 
 ## Critical / High (8)
 
-- [ ] **1. SOCKS5 proxy misclassifies every `yt-dlp` error as `proxy_error`**
+- [x] **1. SOCKS5 proxy misclassifies every `yt-dlp` error as `proxy_error`**
   - **Location:** [src/music/ytdlp.ts](src/music/ytdlp.ts#L117-L153), [src/music/ytdlp.ts](src/music/ytdlp.ts#L325)
   - **Root cause:** When a SOCKS5 proxy is configured, `finalArgs` starts with `["--proxy", "socks5h://..."]`. On any non-zero exit (404, private video, unsupported URL), Node's `execFile` embeds the full command string (`--proxy socks5h://...`) inside `err.message`. `classifyYtDlpError()` concatenates `stderr + "\n" + message` and matches `hasProxy && lower.includes("socks")` before checking `unsupported_url` or `not_found`.
   - **Impact:** 100% of `yt-dlp` failures under SOCKS5 falsely report `"Proxy connection failed"`, and `blocksProviderForAdvance("proxy_error")` halts auto-advance for the entire provider.
   - **Suggested fix:** Classify proxy/extractor errors against `stderr` first (or strip the `"Command failed: ..."` first line from `err.message`), check explicit extractor errors (`unsupported url`, `video unavailable`, `private video`, etc.) before generic proxy matching, and match specific SOCKS error strings (e.g., `socksconnectionerror`, `pysocks`, `socksproxyerror`) instead of bare `"socks"`.
 
-- [ ] **2. Live radio streams (Icecast/Shoutcast) time out behind a proxy, leak sockets without a proxy, and `.pls` fails in FFmpeg**
+- [x] **2. Live radio streams (Icecast/Shoutcast) time out behind a proxy, leak sockets without a proxy, and `.pls` fails in FFmpeg**
   - **Location:** [src/music/stream.ts](src/music/stream.ts#L17-L27), [src/music/stream.ts](src/music/stream.ts#L161-L192), [src/net/proxy.ts](src/net/proxy.ts#L824-L847), [src/net/proxy.ts](src/net/proxy.ts#L924-L947)
   - **Root cause:** When `HEAD` returns `403`/`405`/`501`, `probeHeaders()` sends `GET` with `Range: bytes=0-1023`. Live Icecast/Shoutcast servers ignore `Range` and stream an infinite `200 OK` body. Behind a proxy, `ProxyRuntime.sendSingleProxiedRequest()` buffers the entire response body until `res.on("end")`, which never fires — causing memory growth, a 6-second timeout, `ProxyConnectionError`, and `SongUrlUnavailable(proxy_error)`. Without a proxy, `rangeRes.body?.cancel()` is never called, leaking the TCP stream. Additionally, `.pls` is listed in `DIRECT_AUDIO_EXTENSIONS` and sent straight to FFmpeg, which has no `pls` demuxer (verified via `ffmpeg -demuxers`).
   - **Impact:** Proxied live radio stations fail to start; unproxied probes leak open stream sockets; `.pls` playlist URLs always fail in FFmpeg.
   - **Suggested fix:** Add a header-only/bounded-body probe mode (resolve on response headers or read at most 1 KB then destroy/abort the stream, and always call `rangeRes.body?.cancel()`). Parse `.pls` INI files to extract the `File1=` stream URL (or remove `.pls` from `DIRECT_AUDIO_EXTENSIONS` and resolve it before handing off to FFmpeg).
 
-- [ ] **3. `BotManager.startBot()` overwrites `autoStart: true` back to `false` on first start**
+- [x] **3. `BotManager.startBot()` overwrites `autoStart: true` back to `false` on first start**
   - **Location:** [src/bot/manager.ts](src/bot/manager.ts#L305-L339), [src/bot/manager.ts](src/bot/manager.ts#L424-L429)
   - **Root cause:** `saved` is loaded before connect with `autoStart: false` and `identity: undefined`. After connect succeeds, line 337 saves `{ ...saved, autoStart: true }`, then line 338 calls `persistBotIdentity(saved, bot)` with the stale `saved` object (`autoStart: false`). Because a new identity was generated, line 427 writes `{ ...saved, identity }`, reverting `autoStart` to `false` (and clobbering any `updateBot` edits saved during the connect window).
   - **Impact:** Newly created bots fail to auto-connect after restart.
   - **Suggested fix:** Re-read the latest database row inside `persistBotIdentity()` (or update the in-memory `saved` object / perform targeted `UPDATE bot_instances SET identity = ? WHERE id = ?` and `autoStart = ?` writes).
 
-- [ ] **4. Restricted `member` accounts bypass bot-scope authorization on WebSocket (`/ws`)**
+- [x] **4. Restricted `member` accounts bypass bot-scope authorization on WebSocket (`/ws`)**
   - **Location:** [src/web/server.ts](src/web/server.ts#L244-L255), [src/web/websocket.ts](src/web/websocket.ts#L28-L32)
   - **Root cause:** The upgrade handler sets `botScope = "all"` for every non-guest user without checking `permissions.getBotAccess(result.userId)`, and `visibleToClient()` returns `true` whenever `!w.isGuest`.
   - **Impact:** Members restricted to specific bots still receive live `init`, `stateChange`, current-track, and connection events for unauthorized bots over WebSocket.
   - **Suggested fix:** Load `permissions.getBotAccess(result.userId)` for `member` sockets during upgrade (and refresh when permissions change), and remove the `!w.isGuest` short-circuit in `visibleToClient()` so `botScope` is enforced uniformly for both members and guests.
 
-- [ ] **5. Uploaded Local Audio cards on Search page have no event handlers (dead UI)**
+- [x] **5. Uploaded Local Audio cards on Search page have no event handlers (dead UI)**
   - **Location:** [web/src/views/Search.vue](web/src/views/Search.vue#L297-L302), [web/src/components/SongCard.vue](web/src/components/SongCard.vue#L23-L31)
   - **Root cause:** `<SongCard v-for="(s, i) in storedLocalSongs" :key="\`local-${s.id}\`" :song="s" :index="i" />` omits `@play`, `@playNext`, `@add`, and `:active` (and passes 0-based `:index="i"`).
   - **Impact:** Clicking Play, Play Next, Add, or double-clicking any uploaded local audio track in the Search intro list does nothing.
   - **Suggested fix:** Wire `:index="i + 1"`, `:active="store.currentSong?.id === s.id"`, `@play="store.playSong(s)"`, `@playNext="store.playNextSong(s)"`, and `@add="store.addSong(s)"`.
 
-- [ ] **6. `!follow` command is a non-functional stub**
+- [x] **6. `!follow` command is a non-functional stub**
   - **Location:** [src/bot/instance.ts](src/bot/instance.ts#L2154-L2157)
   - **Root cause:** `cmdFollow()` returns `"Following you to your channel"` without resolving the invoker's current channel or calling `joinChannel()`, even though `!follow` is listed in `KNOWN_COMMANDS`, `README.md`, and `docs/COMMANDS.md`.
   - **Impact:** Users who run `!follow` receive a false confirmation while the bot never moves.
   - **Suggested fix:** Look up the invoker's current channel ID from the TeamSpeak client list and move the bot there (returning an error if not found or if the move fails), or remove `!follow` from docs and `KNOWN_COMMANDS` if undesired.
 
-- [ ] **7. Removing the currently playing track (`!remove` / `DELETE /queue/:index`) corrupts playback state**
+- [x] **7. Removing the currently playing track (`!remove` / `DELETE /queue/:index`) corrupts playback state**
   - **Location:** [src/bot/instance.ts](src/bot/instance.ts#L1960-L1970), [src/audio/queue.ts](src/audio/queue.ts#L212-L222)
   - **Root cause:** `queue.remove(index)` decrements `currentIndex` to the previous song (or `-1`) when removing the active index, but `cmdRemove()` never stops or advances `this.player` and still calls `sweepLocalAudio("removed_from_queue")`.
   - **Impact:** The removed track keeps playing audibly while WebUI and `!now` show the previous track, `trackEnd` advances from the wrong index, and local audio files can be deleted mid-stream.
   - **Suggested fix:** Capture `wasCurrent = index === this.queue.getCurrentIndex()` before calling `queue.remove(index)`. If true, stop the player and advance to the next track at the same index (or stop cleanly if the queue is now empty) before calling `sweepLocalAudio()`.
 
-- [ ] **8. Jellyfin `api_key` / `AccessToken` exposed in `coverUrl` to browsers, guests, and logs**
+- [x] **8. Jellyfin `api_key` / `AccessToken` exposed in `coverUrl` to browsers, guests, and logs**
   - **Location:** [src/music/jellyfin.ts](src/music/jellyfin.ts#L78-L88), [src/bot/profile.ts](src/bot/profile.ts#L608)
   - **Root cause:** `buildCoverUrl()` appends `&api_key=${encodeURIComponent(apiKey)}` directly to cover URLs returned in API responses (unlike `SubsonicProvider`, which serves covers through `/api/music/subsonic/cover`). On failed cover downloads, `BotProfileManager.downloadImage()` also logs the raw `url` containing `api_key`.
   - **Impact:** Any WebUI visitor (including guests) or log reader can extract the admin Jellyfin credential.

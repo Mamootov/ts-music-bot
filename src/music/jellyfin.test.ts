@@ -2,7 +2,9 @@ import { describe, it, expect, vi } from "vitest";
 import {
   ticksToSeconds,
   TICKS_PER_SECOND,
+  JELLYFIN_COVER_PATH,
   buildCoverUrl,
+  jellyfinQueueSong,
   buildStreamUrl,
   buildUniversalUrl,
   mapJellyfinSong,
@@ -84,21 +86,47 @@ describe("Jellyfin mapping helpers", () => {
     expect(pl).toMatchObject({ id: "p1", songCount: 7, platform: "jellyfin" });
   });
 
-  it("cover URL prefers the item's Primary image, falls back to the album's", () => {
-    const own = buildCoverUrl("https://jf", "K", {
+  it("cover URL prefers the item's Primary image, falls back to the album's, and proxies without exposing api_key", () => {
+    const own = buildCoverUrl("https://jf", "SECRET_KEY", {
       Id: "i1",
       ImageTags: { Primary: "tag1" },
       AlbumId: "a1",
       AlbumPrimaryImageTag: "tag2",
     });
-    expect(own).toBe("https://jf/Items/i1/Images/Primary?maxWidth=512&tag=tag1&api_key=K");
-    const album = buildCoverUrl("https://jf", "K", {
+    expect(own).toBe(`${JELLYFIN_COVER_PATH}?itemId=i1&tag=tag1`);
+    expect(own).not.toContain("SECRET_KEY");
+    expect(own).not.toContain("api_key");
+    const album = buildCoverUrl("https://jf", "SECRET_KEY", {
       Id: "i1",
       AlbumId: "a1",
       AlbumPrimaryImageTag: "tag2",
     });
-    expect(album).toBe("https://jf/Items/a1/Images/Primary?maxWidth=512&tag=tag2&api_key=K");
-    expect(buildCoverUrl("https://jf", "K", { Id: "i1" })).toBe("");
+    expect(album).toBe(`${JELLYFIN_COVER_PATH}?itemId=a1&tag=tag2`);
+    expect(buildCoverUrl("https://jf", "SECRET_KEY", { Id: "i1" })).toBe("");
+    // Rejects path-traversal item IDs
+    expect(buildCoverUrl("https://jf", "SECRET_KEY", { Id: "../etc", ImageTags: { Primary: "t" } })).toBe("");
+
+    // jellyfinQueueSong strips raw external URLs with credentials and keeps only validated proxy URLs
+    const stripped = jellyfinQueueSong({
+      id: "i1",
+      name: "N",
+      artist: "A",
+      album: "B",
+      duration: 10,
+      coverUrl: "https://jf.example.com/Items/i1/Images/Primary?api_key=LEAKED",
+      platform: "jellyfin",
+    });
+    expect(stripped.coverUrl).toBe("");
+    const kept = jellyfinQueueSong({
+      id: "i1",
+      name: "N",
+      artist: "A",
+      album: "B",
+      duration: 10,
+      coverUrl: `${JELLYFIN_COVER_PATH}?itemId=i1&tag=tag1`,
+      platform: "jellyfin",
+    });
+    expect(kept.coverUrl).toBe(`${JELLYFIN_COVER_PATH}?itemId=i1&tag=tag1`);
   });
 
   it("builds direct and transcoded stream URLs", () => {
@@ -382,5 +410,36 @@ describe("JellyfinProvider", () => {
     const state = JSON.parse(p.getCookie());
     expect(state.accessToken).toBe("");
     expect(state.deviceId).toBe("D");
+  });
+
+  it("getCover and getProfileCover proxy images via X-Emby-Token and reject invalid IDs or non-image bodies", async () => {
+    const imgBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    const p = new JellyfinProvider();
+    p.configure(cfg());
+    const request = vi.fn(async (req: any) => ({
+      data: imgBytes,
+      headers: { "content-type": "image/png" },
+      config: req,
+    }));
+    (p as any).api = { request, post: vi.fn() };
+
+    const cover = await p.getCover("i1", "tag1", 512);
+    expect(cover).toEqual({ data: imgBytes, contentType: "image/png" });
+    expect(request.mock.calls[0][0].url).toBe("https://jf.example.com/Items/i1/Images/Primary");
+    expect(request.mock.calls[0][0].headers["X-Emby-Token"]).toBe("KEY");
+    expect(request.mock.calls[0][0].params).toEqual({ maxWidth: 512, tag: "tag1" });
+
+    // Path traversal / invalid itemId rejected without calling server
+    expect(await p.getCover("../secret", "tag1")).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    // getProfileCover resolves valid proxy cover URLs and refuses raw external URLs
+    const profBuf = await p.getProfileCover(`${JELLYFIN_COVER_PATH}?itemId=i1&tag=tag1`);
+    expect(profBuf).toEqual(imgBytes);
+    expect(await p.getProfileCover("https://evil.example.com/cover.png")).toBeNull();
+
+    // Non-image content-type is rejected
+    request.mockResolvedValueOnce({ data: Buffer.from("<html>"), headers: { "content-type": "text/html" }, config: {} });
+    expect(await p.getCover("i1")).toBeNull();
   });
 });

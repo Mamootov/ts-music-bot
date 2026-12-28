@@ -253,6 +253,13 @@ export class PlayQueue {
     this.forwardStack = [];
   }
 
+  /** Clear the active track pointer without removing queued songs. */
+  resetCurrent(): void {
+    if (this.currentIndex === -1) return;
+    this.mutation++;
+    this.currentIndex = -1;
+  }
+
   play(): QueuedSong | null {
     if (this.songs.length === 0) return null;
     this.mutation++;

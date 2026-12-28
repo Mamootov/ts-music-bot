@@ -209,4 +209,90 @@ describe("YtDlpRunner error classification", () => {
       expect(failure.message).not.toContain("alice");
     }
   });
+
+  it("does not misclassify extractor failures as proxy_error when SOCKS5 --proxy appears in execFile err.message", async () => {
+    const exec = vi.fn<YtDlpExecFn>();
+    const runner = new YtDlpRunner({
+      platform: "linux",
+      existsSync: () => false,
+      exec,
+      getProxyUrl: () => "socks5h://alice:secret@127.0.0.1:1080",
+      getProxyDisplay: () => "socks5://127.0.0.1:1080",
+    });
+
+    // 1) Unsupported URL under SOCKS5 proxy
+    exec.mockRejectedValueOnce(
+      Object.assign(
+        new Error(
+          "Command failed: yt-dlp --proxy socks5h://alice:secret@127.0.0.1:1080 https://example.com/nope\nERROR: Unsupported URL: https://example.com/nope",
+        ),
+        { stderr: "ERROR: Unsupported URL: https://example.com/nope" },
+      ),
+    );
+    await expect(
+      runner.run(["https://example.com/nope"], {
+        source: "stream",
+        targetUrl: "https://example.com/nope",
+      }),
+    ).rejects.toMatchObject({
+      name: "SongUrlUnavailable",
+      failure: { code: "unsupported_url" },
+    });
+
+    // 2) Private/404 video under SOCKS5 proxy
+    exec.mockRejectedValueOnce(
+      Object.assign(
+        new Error(
+          "Command failed: yt-dlp --proxy socks5h://alice:secret@127.0.0.1:1080 https://www.youtube.com/watch?v=priv",
+        ),
+        { stderr: "ERROR: [youtube] priv: Video unavailable. This video is private" },
+      ),
+    );
+    await expect(
+      runner.run(["https://www.youtube.com/watch?v=priv"], {
+        source: "YouTube",
+        songId: "priv",
+      }),
+    ).rejects.toMatchObject({
+      name: "SongUrlUnavailable",
+      failure: { code: "not_found" },
+    });
+
+    // 3) Unrecognized extractor error under SOCKS5 proxy (not proxy_error, credentials redacted)
+    exec.mockRejectedValueOnce(
+      Object.assign(
+        new Error(
+          "Command failed: yt-dlp --proxy socks5h://alice:secret@127.0.0.1:1080 https://www.youtube.com/watch?v=bot",
+        ),
+        { stderr: "ERROR: [youtube] bot: Sign in to confirm you're not a bot" },
+      ),
+    );
+    try {
+      await runner.run(["https://www.youtube.com/watch?v=bot"], {
+        source: "YouTube",
+        songId: "bot",
+      });
+      expect.unreachable("should throw");
+    } catch (err) {
+      expect(err).toBeInstanceOf(SongUrlUnavailable);
+      const failure = (err as SongUrlUnavailable).failure;
+      expect(failure.code).toBe("unknown");
+      expect(failure.message).not.toContain("secret");
+      expect(failure.message).not.toContain("Proxy connection failed");
+    }
+
+    // 4) Real SOCKSConnectionError still classifies as proxy_error
+    exec.mockRejectedValueOnce(
+      Object.assign(
+        new Error("Command failed: yt-dlp --proxy socks5h://alice:secret@127.0.0.1:1080 https://youtu.be/x"),
+        { stderr: "ERROR: Unable to download webpage: SOCKSConnectionError('Cannot reach SOCKS5 proxy')" },
+      ),
+    );
+    await expect(
+      runner.run(["https://youtu.be/x"], { source: "YouTube", songId: "x" }),
+    ).rejects.toMatchObject({
+      name: "SongUrlUnavailable",
+      failure: { code: "proxy_error" },
+    });
+  });
 });

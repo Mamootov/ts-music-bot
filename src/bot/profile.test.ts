@@ -446,4 +446,31 @@ describe("BotProfileManager checked TS6 profile lifecycle", () => {
     await pm.onSongChange(null);
     expect(commands).toHaveLength(2);
   });
+
+  it("resolves Jellyfin covers through resolveJellyfinCover and redacts query strings in cover download failure logs", async () => {
+    const ts = makeMockTs() as any;
+    const logger: any = { child: () => logger, info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const jfBuf = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+    const resolveJellyfin = vi.fn(async () => jfBuf);
+    const pm = new BotProfileManager(ts, logger, { ...cfgOff, avatarEnabled: true }, "Bot", undefined, resolveJellyfin);
+
+    await pm.onSongChange({
+      ...fakeSong,
+      platform: "jellyfin",
+      coverUrl: "/api/music/jellyfin/cover?itemId=abc123&tag=t1",
+    });
+    expect(resolveJellyfin).toHaveBeenCalledWith("/api/music/jellyfin/cover?itemId=abc123&tag=t1");
+
+    // Failed external download redacts query strings (e.g. api_key/token) from logs
+    const axiosSpy = vi.spyOn(await import("axios").then((m) => m.default), "get").mockRejectedValueOnce(new Error("boom"));
+    try {
+      await (pm as any).downloadImage("https://cdn.example.com/cover.jpg?api_key=TOP_SECRET&token=xyz");
+    } finally {
+      axiosSpy.mockRestore();
+    }
+    const warnCall = logger.warn.mock.calls.find((c: any[]) => c[1] === "Failed to download cover image");
+    expect(warnCall).toBeDefined();
+    expect(warnCall![0].url).toBe("https://cdn.example.com/cover.jpg");
+    expect(JSON.stringify(warnCall)).not.toContain("TOP_SECRET");
+  });
 });

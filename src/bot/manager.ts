@@ -333,9 +333,15 @@ export class BotManager extends EventEmitter {
         host: saved.serverAddress,
         port: saved.serverPort,
       });
-      // Mark as autoStart so it reconnects on restart, and persist identity
-      this.database.saveBotInstance({ ...saved, autoStart: true });
-      this.persistBotIdentity(saved, bot);
+      // Re-read the latest DB row so concurrent updateBot() edits are preserved,
+      // and persist autoStart=true alongside any newly generated identity in one write.
+      const latest = this.database.getBotInstances().find((i) => i.id === id) ?? saved;
+      const identity = bot.getIdentityExport();
+      this.database.saveBotInstance({
+        ...latest,
+        autoStart: true,
+        ...(identity ? { identity } : {}),
+      });
     } else {
       await connectWithTimeout(oldBot, 15_000, this.logger);
     }
@@ -384,7 +390,7 @@ export class BotManager extends EventEmitter {
       if (saved.autoStart) {
         bot.connect().then(() => {
           // Persist identity after successful connection for future restarts
-          this.persistBotIdentity(saved, bot);
+          this.persistBotIdentity(saved.id, bot);
           this.logger.info(
             { botId: saved.id, name: saved.name },
             "Auto-connected saved bot"
@@ -421,11 +427,12 @@ export class BotManager extends EventEmitter {
     );
   }
 
-  private persistBotIdentity(saved: SavedBotInstance, bot: BotInstance): void {
+  private persistBotIdentity(botId: string, bot: BotInstance): void {
     const identity = bot.getIdentityExport();
-    if (identity && identity !== saved.identity) {
-      this.database.saveBotInstance({ ...saved, identity });
-    }
+    if (!identity) return;
+    const latest = this.database.getBotInstances().find((i) => i.id === botId);
+    if (!latest || identity === latest.identity) return;
+    this.database.saveBotInstance({ ...latest, identity });
   }
 
   shutdown(): void {

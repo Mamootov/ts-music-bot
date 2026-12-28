@@ -36,6 +36,10 @@ export interface ProxyRuntimeOptions {
 export interface ProxyFetchInit extends RequestInit {
   timeoutMs?: number;
   maxRedirects?: number;
+  /** Resolve immediately upon receiving response headers and destroy the underlying body stream. */
+  headersOnly?: boolean;
+  /** Cap buffered response body bytes and destroy the stream once the cap is reached. */
+  maxResponseBytes?: number;
 }
 
 const DEFAULT_TEST_URL = "https://www.youtube.com/generate_204";
@@ -578,6 +582,10 @@ export class ProxyRuntime {
         void openSocks5Tunnel(proxySnapshot, target.hostname, targetPort)
           .then(({ socket: upstream, leftover }) => {
             this.trackSocket(upstream);
+            if (req.destroyed || res.destroyed || res.writableEnded) {
+              upstream.destroy();
+              return;
+            }
             if (leftover.length > 0) {
               upstream.unshift(leftover);
             }
@@ -591,10 +599,19 @@ export class ProxyRuntime {
                 createConnection: () => upstream,
               },
               (proxyRes) => {
+                if (res.destroyed || res.writableEnded) {
+                  proxyRes.destroy();
+                  upstream.destroy();
+                  return;
+                }
                 res.writeHead(proxyRes.statusCode ?? 502, proxyRes.statusMessage, proxyRes.headers);
                 proxyRes.pipe(res);
               },
             );
+            const abortUpstream = () => {
+              if (!proxyReq.destroyed) proxyReq.destroy();
+              if (!upstream.destroyed) upstream.destroy();
+            };
             proxyReq.on("error", () => {
               if (!res.headersSent) {
                 res.writeHead(502, { "Content-Type": "text/plain", Connection: "close" });
@@ -603,9 +620,9 @@ export class ProxyRuntime {
                 res.destroy();
               }
             });
-            req.on("aborted", () => {
-              proxyReq.destroy();
-              upstream.destroy();
+            req.on("aborted", abortUpstream);
+            res.on("close", () => {
+              if (!res.writableEnded) abortUpstream();
             });
             req.pipe(proxyReq);
           })
@@ -710,12 +727,57 @@ export class ProxyRuntime {
           else init.signal.addEventListener("abort", onExternalAbort, { once: true });
         }
         try {
-          return await fetch(currentUrl, {
-            ...init,
+          const {
+            timeoutMs: _timeoutMs,
+            maxRedirects: _maxRedirects,
+            headersOnly,
+            maxResponseBytes,
+            ...nativeInit
+          } = init;
+          const res = await fetch(currentUrl, {
+            ...nativeInit,
             method: currentMethod,
             body: currentBody,
             signal: controller.signal,
           });
+          if (headersOnly) {
+            void res.body?.cancel().catch(() => {});
+            return new Response(null, {
+              status: res.status,
+              statusText: res.statusText,
+              headers: res.headers,
+            });
+          }
+          if (typeof maxResponseBytes === "number" && maxResponseBytes >= 0 && res.body) {
+            const reader = res.body.getReader();
+            const chunks: Uint8Array[] = [];
+            let total = 0;
+            try {
+              while (total < maxResponseBytes) {
+                const { done, value } = await reader.read();
+                if (done || !value) break;
+                const remaining = maxResponseBytes - total;
+                if (value.byteLength >= remaining) {
+                  chunks.push(value.subarray(0, remaining));
+                  total = maxResponseBytes;
+                  break;
+                }
+                chunks.push(value);
+                total += value.byteLength;
+              }
+            } finally {
+              void reader.cancel().catch(() => {});
+            }
+            const payload = NULL_BODY_STATUSES.has(res.status) || currentMethod === "HEAD"
+              ? null
+              : Buffer.concat(chunks);
+            return new Response(payload, {
+              status: res.status,
+              statusText: res.statusText,
+              headers: res.headers,
+            });
+          }
+          return res;
         } finally {
           clearTimeout(timer);
           init.signal?.removeEventListener("abort", onExternalAbort);
@@ -729,6 +791,8 @@ export class ProxyRuntime {
           headers: normalizeHeadersToRecord(init.headers),
           body: currentBody,
           signal: init.signal ?? undefined,
+          headersOnly: init.headersOnly,
+          maxResponseBytes: init.maxResponseBytes,
         },
         timeoutMs,
       );
@@ -761,6 +825,8 @@ export class ProxyRuntime {
       headers: Record<string, string>;
       body?: BodyInit | null;
       signal?: AbortSignal;
+      headersOnly?: boolean;
+      maxResponseBytes?: number;
     },
     timeoutMs: number,
   ): Promise<Response> {
@@ -821,8 +887,52 @@ export class ProxyRuntime {
               }
               return;
             }
+            const webHeaders = nodeHeadersToWebHeaders(res.headers);
+            if (opts.headersOnly || opts.method === "HEAD" || NULL_BODY_STATUSES.has(status)) {
+              if (!settled) {
+                settled = true;
+                res.destroy();
+                req.destroy();
+                resolve(
+                  new Response(null, {
+                    status,
+                    statusText: res.statusMessage,
+                    headers: webHeaders,
+                  }),
+                );
+              }
+              return;
+            }
+            const maxBytes =
+              typeof opts.maxResponseBytes === "number" && opts.maxResponseBytes >= 0
+                ? opts.maxResponseBytes
+                : undefined;
             const chunks: Buffer[] = [];
-            res.on("data", (c: Buffer) => chunks.push(c));
+            let receivedBytes = 0;
+            res.on("data", (c: Buffer) => {
+              if (settled) return;
+              if (maxBytes !== undefined) {
+                const remaining = maxBytes - receivedBytes;
+                if (remaining <= 0) return;
+                if (c.length >= remaining) {
+                  chunks.push(c.subarray(0, remaining));
+                  receivedBytes = maxBytes;
+                  settled = true;
+                  res.destroy();
+                  req.destroy();
+                  resolve(
+                    new Response(Buffer.concat(chunks), {
+                      status,
+                      statusText: res.statusMessage,
+                      headers: webHeaders,
+                    }),
+                  );
+                  return;
+                }
+              }
+              chunks.push(c);
+              receivedBytes += c.length;
+            });
             res.on("error", (err) => {
               if (!settled) {
                 settled = true;
@@ -832,13 +942,8 @@ export class ProxyRuntime {
             res.on("end", () => {
               if (settled) return;
               settled = true;
-              const webHeaders = nodeHeadersToWebHeaders(res.headers);
-              const payload =
-                opts.method === "HEAD" || NULL_BODY_STATUSES.has(status)
-                  ? null
-                  : Buffer.concat(chunks);
               resolve(
-                new Response(payload, {
+                new Response(Buffer.concat(chunks), {
                   status,
                   statusText: res.statusMessage,
                   headers: webHeaders,
@@ -921,8 +1026,54 @@ export class ProxyRuntime {
           },
           (res) => {
             const status = res.statusCode ?? 502;
+            const webHeaders = nodeHeadersToWebHeaders(res.headers);
+            if (opts.headersOnly || opts.method === "HEAD" || NULL_BODY_STATUSES.has(status)) {
+              if (!settled) {
+                settled = true;
+                res.destroy();
+                req.destroy();
+                tlsSocket.destroy();
+                resolve(
+                  new Response(null, {
+                    status,
+                    statusText: res.statusMessage,
+                    headers: webHeaders,
+                  }),
+                );
+              }
+              return;
+            }
+            const maxBytes =
+              typeof opts.maxResponseBytes === "number" && opts.maxResponseBytes >= 0
+                ? opts.maxResponseBytes
+                : undefined;
             const chunks: Buffer[] = [];
-            res.on("data", (c: Buffer) => chunks.push(c));
+            let receivedBytes = 0;
+            res.on("data", (c: Buffer) => {
+              if (settled) return;
+              if (maxBytes !== undefined) {
+                const remaining = maxBytes - receivedBytes;
+                if (remaining <= 0) return;
+                if (c.length >= remaining) {
+                  chunks.push(c.subarray(0, remaining));
+                  receivedBytes = maxBytes;
+                  settled = true;
+                  res.destroy();
+                  req.destroy();
+                  tlsSocket.destroy();
+                  resolve(
+                    new Response(Buffer.concat(chunks), {
+                      status,
+                      statusText: res.statusMessage,
+                      headers: webHeaders,
+                    }),
+                  );
+                  return;
+                }
+              }
+              chunks.push(c);
+              receivedBytes += c.length;
+            });
             res.on("error", (err) => {
               if (!settled) {
                 settled = true;
@@ -932,13 +1083,8 @@ export class ProxyRuntime {
             res.on("end", () => {
               if (settled) return;
               settled = true;
-              const webHeaders = nodeHeadersToWebHeaders(res.headers);
-              const payload =
-                opts.method === "HEAD" || NULL_BODY_STATUSES.has(status)
-                  ? null
-                  : Buffer.concat(chunks);
               resolve(
-                new Response(payload, {
+                new Response(Buffer.concat(chunks), {
                   status,
                   statusText: res.statusMessage,
                   headers: webHeaders,
