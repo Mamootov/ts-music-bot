@@ -44,55 +44,41 @@ defineEmits<{
 .source-tabs {
   display: inline-flex;
   gap: 4px;
-  margin-left: 12px;
+  margin-inline-start: 10px;
   align-items: center;
 }
 
 .source-tab {
-  padding: 4px 10px;
-  min-height: 28px;
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
+  padding: 3px 10px;
+  min-height: 26px;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--text-secondary);
-  background: transparent;
-  border: none;
-  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-full);
   cursor: pointer;
-  transition: color var(--transition-fast), background var(--transition-fast);
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 
   &:hover {
     color: var(--text-primary);
-    background: var(--hover-bg);
+    background: var(--bg-elevated);
   }
 
   &.active {
-    color: var(--color-primary);
-    background: var(--color-primary-12);
-    font-weight: var(--fw-semi);
+    color: var(--accent-ink);
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
   }
 }
 
-// Single-source mode: not interactive, but tells the user which platform
-// they're looking at instead of leaving them guessing.
 .source-tab-label {
-  padding: 4px 10px;
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-medium);
-  color: var(--text-tertiary);
-  background: var(--hover-bg);
-  border-radius: var(--radius-sm);
-}
-
-@media (max-width: 768px) {
-  .source-tabs {
-    margin-left: 8px;
-    gap: 2px;
-  }
-
-  .source-tab {
-    padding: 6px 10px;
-    min-height: 36px; // larger touch target on mobile
-    font-size: var(--fs-xs);
-  }
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-full);
 }
 </style>

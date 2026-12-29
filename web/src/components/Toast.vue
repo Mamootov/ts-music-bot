@@ -1,17 +1,19 @@
 <template>
   <Transition name="toast">
-    <div v-if="visible && current" class="toast" :class="`toast--${current.type}`">
-      <Icon :icon="current.type === 'error' ? 'mdi:alert-circle' : 'mdi:information'" class="toast-icon" />
-      <span class="toast-msg">{{ current.message }}</span>
-      <button class="toast-close" @click="visible = false" aria-label="Close">
-        <Icon icon="mdi:close" />
-      </button>
+    <div v-if="visible && current" class="toast-wrap" role="status" aria-live="polite">
+      <div class="toast" :class="`toast--${current.type}`">
+        <Icon :icon="current.type === 'error' ? 'mdi:alert-circle-outline' : 'mdi:check-circle-outline'" class="toast-icon" />
+        <span class="toast-msg"><bdi>{{ current.message }}</bdi></span>
+        <button type="button" class="toast-close" aria-label="Dismiss" @click="visible = false">
+          <Icon icon="mdi:close" />
+        </button>
+      </div>
     </div>
   </Transition>
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onUnmounted } from 'vue';
+import { onUnmounted, ref, watch } from 'vue';
 import { Icon } from '@iconify/vue';
 import { usePlayerStore } from '../stores/player.js';
 
@@ -29,8 +31,8 @@ watch(
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       visible.value = false;
-    }, current.value.type === 'error' ? 5000 : 3000);
-  }
+    }, current.value.type === 'error' ? 5000 : 3200);
+  },
 );
 
 onUnmounted(() => {
@@ -39,63 +41,79 @@ onUnmounted(() => {
 </script>
 
 <style lang="scss" scoped>
-.toast {
+.toast-wrap {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--player-height) + 24px);
+  bottom: calc(var(--player-h) + 20px);
   transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
-  max-width: min(90vw, 480px);
-  background: var(--bg-card);
-  backdrop-filter: blur(20px);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-dropdown);
-  font-size: var(--fs-body);
-  color: var(--text-primary);
-  z-index: 1000;
+  z-index: 140;
+  pointer-events: none;
 
   @media (max-width: 768px) {
-    bottom: calc(var(--player-height) + 60px);  // sit above mobile tabbar
+    bottom: 136px;
+    width: calc(100vw - 24px);
+    display: flex;
+    justify-content: center;
   }
 }
 
-.toast--error {
-  border-color: #ef4444;
-  .toast-icon { color: #ef4444; }
+.toast {
+  pointer-events: auto;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-pop);
+  border-radius: var(--r-full);
+  padding: 8px 12px 8px 14px;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(92vw, 480px);
 }
 
-.toast--info {
-  border-color: var(--color-primary);
-  .toast-icon { color: var(--color-primary); }
+.toast--error {
+  border-color: rgba(229, 72, 77, 0.45);
+  .toast-icon {
+    color: var(--danger);
+  }
+}
+
+.toast--info .toast-icon {
+  color: var(--accent-ink);
 }
 
 .toast-icon {
-  font-size: 18px;
+  font-size: 16px;
   flex-shrink: 0;
 }
 
 .toast-msg {
-  flex: 1;
   line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .toast-close {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-full);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 14px;
   flex-shrink: 0;
-  font-size: 18px;
-  color: var(--text-tertiary);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  &:hover { color: var(--text-primary); }
+
+  &:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 .toast-enter-active,
 .toast-leave-active {
-  transition: opacity var(--transition-fast), transform var(--transition-fast);
+  transition: opacity var(--dur-med) var(--ease-out), transform var(--dur-med) var(--ease-out);
 }
 
 .toast-enter-from,

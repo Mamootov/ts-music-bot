@@ -69,31 +69,36 @@ function clear() {
 .avatar-upload { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 
 .preview {
-  width: 80px; height: 80px; border-radius: 50%;
-  background: var(--bg-card); display: flex; align-items: center; justify-content: center;
+  width: 72px; height: 72px; border-radius: 50%;
+  background: var(--bg-rail); border: 1px solid var(--border-default);
+  display: flex; align-items: center; justify-content: center;
   overflow: hidden;
 
   img { width: 100%; height: 100%; object-fit: cover; }
-  &.empty :deep(svg) { font-size: 48px; opacity: 0.4; }
+  &.empty :deep(svg) { font-size: 40px; color: var(--text-muted); }
 }
 
 .actions { display: flex; gap: 8px; }
 .hidden { display: none; }
 
 .btn-sm {
-  padding: 6px 14px;
-  background: var(--hover-bg);
-  border-radius: var(--radius-sm);
+  height: 30px;
+  padding: 0 12px;
+  background: var(--bg-rail);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-full);
   font-size: 12px;
-  font-weight: 600;
-  transition: all var(--transition-fast);
-  &:hover { background: var(--color-primary); color: var(--color-on-primary); }
+  font-weight: 500;
+  color: var(--text-primary);
+  transition: all var(--dur-fast) var(--ease-out);
+  &:hover { background: var(--bg-elevated); border-color: var(--border-strong); }
 }
 
 .btn-danger {
-  &:hover { background: #f44336; color: white; }
+  color: var(--danger);
+  &:hover { background: var(--danger-soft); border-color: rgba(229, 72, 77, 0.35); }
 }
 
-.hint { font-size: 12px; opacity: 0.6; margin: 0; }
-.hint.error { color: #f44336; opacity: 1; }
+.hint { font-size: 12px; color: var(--text-muted); margin: 0; }
+.hint.error { color: var(--danger); }
 </style>

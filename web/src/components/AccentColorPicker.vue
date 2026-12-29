@@ -3,7 +3,7 @@
     <button ref="trigger" type="button" class="picker-trigger" :aria-expanded="open" aria-controls="accent-rgb-panel" @click="toggle"><span class="trigger-swatch" :style="{ background: modelValue }" />Custom Color<Icon :icon="open ? 'mdi:chevron-up' : 'mdi:chevron-down'" /></button>
     <Teleport to="body">
       <div v-if="open" class="picker-dismiss" @pointerdown="close" />
-      <section v-if="open" id="accent-rgb-panel" ref="panel" class="picker-panel" :data-theme="theme" :style="[position, accentTokens(modelValue)]" role="dialog" aria-label="Custom color" @keydown.esc.stop.prevent="close">
+      <section v-if="open" id="accent-rgb-panel" ref="panel" class="picker-panel" :data-theme="theme" :style="[position, accentTokens(modelValue, theme === 'light' ? 'light' : 'dark')]" role="dialog" aria-label="Custom color" @keydown.esc.stop.prevent="close">
         <header>Custom Color<button type="button" aria-label="Close color picker" @click="close"><Icon icon="mdi:close" /></button></header>
         <div ref="palette" class="color-palette" :style="{ backgroundColor: `hsl(${hue}, 100%, 50%)` }" tabindex="0" role="slider" aria-label="Saturation and brightness" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Math.round(saturation * 100)" :aria-valuetext="`Saturation ${Math.round(saturation * 100)}%, Brightness ${Math.round(value * 100)}%`" @pointerdown="startPalette" @pointermove="movePalette" @pointerup="endPalette" @pointercancel="endPalette" @keydown="paletteKey"><span class="palette-cursor" :style="{ left: `${saturation * 100}%`, top: `${(1 - value) * 100}%`, background: modelValue }" /></div>
         <div class="hue-row"><span class="preview-swatch" :style="{ background: modelValue }" /><input class="hue-strip" type="range" min="0" max="360" :value="hue" aria-label="Hue" @input="changeHue" /></div>
@@ -78,27 +78,27 @@ function updateChannel(index: number, event: Event) {
 }
 </script>
 <style scoped lang="scss">
-.rgb-picker { width: 100%; }
-.picker-trigger { display: inline-flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--hover-bg); color: var(--text-primary); font-size: 13px; cursor: pointer; }
-.picker-trigger:hover { border-color: var(--color-primary); }
-.picker-trigger > svg { color: var(--text-secondary); font-size: 18px; }
-.trigger-swatch { width: 24px; height: 24px; border: 1px solid var(--border-color); border-radius: 6px; }
-.picker-dismiss { position: fixed; inset: 0; z-index: 149; }
-.picker-panel { position: fixed; z-index: 150; width: min(320px, calc(100vw - 24px)); box-sizing: border-box; max-height: calc(100dvh - 24px); overflow-y: auto; padding: 18px; border: 1px solid var(--border-color); border-radius: 16px; background: var(--bg-secondary); color: var(--text-primary); box-shadow: 0 16px 48px rgba(0,0,0,.24), 0 2px 8px rgba(0,0,0,.12); }
+.rgb-picker { display: inline-block; }
+.picker-trigger { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border: 1px solid var(--border-default); border-radius: var(--r-full); background: var(--bg-rail); color: var(--text-primary); font-size: 12px; cursor: pointer; }
+.picker-trigger:hover { border-color: var(--border-strong); }
+.picker-trigger > svg { color: var(--text-secondary); font-size: 16px; }
+.trigger-swatch { width: 14px; height: 14px; border: 1px solid var(--border-default); border-radius: 50%; }
+.picker-dismiss { position: fixed; inset: 0; z-index: 169; }
+.picker-panel { position: fixed; z-index: 170; width: min(320px, calc(100vw - 24px)); box-sizing: border-box; max-height: calc(100dvh - 24px); overflow-y: auto; padding: 18px; border: 1px solid var(--border-default); border-radius: var(--r-xl); background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--shadow-pop); }
 .picker-panel header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; font-size: 14px; font-weight: 600; }
 .picker-panel header button { display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: 18px; cursor: pointer; }
-.picker-panel header button:hover { background: var(--hover-bg); }
-.color-palette { position: relative; height: 180px; border-radius: 9px; background-image: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent); cursor: crosshair; touch-action: none; }
+.picker-panel header button:hover { background: var(--bg-hover); }
+.color-palette { position: relative; height: 172px; border-radius: var(--r-md); background-image: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent); cursor: crosshair; touch-action: none; }
 .palette-cursor { position: absolute; width: 16px; height: 16px; box-sizing: border-box; border: 2px solid #fff; border-radius: 50%; transform: translate(-50%,-50%); box-shadow: 0 0 0 1px rgba(0,0,0,.45), 0 1px 4px rgba(0,0,0,.3); pointer-events: none; }
-.hue-row { display: flex; align-items: center; gap: 12px; margin: 18px 0; }
-.preview-swatch { flex-shrink: 0; width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--border-color); }
-.hue-strip { appearance: none; min-width: 0; width: 100%; height: 12px; border-radius: 999px; background: linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00); cursor: pointer; }
-.hue-strip::-webkit-slider-thumb { appearance: none; width: 16px; height: 20px; border: 2px solid white; border-radius: 6px; background: transparent; box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
-.hue-strip::-moz-range-thumb { width: 12px; height: 16px; border: 2px solid white; border-radius: 6px; background: transparent; box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+.hue-row { display: flex; align-items: center; gap: 12px; margin: 16px 0; }
+.preview-swatch { flex-shrink: 0; width: 26px; height: 26px; border-radius: var(--r-sm); border: 1px solid var(--border-default); }
+.hue-strip { appearance: none; min-width: 0; width: 100%; height: 10px; border-radius: 999px; background: linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00); cursor: pointer; }
+.hue-strip::-webkit-slider-thumb { appearance: none; width: 14px; height: 18px; border: 2px solid white; border-radius: 5px; background: transparent; box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+.hue-strip::-moz-range-thumb { width: 12px; height: 16px; border: 2px solid white; border-radius: 5px; background: transparent; box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
 .rgb-values { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; }
 .rgb-values label { display: flex; flex-direction: column; gap: 6px; text-align: center; font-size: 11px; color: var(--text-secondary); }
-.rgb-values input { width: 100%; box-sizing: border-box; padding: 8px; text-align: center; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); color: var(--text-primary); font: 13px var(--font-mono); appearance: textfield; }
+.rgb-values input { width: 100%; box-sizing: border-box; padding: 7px; text-align: center; border: 1px solid var(--border-default); border-radius: var(--r-sm); background: var(--bg-rail); color: var(--text-primary); font: 13px var(--font-mono); appearance: textfield; }
 .rgb-values input::-webkit-inner-spin-button, .rgb-values input::-webkit-outer-spin-button { appearance: none; margin: 0; }
-.picker-panel :focus-visible, .picker-trigger:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 3px; }
-.picker-panel p { margin: 14px 0 0; color: var(--text-tertiary); font-size: 11px; text-align: center; }
+.picker-panel :focus-visible, .picker-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.picker-panel p { margin: 14px 0 0; color: var(--text-muted); font-size: 11px; text-align: center; }
 </style>

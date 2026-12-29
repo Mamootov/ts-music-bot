@@ -1,51 +1,106 @@
 <template>
-  <details class="room" @toggle="toggle">
-    <summary>Room Playback Settings{{ isAdmin ? ' & Diagnostics' : '' }}</summary>
-    <div v-if="room" class="options">
-      <label>
-        <input type="checkbox" v-model="room.settings.fairQueue" />
-        <span>Fair Queue<small>Round-robin requests per user; Play Next insertions keep priority.</small></span>
-      </label>
-      <label>
-        <input type="checkbox" v-model="room.settings.loudnessNormalization" />
-        <span>Loudness Normalization (EBU R128)<small>Uses FFmpeg to balance loudness across tracks starting on the next decode. Slightly increases CPU usage.</small></span>
-      </label>
-      <label class="autoplay">
-        <span>Autoplay When Queue Ends<small>{{ room.savedQueuesEnabled ? 'Select a shared saved queue to play when the queue finishes. Manual stop does not trigger autoplay.' : 'Enable Saved Queues in Playback Settings first.' }}</small></span>
-        <select v-model="room.settings.autoplayQueueId" :disabled="!room.savedQueuesEnabled">
-          <option :value="null">Off</option>
-          <option v-for="q in room.queues" :key="q.id" :value="q.id">{{ q.name }} · {{ q.songCount }} tracks</option>
-        </select>
-      </label>
-      <div class="actions">
-        <button class="primary" :disabled="busy" @click="save">Save Room Settings</button>
-        <button v-if="isAdmin" :disabled="busy" @click="check">Run Diagnostics</button>
-        <button :disabled="busy" @click="load">Reload</button>
+  <details class="room-details" @toggle="toggle">
+    <summary>
+      <Icon icon="mdi:chevron-down" class="chev" />
+      <span>Room playback settings{{ isAdmin ? ' & diagnostics' : '' }}</span>
+    </summary>
+
+    <div class="room-body">
+      <div v-if="room" class="room-stack">
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-title">Fair queue</div>
+            <div class="toggle-desc">Round-robin requests per user; Play Next insertions keep priority.</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            class="switch"
+            :class="{ on: room.settings.fairQueue }"
+            :aria-checked="room.settings.fairQueue"
+            @click="room.settings.fairQueue = !room.settings.fairQueue"
+          />
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-title">Loudness normalization (EBU R128)</div>
+            <div class="toggle-desc">Balances loudness across tracks starting on the next decode.</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            class="switch"
+            :class="{ on: room.settings.loudnessNormalization }"
+            :aria-checked="room.settings.loudnessNormalization"
+            @click="room.settings.loudnessNormalization = !room.settings.loudnessNormalization"
+          />
+        </div>
+
+        <div class="field-row">
+          <label class="field-label">Autoplay when queue ends</label>
+          <select v-model="room.settings.autoplayQueueId" class="select-input" :disabled="!room.savedQueuesEnabled">
+            <option :value="null">Off</option>
+            <option v-for="q in room.queues" :key="q.id" :value="q.id">
+              {{ q.name }} · {{ q.songCount }} tracks
+            </option>
+          </select>
+          <p class="field-hint">
+            {{ room.savedQueuesEnabled ? 'Select a shared saved queue to play when the queue finishes.' : 'Enable Saved Queues in Music & audio first.' }}
+          </p>
+        </div>
+
+        <div class="room-actions">
+          <button type="button" class="btn btn-sm btn-accent" :disabled="busy" @click="save">
+            Save room settings
+          </button>
+          <button v-if="isAdmin" type="button" class="btn btn-sm btn-secondary" :disabled="busy" @click="check">
+            Run diagnostics
+          </button>
+          <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="load">
+            Reload
+          </button>
+        </div>
       </div>
+
+      <div v-if="report && isAdmin" class="diag-box">
+        <strong class="diag-title">{{ diagnose(report) }}</strong>
+        <div class="diag-grid mono">
+          <span>TeamSpeak · {{ report.connected ? 'Connected' : 'Disconnected' }}</span>
+          <span>FFmpeg · {{ report.ffmpegAvailable ? 'Ready' : 'Missing' }}</span>
+          <span>yt-dlp · {{ report.ytdlpAvailable === true ? 'Ready' : report.ytdlpAvailable === false ? 'Missing' : 'Unknown' }}</span>
+          <span>Last source · {{ report.source.platform || 'None' }} ({{ report.source.status || 'idle' }})</span>
+          <span>Voice encryption · {{ report.encryptedVoice ? 'On' : 'Off' }}</span>
+          <span>Volume · {{ report.volume }}%</span>
+          <span>Last 10s · {{ report.last10s.decoded }} dec / {{ report.last10s.accepted }} sent</span>
+        </div>
+        <div class="room-actions">
+          <button
+            type="button"
+            class="btn btn-sm btn-secondary"
+            :disabled="busy || !report.connected || report.playing || report.paused || report.toneActive"
+            @click="testTone"
+          >
+            Send 3s test tone
+          </button>
+          <button type="button" class="btn btn-sm btn-ghost" @click="copy">
+            Copy sanitized JSON
+          </button>
+        </div>
+        <details class="json-details">
+          <summary>Inspect JSON report</summary>
+          <pre class="mono">{{ preview }}</pre>
+        </details>
+      </div>
+
+      <p v-if="notice" class="room-notice" role="status">{{ notice }}</p>
     </div>
-    <div v-if="report && isAdmin" class="report">
-      <strong>{{ diagnose(report) }}</strong>
-      <div class="stats">
-        <span>TeamSpeak · {{ report.connected ? 'Connected' : 'Disconnected' }}</span>
-        <span>FFmpeg · {{ report.ffmpegAvailable ? 'Ready' : 'Missing' }}</span>
-        <span>yt-dlp · {{ report.ytdlpAvailable === true ? 'Ready' : report.ytdlpAvailable === false ? 'Missing' : 'Unknown' }}</span>
-        <span>Last Source · {{ report.source.platform || 'None' }} ({{ report.source.status || 'idle' }})</span>
-        <span>Voice Encryption · {{ report.encryptedVoice ? 'On' : 'Off' }}</span>
-        <span>Volume · {{ report.volume }}%</span>
-        <span>Last 10s · Decoded {{ report.last10s.decoded }} / Sent {{ report.last10s.accepted }} frames</span>
-      </div>
-      <div class="actions">
-        <button :disabled="busy || !report.connected || report.playing || report.paused || report.toneActive" @click="testTone">Send 3s Test Tone</button>
-        <button @click="copy">Copy Sanitized Report</button>
-      </div>
-      <details><summary>Inspect JSON Report</summary><pre>{{ preview }}</pre></details>
-    </div>
-    <p v-if="notice" role="status">{{ notice }}</p>
   </details>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { Icon } from '@iconify/vue';
 import axios from 'axios';
 import { useSession } from '../composables/useSession.js';
 import { diagnose, type Report } from './roomDiagnostics.js';
@@ -93,7 +148,7 @@ async function save() {
     room.value = (await axios.put<Room>(url, room.value.settings)).data;
     notice.value = `Saved room settings for "${props.name}".`;
   } catch {
-    notice.value = 'Failed to save room settings. Check permissions and selected saved queue.';
+    notice.value = 'Failed to save room settings.';
   } finally {
     busy.value = false;
   }
@@ -118,9 +173,9 @@ async function testTone() {
   notice.value = 'Sending test tone...';
   try {
     await axios.post(url + '/test-tone', { confirmed: true });
-    notice.value = 'Test tone sent. Ask a listener in the channel to confirm they heard it.';
+    notice.value = 'Test tone sent.';
   } catch {
-    notice.value = 'Test tone did not play. Ensure the bot is connected and idle, then re-run diagnostics.';
+    notice.value = 'Test tone did not play. Ensure the bot is connected and idle.';
   } finally {
     busy.value = false;
   }
@@ -136,21 +191,104 @@ async function copy() {
 }
 </script>
 
-<style scoped>
-.room { padding: 8px 12px; font-size: 14px; }
-summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
-.options, .report { display: grid; gap: 16px; margin: 12px 0; }
-.report { padding: 16px; background: var(--bg-secondary); border-radius: 12px; line-height: 1.6; }
-.stats { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,180px),1fr)); gap: 6px; font-size: 13px; }
-label, .actions { display: flex; align-items: center; gap: 12px; }
-.actions, .autoplay { flex-wrap: wrap; }
-.autoplay { justify-content: space-between; }
-input { width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--color-primary); }
-small { display: block; margin-top: 4px; color: var(--text-secondary); line-height: 1.6; }
-button, select { background: var(--hover-bg); border-radius: 8px; color: inherit; font-size: 13px; padding: 8px 12px; max-width: 100%; }
-option { background: var(--bg-secondary); }
-button.primary { background: var(--color-primary); color: white; }
-:disabled { opacity: .5; cursor: not-allowed; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
-p { font-size: 13px; margin: 10px 0; }
+<style scoped lang="scss">
+.room-details {
+  > summary {
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+
+    &:hover {
+      color: var(--text-primary);
+    }
+
+    .chev {
+      font-size: 16px;
+      transition: transform var(--dur-fast) var(--ease-out);
+    }
+  }
+
+  &[open] > summary .chev {
+    transform: rotate(180deg);
+  }
+}
+
+.room-body {
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.room-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.room-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diag-box {
+  padding: 14px;
+  border-radius: var(--r-md);
+  background: var(--bg-rail);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.diag-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.diag-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.json-details {
+  summary {
+    font-size: 12px;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  pre {
+    margin: 8px 0 0;
+    padding: 10px;
+    border-radius: var(--r-sm);
+    background: var(--bg-canvas);
+    font-size: 11px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--text-secondary);
+  }
+}
+
+.room-notice {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin: 0;
+}
 </style>

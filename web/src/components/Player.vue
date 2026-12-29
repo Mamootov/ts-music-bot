@@ -1,212 +1,377 @@
 <template>
-  <div class="player-wrapper" v-if="currentSong || queueCount > 0">
-    <Queue :open="showQueue" @close="showQueue = false" />
+  <footer class="player-bar" aria-label="Playback controls">
+    <!-- Mobile thin top progress strip -->
+    <div v-if="currentSong" class="mobile-progress-strip" aria-hidden="true">
+      <div class="mobile-progress-fill" :style="{ width: displayPct + '%' }" />
+    </div>
 
-    <div class="player-bar frosted-glass">
-      <!-- Progress bar (read-only display; seek interaction gated on transport and known duration) -->
+    <!-- Left: Current Track -->
+    <div class="p-now">
       <div
-        v-if="currentSong"
-        class="progress-bar-container"
-        :class="{ 'no-seek': !canSeek }"
-        ref="progressBarRef"
-        @click="onProgressClick"
-        @mousemove="onProgressHover"
-        @mouseleave="progressTooltipVisible = false"
+        class="p-art-trigger"
+        role="button"
+        tabindex="0"
+        :title="currentSong ? 'Open lyrics' : 'Open queue'"
+        @click="currentSong ? store.openRailTab('lyrics') : store.toggleQueueRail()"
+        @keydown.enter.prevent="currentSong ? store.openRailTab('lyrics') : store.toggleQueueRail()"
       >
-        <div class="progress-bar-bg">
-          <div class="progress-bar-fill" :style="{ width: progressPercent + '%' }" />
-          <div class="progress-bar-thumb" :style="{ left: progressPercent + '%' }" />
-        </div>
-        <div
-          v-if="progressTooltipVisible"
-          class="progress-tooltip"
-          :style="{ left: progressTooltipX + 'px' }"
-        >
-          {{ progressTooltipTime }}
-        </div>
+        <CoverArt :url="currentSong?.coverUrl ?? ''" :size="44" :radius="6" />
       </div>
 
-      <div class="player-left" @click="currentSong ? toggleLyrics() : (showQueue = !showQueue)">
-        <CoverArt :url="currentSong?.coverUrl ?? ''" :size="40" />
-        <div class="song-info">
-          <div class="song-name" :title="currentSong?.name ?? 'Play Queue'">{{ currentSong?.name ?? 'Play Queue' }}</div>
-          <div class="song-artist">
-            <span v-if="showBotBadge" class="bot-badge">{{ activeBot?.name }}</span>
-            <span class="artist-name" :title="currentSong?.artist ?? ''">{{ currentSong ? currentSong.artist : `${queueCount} ${queueCount === 1 ? 'track' : 'tracks'} queued` }}</span>
+      <div class="p-meta">
+        <template v-if="currentSong">
+          <div class="p-title" :title="currentSong.name">
+            <bdi>{{ currentSong.name }}</bdi>
           </div>
-        </div>
-      </div>
-
-      <div class="player-center">
-        <span class="time-display time-current">{{ formatTime(currentElapsed) }}</span>
-        <!-- Transport controls: per-button gating honoring guest flags -->
-        <template v-if="canControl || canTransport || canSkip || canModeCtl">
-          <button v-if="canControl" class="control-btn" @click="store.prev()">
-            <Icon icon="mdi:skip-previous" />
-          </button>
-          <button v-if="canTransport" class="play-btn" @click="togglePlay">
-            <Icon :icon="store.isPlaying ? 'mdi:pause' : 'mdi:play'" />
-          </button>
-          <button v-if="canSkip" class="control-btn" @click="store.next()">
-            <Icon icon="mdi:skip-next" />
-          </button>
-          <button v-if="canModeCtl" class="control-btn mode-btn" @click="cycleMode" :title="modeLabel">
-            <Icon :icon="modeIcon" />
-            <span class="mode-label">{{ modeLabel }}</span>
-          </button>
+          <div class="p-sub">
+            <span class="meta-trunc"><bdi>{{ currentSong.artist || 'Unknown artist' }}</bdi></span>
+            <span class="meta-sep">·</span>
+            <span class="meta-keep p-source">{{ trackSource.label }}</span>
+          </div>
         </template>
-        <span class="time-display time-total">{{ formatTime(currentSong?.duration ?? 0) }}</span>
+        <template v-else>
+          <div class="p-title p-idle-title">{{ activeBot?.name || 'TSMusicBot' }}</div>
+          <div class="p-sub">
+            <span class="meta-trunc">
+              {{ activeBot?.connected ? (activeBot.channelName ? `Idle in #${activeBot.channelName}` : 'Connected · Idle') : 'Offline' }}
+            </span>
+          </div>
+        </template>
       </div>
 
-      <div class="player-right">
-        <!-- Volume gated on transport -->
-        <template v-if="canTransport">
-          <Icon icon="mdi:volume-high" class="volume-icon" />
+      <button
+        v-if="currentSong && !isGuest"
+        type="button"
+        class="icon-btn p-like-bar"
+        :class="{ liked: currentLiked }"
+        :title="currentLiked ? 'Remove from favorites' : 'Save to favorites'"
+        :aria-label="currentLiked ? 'Remove from favorites' : 'Save to favorites'"
+        @click="store.toggleFavoriteTrack(currentSong)"
+      >
+        <Icon :icon="currentLiked ? 'mdi:heart' : 'mdi:heart-outline'" />
+      </button>
+    </div>
+
+    <!-- Center: Transport & Scrub -->
+    <div class="p-center">
+      <div v-if="hasAnyTransport" class="p-controls">
+        <button
+          v-if="canModeCtl"
+          type="button"
+          class="icon-btn p-ctrl-extra"
+          :class="{ active: shuffleOn }"
+          :title="shuffleOn ? 'Shuffle on' : 'Shuffle off'"
+          aria-label="Toggle shuffle"
+          @click="toggleShuffle"
+        >
+          <Icon icon="mdi:shuffle" />
+        </button>
+
+        <button
+          v-if="canControl"
+          type="button"
+          class="icon-btn p-ctrl-extra"
+          :disabled="!activeBot?.connected"
+          title="Previous track"
+          aria-label="Previous track"
+          @click="store.prev()"
+        >
+          <Icon icon="mdi:skip-previous" />
+        </button>
+
+        <button
+          v-if="canTransport"
+          type="button"
+          class="p-play"
+          :disabled="!activeBot?.connected || (!currentSong && (!canControl || queueCount === 0))"
+          :title="store.isPlaying ? 'Pause' : 'Play'"
+          :aria-label="store.isPlaying ? 'Pause' : 'Play'"
+          @click="togglePlay"
+        >
+          <Icon :icon="store.isPlaying ? 'mdi:pause' : 'mdi:play'" />
+        </button>
+
+        <button
+          v-if="canSkip"
+          type="button"
+          class="icon-btn"
+          :disabled="!activeBot?.connected || (!currentSong && queueCount === 0)"
+          title="Next track"
+          aria-label="Next track"
+          @click="store.next()"
+        >
+          <Icon icon="mdi:skip-next" />
+        </button>
+
+        <button
+          v-if="canModeCtl"
+          type="button"
+          class="icon-btn p-ctrl-extra"
+          :class="{ active: repeatOn }"
+          :title="repeatOn ? 'Repeat queue on' : 'Repeat queue off'"
+          aria-label="Toggle repeat"
+          @click="toggleRepeat"
+        >
+          <Icon icon="mdi:repeat" />
+        </button>
+      </div>
+
+      <div v-else class="p-guest-label">
+        <span class="status-dot" :class="activeBot?.connected ? 'online' : 'offline'" />
+        <span>
+          {{ activeBot?.channelName ? `Listening in #${activeBot.channelName}` : 'Live session' }} · Read-only
+        </span>
+      </div>
+
+      <div class="p-scrub">
+        <span class="p-time start mono">{{ formatClock(displaySeconds) }}</span>
+        <div class="range-track" :class="{ readonly: !canSeek }">
+          <input
+            type="range"
+            min="0"
+            :max="Math.max(1, effectiveDuration)"
+            step="0.5"
+            :value="displaySeconds"
+            :disabled="!canSeek"
+            class="range-input"
+            :style="{ '--pct': `${displayPct}%` }"
+            aria-label="Playback position"
+            @pointerdown="onScrubStart"
+            @input="onScrubInput"
+            @change="onScrubCommit"
+            @pointerup="onScrubEnd"
+            @pointercancel="onScrubCancel"
+          />
+        </div>
+        <span class="p-time mono">{{ currentSong ? formatDuration(effectiveDuration) : '0:00' }}</span>
+      </div>
+    </div>
+
+    <!-- Right: Volume + Lyrics + Queue -->
+    <div class="p-right">
+      <div v-if="canTransport" class="vol-group">
+        <button
+          type="button"
+          class="icon-btn"
+          :title="volumeDisplay === 0 ? 'Unmute' : 'Mute'"
+          aria-label="Mute or unmute"
+          @click="toggleMute"
+        >
+          <Icon :icon="volumeIcon" />
+        </button>
+        <div class="range-track">
           <input
             type="range"
             min="0"
             max="100"
             :value="volumeDisplay"
+            class="range-input always-thumb"
+            :style="{ '--pct': `${volumeDisplay}%` }"
+            aria-label="Bot output volume"
             @input="onVolumeInput"
             @change="onVolumeChange"
             @pointerup="onVolumeRelease"
             @pointercancel="onVolumeRelease"
             @blur="onVolumeRelease"
-            class="volume-slider"
           />
-        </template>
-        <button class="control-btn queue-toggle-btn" :class="{ active: showQueue }" @click="showQueue = !showQueue" title="Play queue">
-          <Icon icon="mdi:playlist-music" />
-          <span v-if="queueCount > 0" class="queue-badge">{{ queueCount }}</span>
-        </button>
-        <button v-if="currentSong" class="control-btn lyrics-btn" :class="{ active: route.path === '/lyrics' }" @click="toggleLyrics">
-          <Icon icon="mdi:microphone" />
-        </button>
+        </div>
+        <span class="vol-pct mono">{{ volumeDisplay }}</span>
       </div>
+
+      <button
+        type="button"
+        class="icon-btn btn-lyrics-bar"
+        :class="{ active: railActive && store.railTab === 'lyrics' }"
+        title="Synced lyrics (L)"
+        aria-label="Toggle lyrics panel"
+        @click="store.openRailTab('lyrics')"
+      >
+        <Icon icon="mdi:microphone-variant" />
+      </button>
+
+      <button
+        type="button"
+        class="icon-btn queue-btn"
+        :class="{ active: railActive && store.railTab === 'queue' }"
+        title="Play queue (Q)"
+        aria-label="Toggle queue panel"
+        @click="store.openRailTab('queue')"
+      >
+        <Icon icon="mdi:playlist-music-outline" />
+        <span v-if="queueCount > 0" class="q-badge mono">{{ queueCount }}</span>
+      </button>
     </div>
-  </div>
+  </footer>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Icon } from '@iconify/vue';
-import { useRoute, useRouter } from 'vue-router';
 import { usePlayerStore } from '../stores/player.js';
 import { useSession } from '../composables/useSession.js';
 import { useDecoupledSlider } from '../composables/useDecoupledSlider.js';
 import CoverArt from './CoverArt.vue';
-import Queue from './Queue.vue';
+import {
+  formatClock,
+  formatDuration,
+  isRepeatMode,
+  isShuffleMode,
+  sourceMeta,
+  toggleRepeatMode,
+  toggleShuffleMode,
+} from '../utils/trackDisplay.js';
 
-const route = useRoute();
-const router = useRouter();
-const showQueue = ref(false);
+const store = usePlayerStore();
+const { guestCan, isGuest } = useSession();
 
-const { guestCan } = useSession();
 const canControl = computed(() => store.canUsePlayback('player.control'));
 const canTransport = computed(() => store.canUsePlayback('player.control') || guestCan('transport'));
 const canSkip = computed(() => store.canUsePlayback('player.control') || guestCan('skip'));
 const canModeCtl = computed(() => store.canUsePlayback('player.control') || guestCan('playMode'));
+const hasAnyTransport = computed(
+  () => canControl.value || canTransport.value || canSkip.value || canModeCtl.value,
+);
 
-const store = usePlayerStore();
 const activeBot = computed(() => store.activeBot);
 const currentSong = computed(() => store.currentSong);
 const queueCount = computed(() => Math.max(store.queue.length, activeBot.value?.queueSize ?? 0));
-const canSeek = computed(() => canTransport.value && (currentSong.value?.duration ?? 0) > 0);
-const showBotBadge = computed(() => store.bots.length > 1);
+const effectiveDuration = computed(() => {
+  const eff = activeBot.value?.effectiveDuration;
+  if (typeof eff === 'number' && Number.isFinite(eff) && eff > 0) return eff;
+  const dur = currentSong.value?.duration ?? 0;
+  return Number.isFinite(dur) && dur > 0 ? dur : 0;
+});
+const canSeek = computed(() => canTransport.value && effectiveDuration.value > 0);
+const currentLiked = computed(() =>
+  currentSong.value ? store.isTrackFavorited(currentSong.value.id, currentSong.value.platform) : false,
+);
+const trackSource = computed(() =>
+  currentSong.value
+    ? sourceMeta(currentSong.value, activeBot.value?.resolvedPlatform)
+    : { dotClass: '', label: '', routeNote: null },
+);
 
-function toggleLyrics() {
-  if (route.path === '/lyrics') {
-    // Go back if there's history, otherwise go home
-    if (window.history.length > 1) {
-      router.back();
-    } else {
-      router.push('/');
-    }
-  } else {
-    router.push('/lyrics');
-  }
+const shuffleOn = computed(() => isShuffleMode(activeBot.value?.playMode));
+const repeatOn = computed(() => isRepeatMode(activeBot.value?.playMode));
+
+const isNarrowViewport = ref(
+  typeof window !== 'undefined' ? window.matchMedia('(max-width: 1180px)').matches : false,
+);
+let narrowMediaQuery: MediaQueryList | null = null;
+function onNarrowMediaChange(e: MediaQueryListEvent) {
+  isNarrowViewport.value = e.matches;
 }
 
-// Progress — use manual timer instead of relying on reactive getters
-const currentElapsed = ref(0);
-const progressPercent = ref(0);
-const progressTooltipVisible = ref(false);
-const progressTooltipX = ref(0);
-const progressTooltipTime = ref('0:00');
-const progressBarRef = ref<HTMLElement | null>(null);
+const railActive = computed(() =>
+  isNarrowViewport.value ? store.mobileSheetOpen : store.queueOpen,
+);
+
+// Live elapsed animation loop + decoupled seek
+const liveElapsed = ref(0);
+const scrubbing = ref(false);
+const scrubTarget = ref(0);
+const scrubCommitting = ref(false);
 let rafId: number | null = null;
+let scrubEndTimer: ReturnType<typeof setTimeout> | null = null;
 
-function formatTime(seconds: number): string {
-  if (!seconds || seconds < 0) return '0:00';
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${s.toString().padStart(2, '0')}`;
-}
-
-function updateProgress() {
-  // liveElapsed() (an action, not the cached `elapsed` getter) re-interpolates
-  // from the server anchor on every frame so the clock ticks each second (#107).
-  currentElapsed.value = store.liveElapsed();
-
-  const duration = currentSong.value?.duration ?? 0;
-  progressPercent.value = duration > 0
-    ? Math.min((currentElapsed.value / duration) * 100, 100)
-    : 0;
-
-  rafId = requestAnimationFrame(updateProgress);
-}
-
-async function onProgressClick(e: MouseEvent) {
-  if (!canSeek.value) return; // seek gated on transport (canTransport) and finite duration
-  const bar = progressBarRef.value;
-  if (!bar) return;
-  const rect = bar.getBoundingClientRect();
-  if (rect.width <= 0) return;
-  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-  const duration = currentSong.value?.duration ?? 0;
-  if (duration <= 0) return;
-  const seekTime = ratio * duration;
-  await store.seek(seekTime);
-}
-
-function onProgressHover(e: MouseEvent) {
-  if (!canSeek.value) {
-    progressTooltipVisible.value = false;
-    return;
+function tick() {
+  if (!scrubbing.value) {
+    liveElapsed.value = store.liveElapsed();
   }
-  const bar = progressBarRef.value;
-  if (!bar) return;
-  const rect = bar.getBoundingClientRect();
-  if (rect.width <= 0) return;
-  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-  const duration = currentSong.value?.duration ?? 0;
-  if (duration <= 0) {
-    progressTooltipVisible.value = false;
-    return;
-  }
-  progressTooltipVisible.value = true;
-  progressTooltipX.value = e.clientX - rect.left;
-  progressTooltipTime.value = formatTime(ratio * duration);
+  rafId = requestAnimationFrame(tick);
 }
 
-onMounted(() => {
-  rafId = requestAnimationFrame(updateProgress);
+const displaySeconds = computed(() => (scrubbing.value ? scrubTarget.value : liveElapsed.value));
+const displayPct = computed(() => {
+  const dur = effectiveDuration.value;
+  if (dur <= 0) return 0;
+  return Math.max(0, Math.min(100, (displaySeconds.value / dur) * 100));
 });
 
-onUnmounted(() => {
-  if (rafId !== null) cancelAnimationFrame(rafId);
+function onScrubStart() {
+  if (!canSeek.value) return;
+  if (scrubEndTimer) {
+    clearTimeout(scrubEndTimer);
+    scrubEndTimer = null;
+  }
+  scrubbing.value = true;
+  scrubTarget.value = liveElapsed.value;
+}
+
+function onScrubInput(e: Event) {
+  if (!canSeek.value) return;
+  if (scrubEndTimer) {
+    clearTimeout(scrubEndTimer);
+    scrubEndTimer = null;
+  }
+  scrubbing.value = true;
+  scrubTarget.value = Number((e.target as HTMLInputElement).value);
+}
+
+async function onScrubCommit(e: Event) {
+  if (scrubEndTimer) {
+    clearTimeout(scrubEndTimer);
+    scrubEndTimer = null;
+  }
+  if (!canSeek.value) {
+    scrubbing.value = false;
+    return;
+  }
+  const target = Number((e.target as HTMLInputElement).value);
+  scrubTarget.value = target;
+  scrubCommitting.value = true;
+  try {
+    await store.seek(target);
+    liveElapsed.value = target;
+  } catch {
+    store.notify('Failed to seek track', 'error');
+  } finally {
+    scrubCommitting.value = false;
+    scrubbing.value = false;
+  }
+}
+
+function onScrubEnd() {
+  // Commit runs on @change; only release if no commit started (e.g. pointer released unchanged)
+  if (scrubEndTimer) clearTimeout(scrubEndTimer);
+  scrubEndTimer = setTimeout(() => {
+    scrubEndTimer = null;
+    if (!scrubCommitting.value) scrubbing.value = false;
+  }, 80);
+}
+
+function onScrubCancel() {
+  if (scrubEndTimer) {
+    clearTimeout(scrubEndTimer);
+    scrubEndTimer = null;
+  }
+  if (!scrubCommitting.value) scrubbing.value = false;
+}
+
+watch(currentSong, () => {
+  scrubbing.value = false;
 });
 
 function togglePlay() {
   if (store.isPlaying) {
-    store.pause();
-  } else {
-    store.resume();
+    void store.pause();
+  } else if (!currentSong.value && queueCount.value > 0 && canControl.value) {
+    void store.playAtIndex(0);
+  } else if (currentSong.value) {
+    void store.resume();
   }
 }
 
-// Volume slider is decoupled from the per-frame rAF re-render so dragging the
-// thumb isn't reset every frame (#111). See useDecoupledSlider.
+function toggleShuffle() {
+  void store.setMode(toggleShuffleMode(activeBot.value?.playMode));
+}
+
+function toggleRepeat() {
+  void store.setMode(toggleRepeatMode(activeBot.value?.playMode));
+}
+
+// Decoupled volume slider
+const lastNonZeroVolume = ref(60);
 const {
   display: volumeDisplay,
   onInput: onVolumeInput,
@@ -214,287 +379,317 @@ const {
   onRelease: onVolumeRelease,
 } = useDecoupledSlider(
   () => activeBot.value?.volume,
-  (v) => store.setVolume(v)
+  (v) => {
+    if (v > 0) lastNonZeroVolume.value = v;
+    return store.setVolume(v);
+  },
 );
 
-const modeOrder = ['seq', 'loop', 'random', 'rloop'] as const;
-const modeIcons: Record<string, string> = {
-  seq: 'mdi:arrow-right',
-  loop: 'mdi:repeat',
-  random: 'mdi:shuffle',
-  rloop: 'mdi:shuffle-variant',
-};
-const modeLabels: Record<string, string> = {
-  seq: 'Sequential',
-  loop: 'Loop',
-  random: 'Shuffle',
-  rloop: 'Shuffle Loop',
-};
+const volumeIcon = computed(() => {
+  const v = volumeDisplay.value;
+  if (v <= 0) return 'mdi:volume-off';
+  if (v < 45) return 'mdi:volume-medium';
+  return 'mdi:volume-high';
+});
 
-const currentMode = computed(() => activeBot.value?.playMode ?? 'seq');
-const modeIcon = computed(() => modeIcons[currentMode.value] ?? modeIcons.seq);
-const modeLabel = computed(() => modeLabels[currentMode.value] ?? modeLabels.seq);
-
-function cycleMode() {
-  const idx = modeOrder.indexOf(currentMode.value as typeof modeOrder[number]);
-  const next = modeOrder[(idx + 1) % modeOrder.length];
-  store.setMode(next);
+function toggleMute() {
+  if (volumeDisplay.value > 0) {
+    lastNonZeroVolume.value = volumeDisplay.value;
+    void store.setVolume(0);
+  } else {
+    void store.setVolume(lastNonZeroVolume.value || 50);
+  }
 }
+
+onMounted(() => {
+  rafId = requestAnimationFrame(tick);
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    narrowMediaQuery = window.matchMedia('(max-width: 1180px)');
+    isNarrowViewport.value = narrowMediaQuery.matches;
+    narrowMediaQuery.addEventListener('change', onNarrowMediaChange);
+  }
+});
+
+onUnmounted(() => {
+  if (rafId !== null) cancelAnimationFrame(rafId);
+  if (scrubEndTimer) clearTimeout(scrubEndTimer);
+  narrowMediaQuery?.removeEventListener('change', onNarrowMediaChange);
+});
 </script>
 
 <style lang="scss" scoped>
-.player-wrapper {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  z-index: 100;
-
-  @media (max-width: 768px) {
-    display: none;
-  }
-}
-
 .player-bar {
-  height: var(--player-height);
-  display: flex;
-  align-items: center;
-  padding: 0 24px;
-  border-top: 1px solid var(--border-color);
+  grid-area: player;
   position: relative;
+  background: var(--bg-rail);
+  border-top: 1px solid var(--border-subtle);
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(320px, 1.4fr) minmax(220px, 1fr);
+  align-items: center;
+  gap: 20px;
+  padding: 0 20px;
+  z-index: 40;
 }
 
-.progress-bar-container {
+.mobile-progress-strip {
+  display: none;
   position: absolute;
-  top: -6px;
+  top: 0;
   left: 0;
   right: 0;
-  height: 12px;
-  cursor: pointer;
-  z-index: 101;
+  height: 2px;
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+
+.mobile-progress-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.p-now {
   display: flex;
   align-items: center;
-  padding: 0;
+  gap: 12px;
+  min-width: 0;
+}
 
-  &:hover {
-    .progress-bar-bg { height: 4px; }
-    .progress-bar-thumb { opacity: 1; transform: scale(1); }
+.p-art-trigger {
+  cursor: pointer;
+  flex-shrink: 0;
+  border-radius: var(--r-sm);
+}
+
+.p-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.p-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.p-idle-title {
+  color: var(--text-secondary);
+}
+
+.p-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.p-source {
+  color: var(--text-muted);
+}
+
+.p-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.p-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.p-play {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-full);
+  background: var(--play-bg);
+  color: var(--play-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+
+  &:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+}
+
+.p-guest-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.p-scrub {
+  width: 100%;
+  max-width: 460px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.p-time {
+  font-size: 11px;
+  color: var(--text-muted);
+  width: 38px;
+  flex-shrink: 0;
+
+  &.start {
+    text-align: end;
+  }
+}
+
+.range-track {
+  flex: 1;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+
+  &.readonly {
+    cursor: default;
+  }
+}
+
+.range-input {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: var(--r-full);
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--pct, 0%),
+    var(--border-default) var(--pct, 0%),
+    var(--border-default) 100%
+  );
+  cursor: pointer;
+
+  &::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    border-radius: var(--r-full);
+    background: var(--text-primary);
+    border: 0;
+    opacity: 0;
+    transition: opacity var(--dur-fast) var(--ease-out);
   }
 
-  &.no-seek {
+  &::-moz-range-thumb {
+    width: 12px;
+    height: 12px;
+    border-radius: var(--r-full);
+    background: var(--text-primary);
+    border: 0;
+    opacity: 0;
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
+
+  &:disabled {
     cursor: default;
-    &:hover {
-      .progress-bar-bg { height: 2px; }
-      .progress-bar-thumb { opacity: 0; transform: scale(0); }
+
+    &::-webkit-slider-thumb,
+    &::-moz-range-thumb {
+      display: none;
     }
   }
 }
 
-.progress-bar-bg {
-  width: 100%;
-  height: 2px;
-  background: var(--border-color);
-  transition: height 0.15s ease;
-  position: relative;
-  border-radius: 1px;
+.range-track:hover .range-input::-webkit-slider-thumb,
+.range-input:focus-visible::-webkit-slider-thumb,
+.range-input.always-thumb::-webkit-slider-thumb,
+.range-track:hover .range-input::-moz-range-thumb,
+.range-input:focus-visible::-moz-range-thumb,
+.range-input.always-thumb::-moz-range-thumb {
+  opacity: 1;
 }
 
-.progress-bar-fill {
-  position: absolute;
-  top: 0;
-  left: 0;
-  height: 100%;
-  background: var(--color-primary);
-  border-radius: 1px;
-  // No transition — updated via rAF for smooth movement
-}
-
-.progress-bar-thumb {
-  position: absolute;
-  top: 50%;
-  width: 10px;
-  height: 10px;
-  background: var(--color-primary);
-  border-radius: 50%;
-  transform: scale(0);
-  opacity: 0;
-  transition: opacity 0.15s, transform 0.15s;
-  margin-left: -5px;
-  margin-top: -5px;
-}
-
-.progress-tooltip {
-  position: absolute;
-  top: -28px;
-  transform: translateX(-50%);
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
-  padding: 2px 8px;
-  font-size: 11px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-.time-display {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  font-variant-numeric: tabular-nums;
-  min-width: 36px;
-}
-
-.time-current { text-align: right; }
-.time-total { text-align: left; }
-
-.player-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 240px;
-  text-decoration: none;
-  color: inherit;
-  cursor: pointer;
-  transition: opacity var(--transition-fast);
-  &:hover { opacity: 0.8; }
-}
-
-.song-info {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-}
-
-.song-name {
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.song-artist {
-  font-size: 11px;
-  color: var(--text-secondary);
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.artist-name {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-  flex: 1;
-}
-
-.bot-badge {
-  display: inline-block;
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semi);
-  padding: 0 5px;
-  background: var(--color-primary-15);
-  color: var(--color-primary);
-  border-radius: var(--radius-xs);
-  line-height: 16px;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.player-center {
-  flex: 1;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 20px;
-}
-
-.control-btn {
-  font-size: 20px;
-  opacity: 0.7;
-  transition: opacity var(--transition-fast);
-  &:hover { opacity: 1; }
-  &.active { opacity: 1; color: var(--color-primary); }
-}
-
-.mode-btn {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 18px;
-}
-
-.mode-label {
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.play-btn {
-  width: 32px;
-  height: 32px;
-  background: var(--color-primary);
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  color: var(--color-on-primary);
-  transition: transform var(--transition-fast);
-  &:hover { transform: scale(1.08); }
-  &:active { transform: scale(0.95); }
-}
-
-.player-right {
-  width: 240px;
+.p-right {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
 }
 
-.volume-icon {
-  font-size: 18px;
-  opacity: 0.6;
+.vol-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 132px;
 }
 
-.volume-slider {
-  width: 80px;
-  height: 3px;
-  appearance: none;
-  background: var(--border-color);
-  border-radius: 2px;
-  outline: none;
-
-  &::-webkit-slider-thumb {
-    appearance: none;
-    width: 12px;
-    height: 12px;
-    background: var(--color-primary);
-    border-radius: 50%;
-    cursor: pointer;
-  }
+.vol-pct {
+  font-size: 11px;
+  color: var(--text-muted);
+  width: 26px;
+  text-align: end;
+  flex-shrink: 0;
 }
 
-.queue-toggle-btn {
+.queue-btn {
+  position: relative;
+}
+
+.q-badge {
+  position: absolute;
+  top: 2px;
+  inset-inline-end: 1px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: var(--r-full);
+  background: var(--accent);
+  color: var(--accent-on);
+  font-size: 9px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-}
-
-.queue-badge {
-  font-size: 11px;
-  font-weight: 600;
+  justify-content: center;
   line-height: 1;
-  padding: 2px 5px;
-  border-radius: 999px;
-  background: var(--color-primary-15);
-  color: var(--color-primary);
 }
 
-.lyrics-btn {
-  margin-left: 8px;
+@media (max-width: 768px) {
+  .player-bar {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 8px;
+    padding: 0 12px;
+  }
+
+  .mobile-progress-strip {
+    display: block;
+  }
+
+  .p-center {
+    flex-direction: row;
+    gap: 4px;
+  }
+
+  .p-scrub,
+  .p-ctrl-extra,
+  .vol-group,
+  .btn-lyrics-bar,
+  .p-like-bar,
+  .p-guest-label {
+    display: none;
+  }
+
+  .p-right {
+    gap: 2px;
+  }
 }
 </style>

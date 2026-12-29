@@ -146,47 +146,49 @@ onUnmounted(() => {
 .dj-editor {
   display: grid;
   gap: 10px;
-  padding: 14px 16px;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  background: var(--bg-secondary);
-  font-size: 13px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--bg-surface);
+  font-size: 12px;
 }
 
 .dj-editor p { margin: 0; }
 .dj-hint { color: var(--text-secondary); }
-.dj-status { font-weight: 600; }
-.dj-error { color: #e45d5d; }
+.dj-status { font-weight: 500; color: var(--accent-ink); }
+.dj-error { color: var(--danger); }
 
 .dj-form {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  gap: 10px;
+  gap: 8px;
 }
 
 .dj-form label {
   display: grid;
   gap: 4px;
+  color: var(--text-secondary);
   font-weight: 500;
 }
 
 .dj-editor :is(select, input, button) {
-  padding: 7px 11px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: var(--bg-primary);
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  background: var(--bg-rail);
   color: var(--text-primary);
   font: inherit;
 }
 
-.dj-form input { width: 100px; }
-.dj-editor button { width: fit-content; }
+.dj-form input { width: 88px; }
+.dj-editor button { width: fit-content; cursor: pointer; }
 .dj-editor button.primary {
-  background: var(--color-primary);
-  border-color: var(--color-primary);
-  color: var(--color-on-primary);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-on);
 }
 
-.dj-editor button:disabled { opacity: .5; cursor: default; }
+.dj-editor button:disabled { opacity: .45; cursor: not-allowed; }
 </style>

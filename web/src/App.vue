@@ -1,340 +1,329 @@
 <template>
-  <div class="app" :data-theme="theme" :style="accentStyle">
-    <Navbar />
-    <main class="main-content">
+  <div class="app" :data-theme="theme" :style="[accentStyle, { '--stage-tint': stageTint }]">
+    <!-- Chrome-free layout for public / setup routes -->
+    <template v-if="isChromeFree">
       <RouterView />
-    </main>
-    <Player />
-    <Toast />
-    <Queue class="mobile-queue" :open="mobileQueueOpen" @close="mobileQueueOpen = false" />
+      <Toast />
+    </template>
 
-    <!-- Mobile mini player -->
-    <div v-if="currentSong" class="m-player" @click="onPlayerRowClick">
+    <!-- Studio Deck 3-Pane Console -->
+    <div
+      v-else
+      class="shell"
+      :class="{
+        'queue-closed': !playerStore.queueOpen,
+        'sheet-open': playerStore.mobileSheetOpen,
+      }"
+      @dragenter="onWindowDragEnter"
+      @dragover.prevent="onWindowDragOver"
+      @dragleave="onWindowDragLeave"
+      @drop.prevent="onWindowDrop"
+    >
+      <LeftRail />
+      <TopBar />
+
+      <main class="stage" :class="{ 'has-ambient': showAmbient }">
+        <div class="stage-ambient" aria-hidden="true" />
+        <div class="stage-inner">
+          <RouterView />
+        </div>
+      </main>
+
+      <RightRail />
+      <Player />
+
+      <!-- Mobile Bottom Tab Bar -->
+      <nav class="m-tabbar" aria-label="Primary navigation">
+        <RouterLink to="/" class="m-tab" :class="{ active: route.path === '/' }">
+          <Icon icon="mdi:radio" class="tab-icon" />
+          <span class="tab-label">Deck</span>
+        </RouterLink>
+        <RouterLink to="/search" class="m-tab" :class="{ active: route.path === '/search' }">
+          <Icon icon="mdi:magnify" class="tab-icon" />
+          <span class="tab-label">Search</span>
+        </RouterLink>
+        <RouterLink to="/library" class="m-tab" :class="{ active: route.path === '/library' }">
+          <Icon icon="mdi:music-box-multiple-outline" class="tab-icon" />
+          <span class="tab-label">Library</span>
+        </RouterLink>
+        <RouterLink to="/settings" class="m-tab" :class="{ active: route.path.startsWith('/settings') }">
+          <Icon icon="mdi:cog-outline" class="tab-icon" />
+          <span class="tab-label">Settings</span>
+        </RouterLink>
+      </nav>
+
+      <!-- Mobile / Tablet Right-Rail Scrim -->
       <div
-        ref="seekBarRef"
-        class="m-player-progress"
-        :class="{ 'no-seek': !canSeek, dragging: seeking }"
-        @pointerdown="onSeekDown"
-        @pointermove="onSeekMove"
-        @pointerup="onSeekUp"
-        @pointercancel="onSeekCancel"
-      >
-        <div class="m-player-progress-track">
-          <div class="m-player-progress-fill" :style="{ width: seekBarPct + '%' }" />
-          <div class="m-player-progress-thumb" :style="{ left: seekBarPct + '%' }" />
+        class="sheet-scrim"
+        :class="{ open: playerStore.mobileSheetOpen }"
+        aria-hidden="true"
+        @click="playerStore.mobileSheetOpen = false"
+      />
+
+      <!-- Global Drag & Drop Audio Upload Overlay -->
+      <div v-if="globalDragging && canGlobalUpload" class="drop-overlay show" aria-live="polite">
+        <div class="drop-box">
+          <Icon icon="mdi:tray-arrow-up" class="drop-ico" />
+          <div class="drop-title">Drop audio or video files to upload</div>
+          <div class="drop-sub">MP3, FLAC, WAV, M4A, OGG, Opus, WebM, MP4 — added to Local Audio library</div>
         </div>
       </div>
-      <CoverArt :url="currentSong.coverUrl" :size="40" :radius="8" />
-      <div class="m-player-info">
-        <div class="m-player-name">{{ currentSong.name }}</div>
-        <div class="m-player-artist">{{ currentSong.artist }}</div>
-      </div>
-      <div class="m-player-controls" @click.stop>
-        <button v-if="playerStore.canUsePlayback('player.control')" class="m-player-btn" @click="playerStore.prev()">
-          <Icon icon="mdi:skip-previous" />
-        </button>
-        <button v-if="canTransport" class="m-player-btn" @click="playerStore.isPlaying ? playerStore.pause() : playerStore.resume()">
-          <Icon :icon="playerStore.isPlaying ? 'mdi:pause' : 'mdi:play'" />
-        </button>
-        <button v-if="canSkip" class="m-player-btn" @click="playerStore.next()">
-          <Icon icon="mdi:skip-next" />
-        </button>
-        <button v-if="canModeCtl" class="m-player-btn" @click="cycleMobileMode">
-          <Icon :icon="mobileModeIcon" />
-        </button>
-        <button class="m-player-btn" @click="toggleMobileQueue">
-          <Icon icon="mdi:playlist-music" />
-        </button>
-        <button v-if="canTransport" class="m-player-btn" @click="toggleMobileVolume">
-          <Icon icon="mdi:volume-high" />
-        </button>
-      </div>
-      <div v-if="mobileVolumeOpen" class="m-volume-popover" @click.stop>
-        <Icon icon="mdi:volume-high" class="m-volume-icon" />
-        <input
-          type="range"
-          min="0"
-          max="100"
-          :value="mobileVolumeDisplay"
-          class="m-volume-slider"
-          @input="onMobileVolumeInput"
-          @change="onMobileVolumeCommit"
-          @pointerup="onMobileVolumeRelease"
-          @pointercancel="onMobileVolumeRelease"
-          @blur="onMobileVolumeRelease"
-        />
-        <span class="m-volume-value">{{ mobileVolumeDisplay }}</span>
-      </div>
-    </div>
 
-    <!-- Mobile bottom tab bar -->
-    <nav class="m-tabbar">
-      <RouterLink to="/" class="m-tab" :class="{ active: route.path === '/' }">
-        <Icon icon="mdi:home" class="tab-icon" />
-        <span class="tab-label">Home</span>
-      </RouterLink>
-      <RouterLink to="/search" class="m-tab" :class="{ active: route.path === '/search' }">
-        <Icon icon="mdi:magnify" class="tab-icon" />
-        <span class="tab-label">Search</span>
-      </RouterLink>
-      <RouterLink to="/library" class="m-tab" :class="{ active: route.path === '/library' }">
-        <Icon icon="mdi:music-box-multiple" class="tab-icon" />
-        <span class="tab-label">Library</span>
-      </RouterLink>
-      <RouterLink to="/settings" class="m-tab" :class="{ active: route.path.startsWith('/settings') }">
-        <Icon icon="mdi:cog" class="tab-icon" />
-        <span class="tab-label">Settings</span>
-      </RouterLink>
-    </nav>
+      <Toast />
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router';
 import { Icon } from '@iconify/vue';
-import { usePlayerStore } from './stores/player.js';
-import { useDecoupledSlider } from './composables/useDecoupledSlider.js';
+import axios from 'axios';
+import { usePlayerStore, type Song } from './stores/player.js';
 import { useWebSocket } from './composables/useWebSocket.js';
 import { useSession } from './composables/useSession.js';
 import { accentTokens } from './styles/accent.js';
-import Navbar from './components/Navbar.vue';
+import { platformTintRgb } from './utils/trackDisplay.js';
+import LeftRail from './components/LeftRail.vue';
+import TopBar from './components/TopBar.vue';
+import RightRail from './components/RightRail.vue';
 import Player from './components/Player.vue';
-import CoverArt from './components/CoverArt.vue';
 import Toast from './components/Toast.vue';
-import Queue from './components/Queue.vue';
 
 const playerStore = usePlayerStore();
 const session = useSession();
-const { guestCan } = session;
-// Mobile mini-player transport gating — mirrors components/Player.vue.
-const canTransport = computed(() => playerStore.canUsePlayback('player.control') || guestCan('transport'));
-const canSkip = computed(() => playerStore.canUsePlayback('player.control') || guestCan('skip'));
-const canModeCtl = computed(() => playerStore.canUsePlayback('player.control') || guestCan('playMode'));
-const theme = computed(() => playerStore.theme);
-const accentStyle = computed(() => accentTokens(playerStore.accentColor));
-watch(() => `${session.currentUser.value?.id ?? ''}:${session.currentUser.value?.accentColor ?? ''}`, () => {
-  playerStore.loadAccentColor(session.currentUser.value?.accentColor);
-}, { immediate: true });
 const route = useRoute();
 const router = useRouter();
 const { connect, disconnect } = useWebSocket();
-const currentSong = computed(() => playerStore.currentSong);
-// Volume slider decoupled from the 60fps updateMobileProgress() rAF re-render
-// so it isn't reset mid-drag (#111 — same root cause as the desktop player).
-const {
-  display: mobileVolumeDisplay,
-  onInput: onMobileVolumeInput,
-  onChange: onMobileVolumeCommit,
-  onRelease: onMobileVolumeRelease,
-} = useDecoupledSlider(
-  () => playerStore.activeBot?.volume,
-  (v) => playerStore.setVolume(v)
+
+const theme = computed(() => playerStore.theme);
+const accentStyle = computed(() => accentTokens(playerStore.accentColor, theme.value));
+
+watch(
+  accentStyle,
+  (tokens) => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement.style;
+    for (const [key, val] of Object.entries(tokens)) {
+      root.setProperty(key, val);
+    }
+  },
+  { immediate: true },
 );
-const mobileMode = computed(() => playerStore.activeBot?.playMode ?? 'seq');
-const mobileModeOrder = ['seq', 'loop', 'random', 'rloop'];
-const mobileModeIcons: Record<string, string> = {
-  seq: 'mdi:arrow-right',
-  loop: 'mdi:repeat',
-  random: 'mdi:shuffle',
-  rloop: 'mdi:repeat-once',
-};
-const mobileModeIcon = computed(() => mobileModeIcons[mobileMode.value] ?? mobileModeIcons.seq);
-const mobileVolumeOpen = ref(false);
-const mobileQueueOpen = ref(false);
+const isChromeFree = computed(() => {
+  const name = String(route.name ?? '');
+  return !session.isAuthenticated.value || name === 'login' || name === 'first-run' || name === 'setup';
+});
+const showAmbient = computed(() => route.name === 'home');
 
-const mobileProgressPct = ref(0);
-let syncTimer: ReturnType<typeof setInterval> | null = null;
-let mobileRaf: number | null = null;
+// Dynamic ambient tint extracted gently from current artwork, falling back to platform hue
+const stageTint = ref(platformTintRgb());
 
-function updateMobileProgress() {
-  // While the finger owns the bar, the clock must keep its hands off it — see
-  // seekBarPct below. Skipping the write (rather than letting it be overridden)
-  // also avoids 60 pointless reactive re-renders per second mid-drag.
-  if (!seeking.value) {
-    const duration = currentSong.value?.duration ?? 0;
-    // liveElapsed() recomputes each frame; the cached `elapsed` getter would
-    // leave the mobile bar frozen between server pushes (#107).
-    mobileProgressPct.value = duration > 0
-      ? Math.min((playerStore.liveElapsed() / duration) * 100, 100)
-      : 0;
+function sampleImageTint(url: string, fallback: string) {
+  if (!url) {
+    stageTint.value = fallback;
+    return;
   }
-  mobileRaf = requestAnimationFrame(updateMobileProgress);
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.referrerPolicy = 'no-referrer';
+  img.onload = () => {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 16;
+      canvas.height = 16;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, 16, 16);
+      const data = ctx.getImageData(0, 0, 16, 16).data;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const alpha = data[i + 3];
+        if (alpha < 128) continue;
+        const max = Math.max(data[i], data[i + 1], data[i + 2]);
+        const min = Math.min(data[i], data[i + 1], data[i + 2]);
+        // Weight slightly saturated, mid-luminance pixels for clean ambiance
+        const weight = max - min > 24 && max > 32 && min < 225 ? 3 : 1;
+        r += data[i] * weight;
+        g += data[i + 1] * weight;
+        b += data[i + 2] * weight;
+        count += weight;
+      }
+      if (count > 0) {
+        stageTint.value = `${Math.round(r / count)}, ${Math.round(g / count)}, ${Math.round(b / count)}`;
+      }
+    } catch {
+      stageTint.value = fallback;
+    }
+  };
+  img.onerror = () => {
+    stageTint.value = fallback;
+  };
+  img.src = url;
 }
 
-// --- Mini-player seek (#143) -------------------------------------------------
-// The mobile progress bar used to be display-only. It now supports tap-to-seek
-// and drag-to-seek via Pointer Events (one code path for touch, pen and mouse —
-// no mouse/touch handler pairs) with setPointerCapture, so the drag survives the
-// finger sliding off the 12px strip.
-//
-// Decoupling, exactly the reasoning of composables/useDecoupledSlider.ts (#111):
-// updateMobileProgress() rewrites the rendered percentage every animation frame
-// from the *server* clock, which is still the pre-seek position while the user
-// drags. Binding the bar straight to it would snap the fill back under the
-// finger ~60 times a second. So the rendered value is a computed that switches
-// its source: the finger while `seeking`, the clock otherwise.
-const seekBarRef = ref<HTMLElement | null>(null);
-const seeking = ref(false);
-const seekPct = ref(0);
-let seekPointerId: number | null = null;
-// The song the gesture started on. currentSong can advance mid-drag (the track
-// ends), and the ratio the finger picked means nothing against a different
-// song's duration.
-let seekSongId: string | null = null;
-// Bumped per gesture so a slow seek POST can't clear the override belonging to a
-// newer drag that started while it was still in flight.
-let seekGeneration = 0;
-// Timestamp of the last seek gesture end, used to swallow the trailing click
-// (see onPlayerRowClick).
-let seekEndedAt = 0;
+watch(
+  () => `${playerStore.currentSong?.coverUrl ?? ''}|${playerStore.currentSong?.platform ?? ''}|${playerStore.currentSong?.id ?? ''}`,
+  () => {
+    const song = playerStore.currentSong;
+    const fallback = platformTintRgb(song?.platform, song?.id);
+    stageTint.value = fallback;
+    if (song?.coverUrl) sampleImageTint(song.coverUrl, fallback);
+  },
+  { immediate: true },
+);
 
-const seekBarPct = computed(() => (seeking.value ? seekPct.value : mobileProgressPct.value));
+watch(
+  () => `${session.currentUser.value?.id ?? ''}:${session.currentUser.value?.accentColor ?? ''}`,
+  () => {
+    playerStore.loadAccentColor(session.currentUser.value?.accentColor);
+  },
+  { immediate: true },
+);
 
-/** Pointer x → 0..1 along the strip, or null when the element isn't measurable. */
-function seekRatio(e: PointerEvent): number | null {
-  const el = seekBarRef.value;
-  if (!el) return null;
-  const rect = el.getBoundingClientRect();
-  if (rect.width <= 0) return null;
-  return Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-}
+// Close mobile sheet on navigation
+watch(
+  () => route.fullPath,
+  () => {
+    playerStore.mobileSheetOpen = false;
+  },
+);
 
-/** Duration guard: live streams report 0/undefined and ratio*0 would seek to 0,
- *  while a missing duration would produce NaN — which the API rejects with 400. */
-function seekableDuration(): number {
-  const duration = currentSong.value?.duration ?? 0;
-  return Number.isFinite(duration) && duration > 0 ? duration : 0;
-}
+// Refresh recent history when track or bot changes
+watch(
+  () => `${playerStore.activeBotId ?? ''}|${playerStore.currentSong?.id ?? ''}`,
+  () => {
+    if (session.isAuthenticated.value && playerStore.activeBotId) {
+      void playerStore.fetchRecentHistory(playerStore.activeBotId);
+    }
+  },
+);
 
-// Drives the `no-seek` class as well as the gesture guard, so a bar that cannot
-// be seeked also gives `touch-action` back to the page — otherwise the strip
-// would be a 12px band that neither seeks nor scrolls.
-const canSeek = computed(() => canTransport.value && seekableDuration() > 0);
+// Global drag-and-drop local audio upload
+const globalDragging = ref(false);
+let dragDepth = 0;
 
-function endSeekGesture() {
-  const el = seekBarRef.value;
-  if (el && seekPointerId !== null && el.hasPointerCapture?.(seekPointerId)) {
-    el.releasePointerCapture(seekPointerId);
-  }
-  seekPointerId = null;
-  seekEndedAt = Date.now();
-}
-
-function onSeekDown(e: PointerEvent) {
-  // Seeking is gated on transport, like the desktop player's `no-seek` state:
-  // without it the bar stays purely visual and taps fall through to the row.
-  if (!canSeek.value) return;
-  // One gesture at a time: a second finger landing on the strip would otherwise
-  // steal seekPointerId, leaving the first pointer captured forever and
-  // committing whichever finger happened to lift first.
-  if (seekPointerId !== null) return;
-  const ratio = seekRatio(e);
-  if (ratio === null) return;
-  // Never let the row's router.push('/lyrics') fire while the user is seeking.
-  e.stopPropagation();
-  e.preventDefault(); // suppress text selection / compat mouse events during the drag
-  seekPointerId = e.pointerId;
-  seekSongId = currentSong.value?.id ?? null;
-  seekGeneration += 1;
-  seekBarRef.value?.setPointerCapture?.(e.pointerId);
-  seeking.value = true;
-  seekPct.value = ratio * 100;
-}
-
-function onSeekMove(e: PointerEvent) {
-  if (!seeking.value || e.pointerId !== seekPointerId) return;
-  const ratio = seekRatio(e);
-  if (ratio === null) return;
-  e.stopPropagation();
-  seekPct.value = ratio * 100;
-}
-
-async function onSeekUp(e: PointerEvent) {
-  if (!seeking.value || e.pointerId !== seekPointerId) return;
-  e.stopPropagation();
-  // A tap never moves, so pointerup is also the commit point for tap-to-seek.
-  const ratio = seekRatio(e) ?? seekPct.value / 100;
-  seekPct.value = ratio * 100;
-  const duration = seekableDuration();
-  const generation = seekGeneration;
-  // If the track advanced while the finger was down, the ratio belongs to a
-  // song that is no longer playing — drop the seek rather than applying it to
-  // whatever started next.
-  const sameSong = currentSong.value?.id === seekSongId;
-  endSeekGesture(); // must run synchronously, before the awaited POST
-  try {
-    if (duration > 0 && sameSong) await playerStore.seek(ratio * duration);
-  } catch {
-    // Seek rejected (403/400/offline) — fall back to the server clock below.
-  } finally {
-    // Release the local override only once seek() has resolved. store.seek()
-    // moves its timing anchor to the requested position in the same tick, so
-    // liveElapsed() already reports the new spot and the bar simply carries on
-    // from where the finger left it. Releasing at pointerup instead would show
-    // the *old* position for one round-trip and then jump a second time.
-    // (_syncAfterAction re-polls 500ms later, but that only nudges the bar by
-    // the network delta — not worth freezing the clock for.)
-    if (generation === seekGeneration) seeking.value = false;
-  }
-}
-
-function onSeekCancel(e: PointerEvent) {
-  if (e.pointerId !== seekPointerId) return;
-  // Gesture stolen (system gesture, call, …): abandon without seeking and hand
-  // the bar straight back to the clock.
-  endSeekGesture();
-  seeking.value = false;
-}
-
-// The whole mini player lives inside `v-if="currentSong"`, so when playback
-// stops mid-drag the strip is destroyed and no pointerup/pointercancel can ever
-// reach it — element removal is not a pointercancel trigger. Without this the
-// `seeking` override would stay true and the progress bar would sit frozen for
-// the rest of the session. Bumping the generation also neuters the finally of
-// any seek still in flight.
-watch(currentSong, () => {
-  if (!seeking.value) return;
-  seekGeneration += 1;
-  seekPointerId = null;
-  seekSongId = null;
-  seeking.value = false;
+const canGlobalUpload = computed(() => {
+  if (!playerStore.enabledProviders.includes('local')) return false;
+  return session.isGuest.value
+    ? session.guestCan('uploadLocalAudio')
+    : session.can('player.queue');
 });
 
-function onPlayerRowClick() {
-  // Both a tap and a drag on the strip emit a trailing `click`, which would
-  // otherwise navigate to /lyrics the moment the user finishes seeking. A
-  // `@click.stop` on the strip is not enough: after a drag the click's target is
-  // the nearest common ancestor of the pointerdown/pointerup hit-tests, i.e.
-  // `.m-player` itself once the finger has left the 12px strip. So the row
-  // swallows any click arriving right after a seek gesture. A timestamp rather
-  // than a flag, so a gesture that produces no click at all (preventDefault,
-  // pointercancel) can't leave the row permanently unclickable — and so an inert
-  // strip (no transport permission, unknown duration) still falls through here
-  // and navigates, exactly as it did before.
-  if (Date.now() - seekEndedAt < 400) return;
-  router.push('/lyrics');
+function hasFiles(e: DragEvent): boolean {
+  return Boolean(e.dataTransfer?.types?.includes('Files'));
 }
 
-function toggleMobileVolume() {
-  mobileVolumeOpen.value = !mobileVolumeOpen.value;
-  if (mobileVolumeOpen.value) mobileQueueOpen.value = false;
+function onWindowDragEnter(e: DragEvent) {
+  if (!canGlobalUpload.value || !hasFiles(e)) return;
+  dragDepth += 1;
+  globalDragging.value = true;
 }
 
-function toggleMobileQueue() {
-  mobileQueueOpen.value = !mobileQueueOpen.value;
-  if (mobileQueueOpen.value) mobileVolumeOpen.value = false;
+function onWindowDragOver(e: DragEvent) {
+  if (!canGlobalUpload.value || !hasFiles(e)) return;
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
 }
 
-function cycleMobileMode() {
-  const currentIndex = mobileModeOrder.indexOf(mobileMode.value);
-  const nextMode = mobileModeOrder[(currentIndex + 1) % mobileModeOrder.length] ?? mobileModeOrder[0];
-  mobileVolumeOpen.value = false;
-  mobileQueueOpen.value = false;
-  playerStore.setMode(nextMode);
+function onWindowDragLeave(e: DragEvent) {
+  if (!hasFiles(e)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) globalDragging.value = false;
+}
+
+async function onWindowDrop(e: DragEvent) {
+  dragDepth = 0;
+  globalDragging.value = false;
+  if (!canGlobalUpload.value) return;
+  // Let Search view's dedicated dropzone handle drops when already on /search
+  if (route.name === 'search') return;
+  const files = Array.from(e.dataTransfer?.files ?? []).filter(
+    (f) =>
+      f.type.startsWith('audio/') ||
+      f.type.startsWith('video/') ||
+      /\.(mp3|flac|wav|m4a|aac|ogg|opus|webm|wma|alac|aiff|ape|mp4|mov|avi|mkv|flv|wmv|m4v|mpg|mpeg|3gp|ts|m2ts|ogv)$/i.test(
+        f.name,
+      ),
+  );
+  if (files.length === 0) return;
+
+  playerStore.notify(`Uploading ${files.length} file${files.length === 1 ? '' : 's'}...`, 'info');
+  const uploaded: Song[] = [];
+  for (const file of files) {
+    try {
+      const res = await axios.post('/api/music/local/upload', file, {
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-Filename': encodeURIComponent(file.name),
+        },
+        maxBodyLength: Infinity,
+      });
+      if (res.data?.song) uploaded.push(res.data.song as Song);
+    } catch (err: any) {
+      playerStore.notify(err?.response?.data?.error || `Failed to upload ${file.name}`, 'error');
+    }
+  }
+  if (uploaded.length > 0) {
+    playerStore.notify(
+      `Uploaded ${uploaded.length} local track${uploaded.length === 1 ? '' : 's'}`,
+      'info',
+    );
+  }
+}
+
+// Global keyboard shortcuts
+function isEditableTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+function onKeyDown(e: KeyboardEvent) {
+  if (isChromeFree.value) return;
+
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    window.dispatchEvent(new CustomEvent('tsmb:focus-omnibar'));
+    return;
+  }
+
+  if (e.key === 'Escape' && playerStore.mobileSheetOpen) {
+    playerStore.mobileSheetOpen = false;
+    return;
+  }
+
+  if (isEditableTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+
+  if (e.key === '/') {
+    e.preventDefault();
+    window.dispatchEvent(new CustomEvent('tsmb:focus-omnibar'));
+  } else if (e.key === ' ') {
+    const canTransport =
+      playerStore.canUsePlayback('player.control') || session.guestCan('transport');
+    if (canTransport && playerStore.activeBot?.connected) {
+      e.preventDefault();
+      if (playerStore.isPlaying) {
+        void playerStore.pause();
+      } else if (!playerStore.currentSong && playerStore.queue.length > 0 && playerStore.canUsePlayback('player.control')) {
+        void playerStore.playAtIndex(0);
+      } else if (playerStore.currentSong) {
+        void playerStore.resume();
+      }
+    }
+  } else if (e.key.toLowerCase() === 'q') {
+    e.preventDefault();
+    playerStore.openRailTab('queue');
+  } else if (e.key.toLowerCase() === 'l') {
+    e.preventDefault();
+    playerStore.openRailTab('lyrics');
+  }
 }
 
 let stopThemeSync: (() => void) | undefined;
+let syncTimer: ReturnType<typeof setInterval> | null = null;
 let hydrationSeq = 0;
 
 async function hydrateForAuthenticatedSession() {
@@ -342,6 +331,7 @@ async function hydrateForAuthenticatedSession() {
   connect();
   if (!session.isGuest.value) {
     void playerStore.fetchFavorites();
+    void playerStore.fetchFavoriteTracks();
     void playerStore.fetchBotSettings();
   }
   void playerStore.fetchProviders();
@@ -356,6 +346,7 @@ async function hydrateForAuthenticatedSession() {
   playerStore.applyScopeFromQuery(qBot);
   if (playerStore.activeBotId) {
     void playerStore.fetchQueueForBot(playerStore.activeBotId);
+    void playerStore.fetchRecentHistory(playerStore.activeBotId);
   }
 }
 
@@ -378,264 +369,263 @@ watch(
 onMounted(() => {
   stopThemeSync = playerStore.loadTheme();
   syncTimer = setInterval(() => playerStore.syncElapsed(), 3000);
-  mobileRaf = requestAnimationFrame(updateMobileProgress);
+  window.addEventListener('keydown', onKeyDown);
 });
 
 onUnmounted(() => {
   stopThemeSync?.();
   disconnect();
   if (syncTimer) clearInterval(syncTimer);
-  if (mobileRaf !== null) cancelAnimationFrame(mobileRaf);
+  window.removeEventListener('keydown', onKeyDown);
 });
 </script>
 
 <style lang="scss">
 .app {
+  height: 100%;
   min-height: 100vh;
-  background: var(--bg-primary);
+  background: var(--bg-canvas);
   color: var(--text-primary);
 }
 
-.main-content {
-  padding: 80px 10vw 80px;
+.shell {
+  display: grid;
+  grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--queue-w);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--player-h);
+  grid-template-areas:
+    'rail topbar queue'
+    'rail stage  queue'
+    'player player player';
+  height: 100vh;
+  height: 100dvh;
+  width: 100%;
+  overflow: hidden;
+  background: var(--bg-canvas);
+  transition:
+    background-color var(--dur-med) var(--ease-out),
+    color var(--dur-med) var(--ease-out);
+}
 
-  @media (max-width: 1336px) {
-    padding: 80px 5vw 80px;
-  }
+.shell.queue-closed {
+  grid-template-columns: var(--rail-w) minmax(0, 1fr) 0px;
 
-  @media (max-width: 768px) {
-    padding: 72px 16px 200px;
+  .queue-rail {
+    opacity: 0;
+    pointer-events: none;
+    border-inline-start-color: transparent;
+    overflow: hidden;
   }
 }
 
-// Mobile mini player
-.m-player {
-  position: fixed;
-  left: 8px;
-  right: 8px;
-  bottom: 68px;
-  height: 58px;
-  padding: 8px 10px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: var(--bg-secondary);
-  border-radius: var(--radius-md);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-  z-index: 95;
-  cursor: pointer;
-
-  @media (min-width: 769px) {
-    display: none;
-  }
-}
-
-.mobile-queue {
-  display: none;
-
-  @media (max-width: 768px) {
-    display: flex;
-  }
-}
-
-.m-player-progress {
-  position: absolute;
-  top: 0;
-  left: 10px;
-  right: 10px;
-  // The visible track stays 2px, but 2px is not a touch target (#143), so the
-  // hit area is 12px and grows DOWNWARD into the mini player's own 8px top
-  // padding. It must not reach the transport buttons: they are 32px tall and
-  // centred in the 58px row's 42px content box, i.e. their top edge sits at
-  // 8 + (42 - 32) / 2 = 13px. 12px clears them by 1px. Growing upward is not an
-  // option — that is outside the player's rounded top edge.
-  height: 12px;
-  // Without this the browser claims the gesture for page scrolling partway
-  // through the drag and the pointermove stream stops.
-  touch-action: none;
-  cursor: pointer;
-  user-select: none;
-  -webkit-user-select: none;
-
-  // No transport permission → purely decorative (mirrors Player.vue's .no-seek).
-  // Handing touch-action back matters: an inert strip must not eat gestures.
-  &.no-seek {
-    touch-action: auto;
-  }
-}
-
-.m-player-progress-track {
+.stage {
+  grid-area: stage;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
+  min-height: 0;
   position: relative;
-  // Nudged down inside the 12px hit area so the drag thumb, which is centred on
-  // the track, stays within the card instead of poking out above its top edge.
-  // The 8px thumb's box is (3 + 1 - 4) = 0 to 8, i.e. exactly flush with the
-  // card. (The container is absolutely positioned, so it forms a BFC and this
-  // margin cannot collapse through it.)
-  margin-top: 3px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--border-color);
+  background: var(--bg-canvas);
 }
 
-.m-player-progress-fill {
+.stage-ambient {
   position: absolute;
   top: 0;
-  left: 0;
-  height: 100%;
-  background: var(--color-primary);
-  border-radius: 1px;
-}
-
-.m-player-progress-thumb {
-  position: absolute;
-  top: 1px;
-  width: 8px;
-  height: 8px;
-  margin-top: -4px;
-  margin-left: -4px;
-  background: var(--color-primary);
-  border-radius: var(--radius-full);
-  opacity: 0;
-  transform: scale(0);
-  transition: opacity var(--transition-fast), transform var(--transition-fast);
+  inset-inline-start: 0;
+  inset-inline-end: 0;
+  height: 280px;
   pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--stage-tint), var(--tint-alpha)) 0%,
+    rgba(var(--stage-tint), 0.04) 55%,
+    transparent 100%
+  );
+  transition: background var(--dur-med) var(--ease-out), opacity var(--dur-med) var(--ease-out);
+  opacity: 0;
+  z-index: 0;
 }
 
-.m-player-progress.dragging .m-player-progress-thumb {
+.stage.has-ambient .stage-ambient {
   opacity: 1;
-  transform: scale(1);
 }
 
-.m-player-info {
-  flex: 1;
+.stage-inner {
+  position: relative;
+  z-index: 1;
+  max-width: 1120px;
   min-width: 0;
-}
-
-.m-player-controls {
+  padding: 24px 32px 84px;
   display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 24px;
 }
 
-.m-player-name {
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.m-player-artist {
-  font-size: 11px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.m-player-btn {
-  width: 28px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  opacity: 0.85;
-  flex-shrink: 0;
-}
-
-.m-volume-popover {
-  position: absolute;
-  right: 8px;
-  bottom: calc(100% + 8px);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: min(260px, calc(100vw - 32px));
-  padding: 10px 12px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-dropdown);
-  cursor: default;
-}
-
-.m-volume-icon {
-  flex: 0 0 auto;
-  font-size: 18px;
-  color: var(--text-secondary);
-}
-
-.m-volume-slider {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 4px;
-  appearance: none;
-  background: var(--border-color);
-  border-radius: 2px;
-  outline: none;
-
-  &::-webkit-slider-thumb {
-    appearance: none;
-    width: 16px;
-    height: 16px;
-    background: var(--color-primary);
-    border-radius: 50%;
-  }
-}
-
-.m-volume-value {
-  flex: 0 0 30px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-// Mobile bottom tab bar
 .m-tabbar {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  display: none;
   height: 60px;
-  display: flex;
-  align-items: center;
-  justify-content: space-around;
   padding-bottom: env(safe-area-inset-bottom, 0);
-  background: var(--bg-navbar);
-  backdrop-filter: saturate(180%) blur(20px);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
-  border-top: 1px solid var(--border-color);
-  z-index: 100;
-
-  @media (min-width: 769px) {
-    display: none;
-  }
+  background: var(--bg-rail);
+  border-top: 1px solid var(--border-subtle);
+  z-index: 45;
+  grid-template-columns: repeat(4, 1fr);
 }
 
 .m-tab {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
-  padding: 6px 14px;
-  color: var(--text-tertiary);
-  text-decoration: none;
-  font-family: inherit;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--text-muted);
+  min-height: 44px;
 
   &.active {
-    color: var(--color-primary);
+    color: var(--text-primary);
   }
 
   .tab-icon {
-    font-size: 22px;
+    font-size: 20px;
   }
 
   .tab-label {
     font-size: 10px;
     font-weight: 500;
+  }
+}
+
+.sheet-scrim {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  z-index: 65;
+
+  &.open {
+    display: block;
+  }
+}
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  background: var(--scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  pointer-events: none;
+}
+
+.drop-box {
+  width: 100%;
+  max-width: 420px;
+  padding: 36px 24px;
+  border-radius: var(--r-xl);
+  background: var(--bg-surface);
+  border: 1.5px dashed var(--accent);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.drop-ico {
+  font-size: 36px;
+  color: var(--accent-ink);
+}
+
+.drop-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.drop-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 1180px) {
+  .shell,
+  .shell.queue-closed {
+    grid-template-columns: var(--rail-w) minmax(0, 1fr);
+    grid-template-areas:
+      'rail topbar'
+      'rail stage'
+      'player player';
+  }
+
+  .shell .queue-rail,
+  .shell.queue-closed .queue-rail {
+    position: fixed;
+    top: 0;
+    bottom: var(--player-h);
+    inset-inline-end: 0;
+    width: 320px;
+    max-width: 92vw;
+    z-index: 70;
+    box-shadow: var(--shadow-pop);
+    transform: translateX(100%);
+    visibility: hidden;
+    opacity: 1;
+    pointer-events: none;
+    border-inline-start: 1px solid var(--border-subtle);
+    transition: transform var(--dur-med) var(--ease-out), visibility var(--dur-med) var(--ease-out);
+  }
+
+  .shell.sheet-open .queue-rail,
+  .shell.queue-closed.sheet-open .queue-rail {
+    transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
+  }
+}
+
+@media (max-width: 768px) {
+  .shell,
+  .shell.queue-closed {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 56px minmax(0, 1fr) 64px 60px;
+    grid-template-areas:
+      'topbar'
+      'stage'
+      'player'
+      'tabbar';
+  }
+
+  .stage-inner {
+    padding: 16px 16px 40px;
+    gap: 20px;
+  }
+
+  .shell .queue-rail,
+  .shell.queue-closed .queue-rail {
+    top: auto;
+    bottom: 60px;
+    inset-inline-start: 0;
+    inset-inline-end: 0;
+    width: 100%;
+    max-width: 100%;
+    height: 70vh;
+    border-inline-start: 0;
+    border-top: 1px solid var(--border-default);
+    border-radius: var(--r-xl) var(--r-xl) 0 0;
+    transform: translateY(calc(100% + 60px));
+    visibility: hidden;
+  }
+
+  .shell.sheet-open .queue-rail,
+  .shell.queue-closed.sheet-open .queue-rail {
+    transform: translateY(0);
+    visibility: visible;
+  }
+
+  .m-tabbar {
+    display: grid;
+    grid-area: tabbar;
   }
 }
 </style>
