@@ -23,6 +23,14 @@ export interface PlaylistRef {
   platform: Platform;
 }
 
+export type SpotifyRefKind = "track" | "playlist" | "album" | "short";
+
+export interface SpotifyRef {
+  kind: SpotifyRefKind;
+  id: string;
+  url: string;
+}
+
 /** Drop the [URL]...[/URL] or [URL=...]...[/URL] BBCode that TeamSpeak wraps around pasted links. */
 export function stripUrlBBCode(text: string): string {
   return (text ?? "").replace(/\[\/?url(?:=[^\]]*)?\]/gi, " ");
@@ -60,6 +68,49 @@ function isSoundCloudSetUrl(parsed: URL): boolean {
   const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
   if (host !== "soundcloud.com" && host !== "m.soundcloud.com") return false;
   return /^\/[^/]+\/sets\/[^/]+/i.test(parsed.pathname);
+}
+
+/**
+ * Detect a public Spotify track, playlist, album, or short (`spotify.link`) URL
+ * (including `/intl-xx/`, `/embed/`, legacy `/user/<name>/playlist/<id>`, and TeamSpeak BBCode).
+ */
+export function parseSpotifyRef(raw: string): SpotifyRef | null {
+  const q = stripUrlBBCode(raw).trim();
+  if (!q) return null;
+
+  const found = extractHttpUrl(q);
+  if (!found) return null;
+  const { raw: url, parsed } = found;
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+
+  if (host === "open.spotify.com" || host === "play.spotify.com") {
+    const standard = /^(?:\/intl-[a-z]{2}(?:-[a-z0-9]+)?)?(?:\/embed)?\/(track|playlist|album)\/([A-Za-z0-9]{10,40})(?:\/|$)/i.exec(
+      parsed.pathname,
+    );
+    if (standard) {
+      const kind = standard[1].toLowerCase() as "track" | "playlist" | "album";
+      const id = standard[2];
+      return { kind, id, url: `https://open.spotify.com/${kind}/${id}` };
+    }
+    const legacyPlaylist = /^(?:\/intl-[a-z]{2}(?:-[a-z0-9]+)?)?\/user\/[^/]+\/playlist\/([A-Za-z0-9]{10,40})(?:\/|$)/i.exec(
+      parsed.pathname,
+    );
+    if (legacyPlaylist) {
+      const id = legacyPlaylist[1];
+      return { kind: "playlist", id, url: `https://open.spotify.com/playlist/${id}` };
+    }
+    return null;
+  }
+
+  if (host === "spotify.link" && /^\/[A-Za-z0-9._-]+/.test(parsed.pathname)) {
+    return { kind: "short", id: url, url };
+  }
+
+  return null;
+}
+
+export function isSpotifyCollectionRef(ref: SpotifyRef | null): boolean {
+  return ref !== null && (ref.kind === "playlist" || ref.kind === "album");
 }
 
 /** Extract a YouTube video ID from watch, short, music, shorts, live, or embed URLs. */
@@ -108,6 +159,9 @@ export function parseSongRef(raw: string): SongRef | null {
 
   const httpUrl = extractHttpUrl(q);
   if (httpUrl) {
+    if (parseSpotifyRef(httpUrl.raw)) {
+      return null;
+    }
     const host = httpUrl.parsed.hostname.toLowerCase().replace(/^www\./, "");
     if (isSoundCloudHost(host) && !isSoundCloudSetUrl(httpUrl.parsed)) {
       return { id: httpUrl.raw, platform: "soundcloud" };

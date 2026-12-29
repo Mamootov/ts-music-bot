@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { parseSongRef, parseSelectionIndex, parsePlaylistRef, stripUrlBBCode } from "./song-ref.js";
+import {
+  parseSongRef,
+  parseSelectionIndex,
+  parsePlaylistRef,
+  parseSpotifyRef,
+  isSpotifyCollectionRef,
+  stripUrlBBCode,
+} from "./song-ref.js";
 
 describe("stripUrlBBCode", () => {
   it("strips TeamSpeak [URL]...[/URL] and [URL=...]...[/URL] tags", () => {
@@ -123,5 +130,55 @@ describe("parsePlaylistRef", () => {
     expect(parsePlaylistRef("https://music.163.com/playlist?id=2829883282")).toBeNull();
     expect(parsePlaylistRef("https://y.qq.com/n/ryqq/playlist/8052190267")).toBeNull();
     expect(parsePlaylistRef("chill mix")).toBeNull();
+  });
+});
+
+describe("parseSpotifyRef & Spotify routing guard", () => {
+  it("parses track, playlist, album, localized /intl-*/, embed, legacy /user/.../playlist, short spotify.link, and BBCode URLs", () => {
+    expect(parseSpotifyRef("https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b")).toMatchObject({
+      kind: "track",
+      id: "0VjIjW4GlUZAMYd2vXMi3b",
+    });
+    expect(parseSpotifyRef("[URL]https://open.spotify.com/intl-en/track/0VjIjW4GlUZAMYd2vXMi3b?si=abc[/URL]")).toMatchObject({
+      kind: "track",
+      id: "0VjIjW4GlUZAMYd2vXMi3b",
+    });
+    expect(parseSpotifyRef("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M")).toMatchObject({
+      kind: "playlist",
+      id: "37i9dQZF1DXcBWIGoYBM5M",
+    });
+    expect(parseSpotifyRef("https://open.spotify.com/intl-fa/playlist/37i9dQZF1DXcBWIGoYBM5M")).toMatchObject({
+      kind: "playlist",
+      id: "37i9dQZF1DXcBWIGoYBM5M",
+    });
+    expect(parseSpotifyRef("https://open.spotify.com/user/spotify/playlist/37i9dQZF1DXcBWIGoYBM5M")).toMatchObject({
+      kind: "playlist",
+      id: "37i9dQZF1DXcBWIGoYBM5M",
+    });
+    expect(parseSpotifyRef("https://open.spotify.com/embed/album/4yP0hdKOZPNshxUOjY0cZj")).toMatchObject({
+      kind: "album",
+      id: "4yP0hdKOZPNshxUOjY0cZj",
+    });
+    expect(parseSpotifyRef("https://play.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b")).toMatchObject({
+      kind: "track",
+      id: "0VjIjW4GlUZAMYd2vXMi3b",
+    });
+    expect(parseSpotifyRef("[URL]https://spotify.link/abcDEF123[/URL]")).toMatchObject({
+      kind: "short",
+      id: "https://spotify.link/abcDEF123",
+      url: "https://spotify.link/abcDEF123",
+    });
+
+    expect(isSpotifyCollectionRef(parseSpotifyRef("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"))).toBe(true);
+    expect(isSpotifyCollectionRef(parseSpotifyRef("https://open.spotify.com/album/4yP0hdKOZPNshxUOjY0cZj"))).toBe(true);
+    expect(isSpotifyCollectionRef(parseSpotifyRef("https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b"))).toBe(false);
+    expect(isSpotifyCollectionRef(parseSpotifyRef("https://spotify.link/abcDEF123"))).toBe(false);
+  });
+
+  it("prevents Spotify URLs from falling through to StreamProvider in parseSongRef", () => {
+    expect(parseSongRef("https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b")).toBeNull();
+    expect(parseSongRef("https://open.spotify.com/intl-en/playlist/37i9dQZF1DXcBWIGoYBM5M")).toBeNull();
+    expect(parseSongRef("https://open.spotify.com/album/4yP0hdKOZPNshxUOjY0cZj")).toBeNull();
+    expect(parseSongRef("[URL]https://spotify.link/abcDEF123[/URL]")).toBeNull();
   });
 });
