@@ -5,14 +5,20 @@ import { queueRequesterKey, withQueueRequester, type QueuedSong } from "../../au
 import type { BotManager } from "../../bot/manager.js";
 import type { BotDatabase } from "../../data/database.js";
 import { isProviderEnabled, type BotConfig } from "../../data/config.js";
-import type { MusicProvider, Song, ArtistSongPage, PlayFailure } from "../../music/provider.js";
+import { SongUrlUnavailable, type MusicProvider, type Song, type ArtistSongPage, type PlayFailure } from "../../music/provider.js";
 import { musicRequestError } from "../../music/request-error.js";
 import { jellyfinQueueSong } from "../../music/jellyfin.js";
 import { subsonicQueueSong } from "../../music/subsonic.js";
+import type { SpotifyBridge } from "../../music/spotify-bridge.js";
 import { GUEST_USERNAME } from "../../data/users.js";
 import type { Logger } from "../../logger.js";
 import { parseCommand, type ParsedCommand } from "../../bot/commands.js";
-import { parsePurePlaylistRef, parseSongRef } from "../../bot/song-ref.js";
+import {
+  isSpotifyCollectionRef,
+  parsePurePlaylistRef,
+  parseSongRef,
+  parseSpotifyRef,
+} from "../../bot/song-ref.js";
 import { requireBotAccess } from "../middleware/requirePermission.js";
 import { authorize } from "../middleware/authorize.js";
 
@@ -51,6 +57,7 @@ export function createPlayerRouter(
   logger: Logger,
   database?: BotDatabase,
   config?: Partial<Pick<BotConfig, "enabledProviders" | "localAudioEnabled">>,
+  spotifyBridge?: SpotifyBridge,
 ): Router {
   const router = Router();
   const queueSong = (song: Song) => {
@@ -151,7 +158,13 @@ export function createPlayerRouter(
       : bot.getPlayer().getState() === "idle";
 
   const isCommandFailureReply = (reply: string): boolean =>
-    /^(?:Cannot play|Unsupported URL|Proxy connection failed|Could not reach|No song found|No results found|No playlists found|No albums found|Failed to|Playlist is empty|Playlist URLs cannot|Bot is not connected|yt-dlp is not installed|Source |Local audio|Usage:|Invalid |Error:)/i.test(reply);
+    /^(?:Cannot play|Unsupported URL|Proxy connection failed|Could not reach|Could not resolve|No song found|No results found|No playlists found|No albums found|Failed to|Playlist is empty|Playlist URLs cannot|Playlist\/album URLs cannot|Bot is not connected|yt-dlp is not installed|Source |Local audio|Spotify |This track is DRM-protected|Usage:|Invalid |Error:)/i.test(reply);
+
+  const isSpotifyPlaybackAvailable = (): boolean => {
+    if (config?.enabledProviders === undefined) return true;
+    const cfg = { enabledProviders: config.enabledProviders, localAudioEnabled: config.localAudioEnabled ?? true } as BotConfig;
+    return isProviderEnabled(cfg, "youtube") || isProviderEnabled(cfg, "soundcloud");
+  };
 
   function rejectDisabledSource(res: Response, bot: BotInstance, platform: unknown): boolean {
     if (platform === "local" && typeof bot.isLocalAudioEnabled === "function" && !bot.isLocalAudioEnabled()) {
@@ -204,7 +217,9 @@ export function createPlayerRouter(
     if (enqueue) {
       return authorize({ roomPlayback: true, capability: "player.queue", guestFlag: "addToQueue" })(req, res, next);
     }
-    const isPlaylist = Boolean(rawUrl && parsePurePlaylistRef(rawUrl));
+    const isPlaylist = Boolean(
+      rawUrl && (parsePurePlaylistRef(rawUrl) || isSpotifyCollectionRef(parseSpotifyRef(rawUrl))),
+    );
     return authorize({
       roomPlayback: true,
       capability: "player.control",
@@ -221,6 +236,43 @@ export function createPlayerRouter(
         res.status(400).json({ error: "url is required" });
         return;
       }
+      const spotifyRef = parseSpotifyRef(rawUrl);
+      if (spotifyRef) {
+        if (!isSpotifyPlaybackAvailable()) {
+          res.status(403).json({
+            error: "Spotify links require YouTube or SoundCloud to be enabled in settings.",
+          });
+          return;
+        }
+        const bridge = spotifyBridge ?? (typeof bot.getSpotifyBridge === "function" ? bot.getSpotifyBridge() : undefined);
+        let effectiveSpotifyRef = spotifyRef;
+        if (
+          spotifyRef.kind === "short" &&
+          !enqueue &&
+          req.user?.role === "guest" &&
+          !req.user.guest?.playCollection &&
+          bridge
+        ) {
+          effectiveSpotifyRef = await bridge.expandShortUrl(spotifyRef.url);
+          if (isSpotifyCollectionRef(effectiveSpotifyRef)) {
+            res.status(403).json({ error: "forbidden" });
+            return;
+          }
+        }
+        if (typeof bot.isConnected === "function" && !bot.isConnected()) {
+          res.json({ ok: false, message: "Bot is not connected to TeamSpeak." });
+          return;
+        }
+        const cmd = isSpotifyCollectionRef(effectiveSpotifyRef)
+          ? buildCommand("playlist", rawUrl, undefined, enqueue ? ["a"] : [])
+          : buildCommand(enqueue ? "add" : "play", rawUrl);
+        const response = await bot.executeCommand(cmd, undefined, requesterName(req), requesterKey(req));
+        const reply = typeof response === "string" ? response : "";
+        const failed = !reply || isCommandFailureReply(reply);
+        res.json({ ok: !failed, message: reply });
+        return;
+      }
+
       const playlistRef = parsePurePlaylistRef(rawUrl);
       const songRef = playlistRef ? null : parseSongRef(rawUrl);
       if (!playlistRef && (!songRef || !songRef.platform)) {
@@ -245,6 +297,10 @@ export function createPlayerRouter(
       const failed = !reply || isCommandFailureReply(reply);
       res.json({ ok: !failed, message: reply });
     } catch (err) {
+      if (err instanceof SongUrlUnavailable) {
+        res.json({ ok: false, message: err.failure.message });
+        return;
+      }
       const message = musicRequestError(err).message;
       if (/Bot is not connected/i.test(message)) {
         res.json({ ok: false, message });

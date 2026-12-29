@@ -20,6 +20,7 @@ import type { PermissionStore } from "../data/permissions.js";
 import { ManagedVoiceClientRegistry } from "./managed-voice-clients.js";
 import { formatConnectionError } from "./connection-errors.js";
 import type { ProxyRuntime } from "../net/proxy.js";
+import type { SpotifyBridge } from "../music/spotify-bridge.js";
 
 /**
  * Run bot.connect() with a hard deadline. If the handshake hangs (e.g. the
@@ -101,6 +102,7 @@ export interface BotManagerOptions {
   permissions: PermissionStore;
   configPath: string;
   proxyRuntime?: ProxyRuntime;
+  spotifyBridge?: SpotifyBridge;
 }
 
 export class BotManager extends EventEmitter {
@@ -119,6 +121,7 @@ export class BotManager extends EventEmitter {
   private permissions: PermissionStore;
   private configPath: string;
   private proxyRuntime?: ProxyRuntime;
+  private spotifyBridge?: SpotifyBridge;
 
   constructor(options: BotManagerOptions) {
     super();
@@ -141,6 +144,7 @@ export class BotManager extends EventEmitter {
     this.permissions = options.permissions;
     this.configPath = options.configPath;
     this.proxyRuntime = options.proxyRuntime;
+    this.spotifyBridge = options.spotifyBridge;
   }
 
   private buildBotInstance(
@@ -168,6 +172,7 @@ export class BotManager extends EventEmitter {
       allowedGroups: normalizeAllowedGroups(allowedGroups),
       allowedUsers: normalizeAllowedUsers(allowedUsers),
       proxyRuntime: this.proxyRuntime,
+      spotifyBridge: this.spotifyBridge,
     });
   }
 

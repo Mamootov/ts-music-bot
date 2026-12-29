@@ -6,7 +6,8 @@ import type { Logger } from "../../logger.js";
 import { isProviderEnabled, defaultPlatform, saveConfig, type BotConfig } from "../../data/config.js";
 import { getFfmpegStatus } from "../../audio/player.js";
 import type { YtDlpRunner } from "../../music/ytdlp.js";
-import { parsePurePlaylistRef, parseSongRef } from "../../bot/song-ref.js";
+import { parsePurePlaylistRef, parseSongRef, parseSpotifyRef } from "../../bot/song-ref.js";
+import { SpotifyBridge, spotifyTrackToSong } from "../../music/spotify-bridge.js";
 import { requirePermission } from "../middleware/requirePermission.js";
 import { requireNotGuest } from "../middleware/requireNotGuest.js";
 import { authorize } from "../middleware/authorize.js";
@@ -89,6 +90,7 @@ export interface MusicRouterOptions {
   localProvider?: MusicProvider;
   jellyfinProvider?: MusicProvider;
   subsonicProvider?: MusicProvider & Pick<SubsonicProvider, "getCover" | "getLatestAlbums">;
+  spotifyBridge?: SpotifyBridge;
   ytDlpRunner?: Pick<YtDlpRunner, "getStatus">;
   unifiedSearchTimeoutMs?: number;
   logger: Logger;
@@ -104,6 +106,7 @@ export function createMusicRouter(options: MusicRouterOptions): Router {
     localProvider,
     jellyfinProvider,
     subsonicProvider,
+    spotifyBridge,
     ytDlpRunner,
     unifiedSearchTimeoutMs,
     logger,
@@ -222,6 +225,44 @@ export function createMusicRouter(options: MusicRouterOptions): Router {
     const rawUrl = typeof req.body?.url === "string" ? req.body.url.trim() : "";
     if (!rawUrl) {
       res.status(400).json({ error: "url is required" });
+      return;
+    }
+
+    const spotifyRef = parseSpotifyRef(rawUrl);
+    if (spotifyRef) {
+      const playbackPlatform = !config || isProviderEnabled(config, "youtube")
+        ? "youtube"
+        : soundcloudProvider && isProviderEnabled(config, "soundcloud")
+          ? "soundcloud"
+          : null;
+      if (!playbackPlatform) {
+        res.status(403).json({
+          error: "Spotify links require YouTube or SoundCloud to be enabled in settings.",
+        });
+        return;
+      }
+      const bridge = spotifyBridge ?? new SpotifyBridge();
+      try {
+        const resolved = await bridge.resolve(spotifyRef);
+        const songs = resolved.tracks.map((track) => spotifyTrackToSong(track, playbackPlatform));
+        res.json({
+          platform: playbackPlatform,
+          isPlaylist: resolved.kind !== "track",
+          song: songs[0],
+          songs,
+        });
+      } catch (err) {
+        if (err instanceof SongUrlUnavailable) {
+          const status = err.failure.code === "not_found"
+            ? 404
+            : err.failure.code === "unsupported_url"
+              ? 400
+              : 502;
+          res.status(status).json({ error: err.failure.message, code: err.failure.code });
+          return;
+        }
+        res.status(500).json({ error: musicRequestError(err).message });
+      }
       return;
     }
 

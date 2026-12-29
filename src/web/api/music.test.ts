@@ -7,7 +7,7 @@ import { AxiosError } from "axios";
 import { existsSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MusicProvider, SearchResult } from "../../music/provider.js";
+import { SongUrlUnavailable, type MusicProvider, type SearchResult } from "../../music/provider.js";
 import { SubsonicProvider } from "../../music/subsonic.js";
 import { getDefaultConfig, loadConfig, type BotConfig } from "../../data/config.js";
 import { createDatabase, type BotDatabase } from "../../data/database.js";
@@ -844,5 +844,78 @@ describe("music router POST /resolve-url and GET /local/list (T054)", () => {
 
     await request(app).get("/api/music/jellyfin/cover").expect(400);
     await request(app).get("/api/music/jellyfin/cover?itemId=missing").expect(404);
+  });
+
+  it("POST /api/music/resolve-url resolves Spotify tracks and playlists via spotifyBridge and maps disabled/error cases", async () => {
+    const config = getDefaultConfig();
+    const spotifyBridge = {
+      resolve: vi.fn(async (ref: any) => {
+        if (ref.id === "missing123456") {
+          throw new SongUrlUnavailable({
+            platform: "stream",
+            songId: ref.url,
+            code: "not_found",
+            message: "Spotify track, playlist, or album is private, unavailable, or not found.",
+          });
+        }
+        return ref.kind === "playlist"
+          ? {
+              kind: "playlist",
+              id: ref.id,
+              name: "My List",
+              coverUrl: "",
+              tracks: [
+                { id: "t1", uri: "spotify:track:t1", title: "One", artist: "A", album: "My List", duration: 100, coverUrl: "" },
+                { id: "t2", uri: "spotify:track:t2", title: "Two", artist: "B", album: "My List", duration: 120, coverUrl: "" },
+              ],
+            }
+          : {
+              kind: "track",
+              id: ref.id,
+              name: "Single",
+              coverUrl: "",
+              tracks: [
+                { id: ref.id, uri: `spotify:track:${ref.id}`, title: "Single", artist: "Artist", album: "Spotify", duration: 180, coverUrl: "" },
+              ],
+            };
+      }),
+    };
+    const app = express();
+    app.use(express.json());
+    app.use(
+      "/api/music",
+      createMusicRouter({
+        youtubeProvider: fakeProvider("youtube"),
+        soundcloudProvider: fakeProvider("soundcloud"),
+        spotifyBridge: spotifyBridge as any,
+        logger: pino({ level: "silent" }),
+        config,
+      }),
+    );
+
+    const trackRes = await request(app)
+      .post("/api/music/resolve-url")
+      .send({ url: "https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b" })
+      .expect(200);
+    expect(trackRes.body).toMatchObject({ platform: "youtube", isPlaylist: false });
+    expect(trackRes.body.song.id).toBe("spotify:track:0VjIjW4GlUZAMYd2vXMi3b");
+
+    const plRes = await request(app)
+      .post("/api/music/resolve-url")
+      .send({ url: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M" })
+      .expect(200);
+    expect(plRes.body).toMatchObject({ platform: "youtube", isPlaylist: true });
+    expect(plRes.body.songs).toHaveLength(2);
+
+    await request(app)
+      .post("/api/music/resolve-url")
+      .send({ url: "https://open.spotify.com/track/missing123456" })
+      .expect(404);
+
+    config.enabledProviders = ["stream"];
+    await request(app)
+      .post("/api/music/resolve-url")
+      .send({ url: "https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b" })
+      .expect(403);
   });
 });

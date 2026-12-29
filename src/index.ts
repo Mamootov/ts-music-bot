@@ -8,6 +8,7 @@ import { YtDlpRunner } from "./music/ytdlp.js";
 import { ProxyRuntime } from "./net/proxy.js";
 import { YouTubeProvider } from "./music/youtube.js";
 import { SoundCloudProvider } from "./music/soundcloud.js";
+import { SpotifyBridge } from "./music/spotify-bridge.js";
 import { StreamProvider } from "./music/stream.js";
 import { LocalMusicProvider } from "./music/local.js";
 import { JellyfinProvider } from "./music/jellyfin.js";
@@ -63,7 +64,8 @@ async function main() {
   }
 
   const youtubeProvider = new YouTubeProvider(ytDlpRunner);
-  const soundcloudProvider = new SoundCloudProvider(ytDlpRunner);
+  const soundcloudProvider = new SoundCloudProvider(ytDlpRunner, proxyRuntime);
+  const spotifyBridge = new SpotifyBridge(proxyRuntime);
   const streamProvider = new StreamProvider(ytDlpRunner, proxyRuntime);
   const localProvider = new LocalMusicProvider(LOCAL_AUDIO_DIR);
   const cookieStore = createCookieStore(COOKIE_DIR);
@@ -95,6 +97,7 @@ async function main() {
     permissions,
     configPath: CONFIG_PATH,
     proxyRuntime,
+    spotifyBridge,
   });
   await botManager.loadSavedBots();
 
@@ -111,6 +114,7 @@ async function main() {
     subsonicProvider,
     ytDlpRunner,
     proxyRuntime,
+    spotifyBridge,
     database: db,
     avatarStore,
     config,

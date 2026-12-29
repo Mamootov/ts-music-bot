@@ -7,7 +7,8 @@ import { AudioPlayer } from "../audio/player.js";
 import { createDatabase, SHARED_QUEUE_OWNER } from "../data/database.js";
 import { parseCommand } from "./commands.js";
 import type { TS3TextMessage } from "../ts-protocol/client.js";
-import type { MusicProvider, PlayFailure } from "../music/provider.js";
+import { SongUrlUnavailable, type MusicProvider, type PlayFailure } from "../music/provider.js";
+import { SpotifyBridge } from "../music/spotify-bridge.js";
 import type { BotDatabase } from "../data/database.js";
 import type { AvatarStore } from "../data/avatars.js";
 import type { BotConfig } from "../data/config.js";
@@ -2170,5 +2171,405 @@ describe("BotInstance Low / Edge Case fixes (#27, #28, #34)", () => {
     expect(stopSpy).toHaveBeenCalledWith(false);
     expect(playNextSpy).not.toHaveBeenCalled();
     expect(queue.getCurrentIndex()).toBe(-1);
+  });
+});
+
+describe("SoundCloud DRM fallback to YouTube", () => {
+  it("resolves DRM-protected SoundCloud track via YouTube, repairs Unknown flat-playlist metadata via oEmbed, and tracks resolvedSource", async () => {
+    const queue = new PlayQueue();
+    const song: QueuedSong = {
+      id: "https://soundcloud.com/theweeknd/blinding-lights",
+      name: "Unknown",
+      artist: "SoundCloud",
+      album: "SoundCloud",
+      duration: 0,
+      coverUrl: "",
+      platform: "soundcloud",
+    };
+    queue.add(song);
+    queue.playAt(0);
+
+    const scGetSongUrl = vi.fn(async () => {
+      throw new SongUrlUnavailable({
+        platform: "soundcloud",
+        songId: song.id,
+        code: "drm_protected",
+        message: "This track is DRM-protected.",
+      });
+    });
+    const scResolveMeta = vi.fn(async () => ({
+      title: "Blinding Lights",
+      artist: "The Weeknd",
+      coverUrl: "https://i1.sndcdn.com/blinding.jpg",
+    }));
+    const ytSearch = vi.fn(async () => ({
+      songs: [
+        {
+          id: "liveVid",
+          name: "Blinding Lights (Live)",
+          artist: "The Weeknd",
+          album: "YouTube",
+          duration: 240,
+          coverUrl: "",
+          platform: "youtube" as const,
+        },
+        {
+          id: "studioVid",
+          name: "Blinding Lights",
+          artist: "The Weeknd - Topic",
+          album: "YouTube",
+          duration: 201,
+          coverUrl: "https://i.ytimg.com/studio.jpg",
+          platform: "youtube" as const,
+        },
+      ],
+      playlists: [],
+      albums: [],
+    }));
+    const ytGetSongUrl = vi.fn(async (id: string) => ({ url: `https://yt.test/${id}.m4a` }));
+
+    const playSpy = vi.fn();
+    const scProvider: any = {
+      platform: "soundcloud",
+      getSongUrl: scGetSongUrl,
+      resolvePublicMetadata: scResolveMeta,
+    };
+    const ytProvider: any = {
+      platform: "youtube",
+      search: ytSearch,
+      getSongUrl: ytGetSongUrl,
+    };
+
+    const ctx: any = {
+      id: "bot-drm",
+      connected: true,
+      lifecycleGeneration: 1,
+      subsonicSession: 0,
+      pendingPlaybackResolves: 0,
+      config: { playUrlRetries: 3, enabledProviders: ["youtube", "soundcloud"], localAudioEnabled: true },
+      queue,
+      player: { getState: () => "playing", play: playSpy, resetFailures: vi.fn() },
+      voteSkipUsers: new Set(),
+      database: { addPlayHistory: vi.fn() },
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      emit: vi.fn(),
+      syncProfileToSong: vi.fn(async () => {}),
+      isLocalAudioEnabled: () => true,
+      soundcloudProvider: scProvider,
+      youtubeProvider: ytProvider,
+      playResolvedStream: (BotInstance.prototype as any).playResolvedStream,
+      resolveStreamWithProvider: (BotInstance.prototype as any).resolveStreamWithProvider,
+      resolveSoundCloudDrmFallback: (BotInstance.prototype as any).resolveSoundCloudDrmFallback,
+      isPlaceholderTitle: (BotInstance.prototype as any).isPlaceholderTitle,
+      isPlaceholderArtist: (BotInstance.prototype as any).isPlaceholderArtist,
+      getProviderFor: (p: string) => (p === "soundcloud" ? scProvider : ytProvider),
+    };
+
+    const onFailure = vi.fn();
+    const ok = await BotInstance.prototype.resolveAndPlay.call(ctx, song, onFailure);
+    expect(ok).toBe(true);
+    expect(onFailure).not.toHaveBeenCalled();
+    // Deterministic drm_protected failure stopped after 1 attempt (0 retries!)
+    expect(scGetSongUrl).toHaveBeenCalledTimes(1);
+    expect(scResolveMeta).toHaveBeenCalledWith(song.id);
+    expect(ytSearch).toHaveBeenCalledWith("The Weeknd - Blinding Lights", 5);
+    expect(ytGetSongUrl).toHaveBeenCalledWith("studioVid", undefined);
+    expect(playSpy).toHaveBeenCalledWith("https://yt.test/studioVid.m4a", 0, 201);
+    expect(song.name).toBe("Blinding Lights");
+    expect(song.artist).toBe("The Weeknd");
+    expect(song.coverUrl).toBe("https://i1.sndcdn.com/blinding.jpg");
+    expect(song.duration).toBe(201);
+    expect(ctx.currentStream?.resolvedSource).toEqual({ platform: "youtube", id: "studioVid" });
+  });
+
+  it("falls back to URL slug via resolveSoundCloudPublicMetadata when oEmbed returns 404, and fails cleanly with drm_protected if YouTube is disabled or finds no match", async () => {
+    const queue = new PlayQueue();
+    const song: QueuedSong = {
+      id: "https://soundcloud.com/kanyewest/heartless",
+      name: "Unknown",
+      artist: "SoundCloud",
+      album: "SoundCloud",
+      duration: 0,
+      coverUrl: "",
+      platform: "soundcloud",
+    };
+    queue.add(song);
+    queue.playAt(0);
+
+    const drmErr = new SongUrlUnavailable({
+      platform: "soundcloud",
+      songId: song.id,
+      code: "drm_protected",
+      message: "This track is DRM-protected.",
+    });
+    const fetchWithProxy = vi.fn(async () => new Response("Not Found", { status: 404 }));
+    const scProvider: any = { platform: "soundcloud", getSongUrl: vi.fn(async () => { throw drmErr; }) };
+    const ytProvider: any = {
+      platform: "youtube",
+      search: vi.fn(async () => ({ songs: [], playlists: [], albums: [] })),
+      getSongUrl: vi.fn(),
+    };
+
+    const ctx: any = {
+      id: "bot-drm-slug",
+      connected: true,
+      lifecycleGeneration: 1,
+      subsonicSession: 0,
+      pendingPlaybackResolves: 0,
+      config: { playUrlRetries: 3, enabledProviders: ["youtube", "soundcloud"], localAudioEnabled: true },
+      queue,
+      player: { getState: () => "idle", play: vi.fn(), resetFailures: vi.fn() },
+      voteSkipUsers: new Set(),
+      database: { addPlayHistory: vi.fn() },
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      emit: vi.fn(),
+      syncProfileToSong: vi.fn(async () => {}),
+      isLocalAudioEnabled: () => true,
+      proxyRuntime: { fetchWithProxy, isEnabled: () => true, getFfmpegHttpProxyUrl: async () => null },
+      soundcloudProvider: scProvider,
+      youtubeProvider: ytProvider,
+      playResolvedStream: (BotInstance.prototype as any).playResolvedStream,
+      resolveStreamWithProvider: (BotInstance.prototype as any).resolveStreamWithProvider,
+      resolveSoundCloudDrmFallback: (BotInstance.prototype as any).resolveSoundCloudDrmFallback,
+      isPlaceholderTitle: (BotInstance.prototype as any).isPlaceholderTitle,
+      isPlaceholderArtist: (BotInstance.prototype as any).isPlaceholderArtist,
+      getProviderFor: (p: string) => (p === "soundcloud" ? scProvider : ytProvider),
+    };
+
+    // Case 1: oEmbed 404 -> falls back to URL slug "kanyewest - heartless", no YouTube match -> drm_protected
+    const onFailure = vi.fn();
+    expect(await BotInstance.prototype.resolveAndPlay.call(ctx, song, onFailure)).toBe(false);
+    expect(fetchWithProxy).toHaveBeenCalledTimes(1);
+    expect(ytProvider.search).toHaveBeenCalledWith("kanyewest - heartless", 5);
+    expect(scProvider.getSongUrl).toHaveBeenCalledTimes(1);
+    expect(onFailure).toHaveBeenCalledWith(expect.objectContaining({ code: "drm_protected" }));
+
+    // Case 2: YouTube disabled -> skips YouTube search completely and reports drm_protected
+    ctx.config.enabledProviders = ["soundcloud"];
+    ytProvider.search.mockClear();
+    scProvider.getSongUrl.mockClear();
+    onFailure.mockClear();
+    expect(await BotInstance.prototype.resolveAndPlay.call(ctx, song, onFailure)).toBe(false);
+    expect(ytProvider.search).not.toHaveBeenCalled();
+    expect(scProvider.getSongUrl).toHaveBeenCalledTimes(1);
+    expect(onFailure).toHaveBeenCalledWith(expect.objectContaining({ code: "drm_protected" }));
+  });
+});
+
+describe("Spotify bridge in BotInstance (lazy playlists, fallback, resume, playnext)", () => {
+  function makeSpotifyCtx(opts: { enabledProviders?: string[] } = {}) {
+    const queue = new PlayQueue();
+    const ytSearch = vi.fn(async (q: string) => ({
+      songs: [
+        {
+          id: `yt_${q.replace(/\W+/g, "_")}`,
+          name: q.includes(" - ") ? q.split(" - ")[1] : q,
+          artist: q.includes(" - ") ? `${q.split(" - ")[0]} - Topic` : "Artist - Topic",
+          album: "YouTube",
+          duration: 200,
+          coverUrl: "https://i.ytimg.com/thumb.jpg",
+          platform: "youtube" as const,
+        },
+      ],
+      playlists: [],
+      albums: [],
+    }));
+    const ytGetSongUrl = vi.fn(async (id: string) => ({ url: `https://yt.test/${id}.m4a` }));
+    const scSearch = vi.fn(async (q: string) => ({
+      songs: [
+        {
+          id: `https://soundcloud.com/test/${q.toLowerCase().replace(/\W+/g, "-")}`,
+          name: q.includes(" - ") ? q.split(" - ")[1] : q,
+          artist: q.includes(" - ") ? q.split(" - ")[0] : "Artist",
+          album: "SoundCloud",
+          duration: 200,
+          coverUrl: "",
+          platform: "soundcloud" as const,
+        },
+      ],
+      playlists: [],
+      albums: [],
+    }));
+    const scGetSongUrl = vi.fn(async (id: string) => ({ url: `https://sc.test/stream.m3u8?id=${encodeURIComponent(id)}` }));
+    const spotifyBridge = {
+      resolve: vi.fn(),
+      getCachedMatch: vi.fn(() => null),
+      setCachedMatch: vi.fn(),
+      deleteCachedMatch: vi.fn(),
+    } as unknown as SpotifyBridge & { resolve: ReturnType<typeof vi.fn> };
+
+    let state: "idle" | "playing" = "idle";
+    let elapsed = 0;
+    const playSpy = vi.fn(() => { state = "playing"; });
+    const ctx: any = {
+      id: "bot-sp",
+      connected: true,
+      lifecycleGeneration: 1,
+      subsonicSession: 0,
+      pendingPlaybackResolves: 0,
+      config: {
+        commandPrefix: "!",
+        playUrlRetries: 0,
+        playKeepsQueue: false,
+        enabledProviders: opts.enabledProviders ?? ["youtube", "soundcloud"],
+        localAudioEnabled: true,
+      },
+      queue,
+      player: {
+        getState: () => state,
+        isStopping: () => false,
+        getElapsed: () => elapsed,
+        getPlaybackSessionId: () => 1,
+        play: playSpy,
+        stop: vi.fn(() => { state = "idle"; }),
+        resetFailures: vi.fn(),
+      },
+      voteSkipUsers: new Set(),
+      database: { addPlayHistory: vi.fn() },
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      emit: vi.fn(),
+      syncProfileToSong: vi.fn(async () => {}),
+      sweepLocalAudio: vi.fn(),
+      isLocalAudioEnabled: () => true,
+      withRequester: (s: any, req?: string) => (req ? { ...s, requestedBy: req } : { ...s }),
+      isSameSong: (a: any, b: any) => Boolean(a && b && a.id === b.id && a.platform === b.platform),
+      isPurePlaylistUrl: (BotInstance.prototype as any).isPurePlaylistUrl,
+      getSpotifyBridge: () => spotifyBridge,
+      getSpotifyPlaybackPlatform: (BotInstance.prototype as any).getSpotifyPlaybackPlatform,
+      resolveStreamWithProvider: (BotInstance.prototype as any).resolveStreamWithProvider,
+      resolveBridgedSpotifyTrack: (BotInstance.prototype as any).resolveBridgedSpotifyTrack,
+      playResolvedStream: (BotInstance.prototype as any).playResolvedStream,
+      resolveAndPlay: BotInstance.prototype.resolveAndPlay,
+      playSingleSong: BotInstance.prototype.playSingleSong,
+      loadSpotifyCollection: (BotInstance.prototype as any).loadSpotifyCollection,
+      resumeInterruptedStream: (BotInstance.prototype as any).resumeInterruptedStream,
+      youtubeProvider: { platform: "youtube", search: ytSearch, getSongUrl: ytGetSongUrl },
+      soundcloudProvider: { platform: "soundcloud", search: scSearch, getSongUrl: scGetSongUrl },
+      getProviderFor: (p: string) => (p === "youtube" ? ctx.youtubeProvider : ctx.soundcloudProvider),
+      setElapsed: (v: number) => { elapsed = v; state = "idle"; },
+    };
+    return { ctx, queue, spotifyBridge, ytSearch, ytGetSongUrl, scSearch, scGetSongUrl, playSpy };
+  }
+
+  it("plays a single Spotify track on YouTube and falls back to SoundCloud when YouTube is disabled", async () => {
+    const { ctx, spotifyBridge, ytSearch, scSearch } = makeSpotifyCtx();
+    spotifyBridge.resolve.mockResolvedValue({
+      kind: "track",
+      id: "0VjIjW4GlUZAMYd2vXMi3b",
+      name: "Blinding Lights",
+      coverUrl: "",
+      tracks: [
+        {
+          id: "0VjIjW4GlUZAMYd2vXMi3b",
+          uri: "spotify:track:0VjIjW4GlUZAMYd2vXMi3b",
+          title: "Blinding Lights",
+          artist: "The Weeknd",
+          album: "After Hours",
+          duration: 200,
+          coverUrl: "",
+        },
+      ],
+    });
+
+    const reply = await (BotInstance.prototype as any).cmdPlay.call(
+      ctx,
+      parseCommand("!play https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b", "!")!,
+    );
+    expect(reply).toBe("Now playing: Blinding Lights - The Weeknd");
+    expect(ytSearch).toHaveBeenCalledTimes(1);
+    expect(scSearch).not.toHaveBeenCalled();
+
+    // Now disable YouTube -> falls back cleanly to SoundCloud
+    const scOnly = makeSpotifyCtx({ enabledProviders: ["soundcloud"] });
+    scOnly.spotifyBridge.resolve.mockResolvedValue({
+      kind: "track",
+      id: "0VjIjW4GlUZAMYd2vXMi3c",
+      name: "Track Two",
+      coverUrl: "",
+      tracks: [{ id: "0VjIjW4GlUZAMYd2vXMi3c", uri: "spotify:track:0VjIjW4GlUZAMYd2vXMi3c", title: "Track Two", artist: "Artist Two", album: "Spotify", duration: 190, coverUrl: "" }],
+    });
+    const scReply = await (BotInstance.prototype as any).cmdPlay.call(
+      scOnly.ctx,
+      parseCommand("!play https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3c", "!")!,
+    );
+    expect(scReply).toBe("Now playing: Track Two - Artist Two");
+    expect(scOnly.ytSearch).not.toHaveBeenCalled();
+    expect(scOnly.scSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it("enqueues Spotify playlists lazily (zero upfront search for #2..#N), supports cmdNow/cmdPrev, and resumes via resolvedSource", async () => {
+    const { ctx, queue, spotifyBridge, ytSearch, ytGetSongUrl } = makeSpotifyCtx();
+    spotifyBridge.resolve.mockResolvedValue({
+      kind: "playlist",
+      id: "pl1234567890",
+      name: "Roadtrip",
+      coverUrl: "",
+      tracks: [
+        { id: "t1", uri: "spotify:track:t1", title: "First Song", artist: "Alpha", album: "Roadtrip", duration: 200, coverUrl: "" },
+        { id: "t2", uri: "spotify:track:t2", title: "Second Song", artist: "Beta", album: "Roadtrip", duration: 210, coverUrl: "" },
+        { id: "t3", uri: "spotify:track:t3", title: "Third Song", artist: "Gamma", album: "Roadtrip", duration: 220, coverUrl: "" },
+      ],
+    });
+
+    const reply = await (BotInstance.prototype as any).cmdPlay.call(
+      ctx,
+      parseCommand("!play https://open.spotify.com/playlist/pl1234567890", "!")!,
+    );
+    expect(reply).toBe("Loaded 3 Spotify tracks. Now playing: First Song - Alpha");
+    expect(queue.size()).toBe(3);
+    // ONLY track #1 was resolved via YouTube search!
+    expect(ytSearch).toHaveBeenCalledTimes(1);
+    expect(ytSearch).toHaveBeenCalledWith("Alpha - First Song", 5);
+    expect(ctx.currentStream?.resolvedSource).toEqual({
+      platform: "youtube",
+      id: "yt_Alpha_First_Song",
+    });
+
+    // cmdNow displays bridged metadata cleanly
+    expect((BotInstance.prototype as any).cmdNow.call(ctx)).toContain("First Song - Alpha");
+
+    // Interrupted stream resume refreshes the resolved YouTube ID, NEVER spotify:track:t1
+    ctx.setElapsed(45);
+    ytGetSongUrl.mockClear();
+    expect(await ctx.resumeInterruptedStream()).toBe(true);
+    expect(ytGetSongUrl).toHaveBeenCalledExactlyOnceWith("yt_Alpha_First_Song", undefined, { refresh: true });
+
+    // Unresolved spotify:track:* without resolvedSource must never be sent to provider.getSongUrl
+    ctx.currentStream = undefined;
+    queue.playAt(1);
+    ctx.setElapsed(30);
+    ytGetSongUrl.mockClear();
+    expect(await ctx.resumeInterruptedStream()).toBe(false);
+    expect(ytGetSongUrl).not.toHaveBeenCalled();
+
+    // Advancing lazily resolves #2 only when played
+    await ctx.resolveAndPlay(queue.current()!);
+    expect(ytSearch).toHaveBeenCalledTimes(2);
+    expect(ytSearch).toHaveBeenLastCalledWith("Beta - Second Song", 5);
+
+    // cmdPrev moves back to #1 and resolves cleanly
+    expect(await (BotInstance.prototype as any).cmdPrev.call(ctx)).toBe("Now playing: First Song - Alpha");
+  });
+
+  it("rejects Spotify playlist/album URLs in !playnext (direct and short link)", async () => {
+    const { ctx, spotifyBridge } = makeSpotifyCtx();
+    const directReply = await (BotInstance.prototype as any).cmdPlayNext.call(
+      ctx,
+      parseCommand("!playnext https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M", "!")!,
+    );
+    expect(directReply).toContain("Playlist/album URLs cannot be inserted with playnext");
+
+    spotifyBridge.resolve.mockResolvedValueOnce({
+      kind: "album",
+      id: "alb123",
+      name: "Some Album",
+      coverUrl: "",
+      tracks: [{ id: "t1", uri: "spotify:track:t1", title: "A", artist: "B", album: "Some Album", duration: 100, coverUrl: "" }],
+    });
+    const shortReply = await (BotInstance.prototype as any).cmdPlayNext.call(
+      ctx,
+      parseCommand("!playnext https://spotify.link/albumShort", "!")!,
+    );
+    expect(shortReply).toContain("Playlist/album URLs cannot be inserted with playnext");
   });
 });

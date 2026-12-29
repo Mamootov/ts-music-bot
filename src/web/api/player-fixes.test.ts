@@ -9,7 +9,7 @@ import { getDefaultConfig } from "../../data/config.js";
 
 const logger = pino({ level: "silent" });
 
-function makeAppWithBot(bot: any, user: any, config = getDefaultConfig()) {
+function makeAppWithBot(bot: any, user: any, config = getDefaultConfig(), spotifyBridge?: any) {
   const manager = {
     getBot: (id: string) => (id === bot.id ? bot : undefined),
     getAllBots: () => [bot],
@@ -20,7 +20,7 @@ function makeAppWithBot(bot: any, user: any, config = getDefaultConfig()) {
     (req as any).user = user;
     next();
   });
-  app.use("/api/player", createPlayerRouter(manager as any, logger, undefined, config));
+  app.use("/api/player", createPlayerRouter(manager as any, logger, undefined, config, spotifyBridge));
   return app;
 }
 
@@ -275,6 +275,96 @@ describe("Player API fixes (#9, #15, #16, #18, #19)", () => {
       .send({ url: "https://youtu.be/dQw4w9WgXcQ", enqueue: false })
       .expect(200);
     expect(offlineRes.body).toEqual({ ok: false, message: "Bot is not connected to TeamSpeak." });
+  });
+
+  it("POST /play-url enforces Spotify authorization (direct playlist, short link expansion, enqueue, and disabled sources)", async () => {
+    const received: any[] = [];
+    const bot = {
+      id: "bot-1",
+      isConnected: () => true,
+      isLocalAudioEnabled: () => true,
+      executeCommand: vi.fn(async (cmd: any) => {
+        received.push(cmd);
+        return cmd.flags.has("a") ? "Appended 3 Spotify tracks to queue." : "Now playing: Track";
+      }),
+    };
+    const spotifyBridge = {
+      expandShortUrl: vi.fn(async (url: string) =>
+        url.includes("plShort")
+          ? { kind: "playlist", id: "pl999", url: "https://open.spotify.com/playlist/pl999" }
+          : { kind: "track", id: "trk999", url: "https://open.spotify.com/track/trk999" },
+      ),
+    };
+
+    const guestPlayNow = {
+      id: "g-play",
+      username: "Guest",
+      role: "guest" as const,
+      bots: "all" as const,
+      capabilities: new Set<string>(),
+      guest: { playNow: true, playCollection: false, addToQueue: false },
+    };
+    const guestCollection = {
+      ...guestPlayNow,
+      id: "g-col",
+      guest: { playNow: true, playCollection: true, addToQueue: false },
+    };
+    const queueMember = {
+      id: "m-q",
+      username: "member",
+      role: "member" as const,
+      bots: new Set(["bot-1"]),
+      capabilities: new Set(["player.queue"]),
+    };
+
+    const playNowApp = makeAppWithBot(bot, guestPlayNow, getDefaultConfig(), spotifyBridge);
+    // Single Spotify track allowed for guest playNow
+    await request(playNowApp)
+      .post("/api/player/bot-1/play-url")
+      .send({ url: "https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b", enqueue: false })
+      .expect(200);
+    expect(received.at(-1).name).toBe("play");
+
+    // Direct Spotify playlist blocked for guest lacking playCollection
+    await request(playNowApp)
+      .post("/api/player/bot-1/play-url")
+      .send({ url: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M", enqueue: false })
+      .expect(403);
+
+    // Short spotify.link expanding to playlist blocked with 403 for guest lacking playCollection
+    await request(playNowApp)
+      .post("/api/player/bot-1/play-url")
+      .send({ url: "https://spotify.link/plShort", enqueue: false })
+      .expect(403);
+    expect(spotifyBridge.expandShortUrl).toHaveBeenCalledWith("https://spotify.link/plShort");
+
+    // Guest with playCollection can play Spotify playlist
+    const colApp = makeAppWithBot(bot, guestCollection, getDefaultConfig(), spotifyBridge);
+    const colRes = await request(colApp)
+      .post("/api/player/bot-1/play-url")
+      .send({ url: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M", enqueue: false })
+      .expect(200);
+    expect(colRes.body.ok).toBe(true);
+    expect(received.at(-1).name).toBe("playlist");
+    expect(received.at(-1).flags.has("a")).toBe(false);
+
+    // Queue-only member can enqueue Spotify playlist with -a
+    const memberApp = makeAppWithBot(bot, queueMember, getDefaultConfig(), spotifyBridge);
+    await request(memberApp)
+      .post("/api/player/bot-1/play-url")
+      .send({ url: "https://open.spotify.com/intl-en/playlist/37i9dQZF1DXcBWIGoYBM5M", enqueue: true })
+      .expect(200);
+    expect(received.at(-1).name).toBe("playlist");
+    expect(received.at(-1).flags.has("a")).toBe(true);
+
+    // Both YouTube and SoundCloud disabled -> 403
+    const noSourcesCfg = getDefaultConfig();
+    noSourcesCfg.enabledProviders = ["stream"];
+    const adminNoSources = makeAppWithBot(bot, adminUser, noSourcesCfg, spotifyBridge);
+    await request(adminNoSources)
+      .post("/api/player/bot-1/play-url")
+      .send({ url: "https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b", enqueue: false })
+      .expect(403);
   });
 });
 

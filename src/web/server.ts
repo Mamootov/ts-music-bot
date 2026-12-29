@@ -27,6 +27,7 @@ import { createSavedQueuesRouter } from "./api/saved-queues.js";
 import { createApiKeysRouter } from "./api/api-keys.js";
 import type { JellyfinProvider } from "../music/jellyfin.js";
 import type { SubsonicProvider } from "../music/subsonic.js";
+import type { SpotifyBridge } from "../music/spotify-bridge.js";
 import { setupWebSocket } from "./websocket.js";
 import { createUserStore } from "../data/users.js";
 import { createSessionStore } from "../data/sessions.js";
@@ -53,6 +54,7 @@ export interface WebServerOptions {
   subsonicProvider?: SubsonicProvider;
   ytDlpRunner?: YtDlpRunner;
   proxyRuntime?: ProxyRuntime;
+  spotifyBridge?: SpotifyBridge;
   database: BotDatabase;
   config: BotConfig;
   configPath: string;
@@ -157,6 +159,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
       localProvider: options.localProvider,
       jellyfinProvider: options.jellyfinProvider,
       subsonicProvider: options.subsonicProvider,
+      spotifyBridge: options.spotifyBridge,
       ytDlpRunner,
       logger,
       config: options.config,
@@ -168,6 +171,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
     logger,
     options.database,
     options.config,
+    options.spotifyBridge,
   ));
   app.use(
     "/api/auth",

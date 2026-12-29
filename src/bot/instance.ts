@@ -29,6 +29,8 @@ import {
   parseSelectionIndex,
   parsePlaylistRef,
   parsePurePlaylistRef,
+  parseSpotifyRef,
+  isSpotifyCollectionRef,
 } from "./song-ref.js";
 import { splitTextIntoChunks } from "./text-chunk.js";
 import type { Logger } from "../logger.js";
@@ -47,6 +49,14 @@ import {
 } from "../data/config.js";
 import type { JellyfinPlaybackReporter } from "../music/jellyfin.js";
 import type { SubsonicProvider } from "../music/subsonic.js";
+import { resolveSoundCloudPublicMetadata, type SoundCloudPublicMetadata } from "../music/soundcloud.js";
+import { buildTrackSearchQuery, pickBestTrackMatch } from "../music/track-match.js";
+import {
+  SpotifyBridge,
+  isSpotifyBridgedSongId,
+  spotifyTrackToSong,
+  type SpotifyResolvedCollection,
+} from "../music/spotify-bridge.js";
 import { BotProfileManager } from "./profile.js";
 import type { AvatarStore } from "../data/avatars.js";
 import {
@@ -87,7 +97,10 @@ const POKE_FAILURE_PREFIXES = [
   "Invalid ",
   "Error:",
   "Playlist ",
+  "Playlist/album ",
   "No songs ",
+  "Spotify ",
+  "This track is DRM-protected",
 ];
 
 function isPokeFailureReply(reply: string): boolean {
@@ -138,6 +151,11 @@ interface ResolvedPlayback {
   song: QueuedSong;
   url: string;
   quality?: string;
+  /** Underlying playable source when resolved through a DRM fallback or Spotify bridge. */
+  resolvedSource?: {
+    platform: Platform;
+    id: string;
+  };
   scrobble?: {
     report: (submission: boolean) => Promise<void>;
     listenedMs: number;
@@ -168,6 +186,8 @@ export interface BotInstanceOptions {
   allowedUsers?: string[];
   /** Centralized HTTP/SOCKS5 proxy runtime for outbound FFmpeg & media fetches. */
   proxyRuntime?: ProxyRuntime;
+  /** Shared accountless Spotify metadata bridge (zero Premium, zero API key). */
+  spotifyBridge?: SpotifyBridge;
 }
 
 export interface BotStatus {
@@ -252,6 +272,7 @@ export class BotInstance extends EventEmitter {
   private logger: Logger;
   private avatarStore: AvatarStore;
   private proxyRuntime?: ProxyRuntime;
+  private spotifyBridge?: SpotifyBridge;
   private connected = false;
   /** Fences async work and timers from earlier TeamSpeak connections. */
   private lifecycleGeneration = 0;
@@ -310,6 +331,7 @@ export class BotInstance extends EventEmitter {
     this.logger = options.logger.child({ botId: this.id });
     this.avatarStore = options.avatarStore;
     this.proxyRuntime = options.proxyRuntime;
+    this.spotifyBridge = options.spotifyBridge ?? new SpotifyBridge(options.proxyRuntime);
 
     this.tsClient = new TS3Client(options.tsOptions, this.logger);
     this.openProtocol = new OpenProtocolManager({
@@ -1390,6 +1412,303 @@ export class BotInstance extends EventEmitter {
     return withQueueRequester(song, requesterName, requesterKey);
   }
 
+  getSpotifyBridge(): SpotifyBridge {
+    if (!this.spotifyBridge) {
+      this.spotifyBridge = new SpotifyBridge(this.proxyRuntime);
+    }
+    return this.spotifyBridge;
+  }
+
+  private getSpotifyPlaybackPlatform(): "youtube" | "soundcloud" | null {
+    if (!this.config || isProviderEnabled(this.config, "youtube")) return "youtube";
+    if (this.soundcloudProvider && isProviderEnabled(this.config, "soundcloud")) return "soundcloud";
+    return null;
+  }
+
+  private isPlaceholderTitle(value?: string): boolean {
+    const clean = (value ?? "").trim().toLowerCase();
+    return !clean || clean === "unknown";
+  }
+
+  private isPlaceholderArtist(value?: string): boolean {
+    const clean = (value ?? "").trim().toLowerCase();
+    return !clean || clean === "unknown" || clean === "unknown artist" || clean === "soundcloud";
+  }
+
+  private async resolveStreamWithProvider(
+    provider: MusicProvider,
+    platform: Platform,
+    songId: string,
+    isCancelled: () => boolean,
+    opts: {
+      songName: string;
+      onSubsonicScrobble?: (report: (submission: boolean) => Promise<void>) => void;
+    },
+  ): Promise<{
+    result: SongUrlResult | null;
+    selectedQuality?: string;
+    failure?: PlayFailure;
+  }> {
+    let selectedQuality: string | undefined;
+    let failure: PlayFailure | undefined;
+    const result = await resolveUrlWithRetry({
+      retries: this.config?.playUrlRetries,
+      resolve: (quality) => {
+        selectedQuality = quality;
+        if (platform === "subsonic" && this.subsonicProvider) {
+          opts.onSubsonicScrobble?.(this.subsonicProvider.createScrobble(songId));
+        }
+        return provider.getSongUrl(songId, quality);
+      },
+      fallbacks: provider.getFallbackQualities?.() ?? [],
+      isCancelled,
+      onAttemptFailed: ({ attempt, total, quality, error }) => {
+        const fields = { songId, name: opts.songName, attempt, total, quality };
+        if (error) {
+          this.logger.warn({ ...fields, err: error }, "URL resolve attempt failed");
+        } else if (attempt < total) {
+          this.logger.debug(fields, "URL resolve returned no URL — retrying");
+        }
+      },
+      onExhausted: ({ quality, error }) => {
+        failure = error
+          ? toPlayFailure(provider.platform, songId, error)
+          : {
+              platform: provider.platform,
+              songId,
+              code: "unknown",
+              message: `No playable audio URL available (${quality ?? "default"}).`,
+            };
+      },
+    });
+    return { result, selectedQuality, failure };
+  }
+
+  private async resolveSoundCloudDrmFallback(
+    song: QueuedSong,
+    drmFailure: PlayFailure,
+    isCancelled: () => boolean,
+  ): Promise<
+    | { ok: true; result: SongUrlResult; resolvedSource: { platform: Platform; id: string }; selectedQuality?: string }
+    | { ok: false; cancelled?: boolean; failure?: PlayFailure }
+  > {
+    if (!this.youtubeProvider || (this.config && !isProviderEnabled(this.config, "youtube"))) {
+      return { ok: false, failure: drmFailure };
+    }
+
+    const isTitlePlaceholder = typeof this.isPlaceholderTitle === "function"
+      ? this.isPlaceholderTitle.bind(this)
+      : BotInstance.prototype.isPlaceholderTitle.bind(this);
+    const isArtistPlaceholder = typeof this.isPlaceholderArtist === "function"
+      ? this.isPlaceholderArtist.bind(this)
+      : BotInstance.prototype.isPlaceholderArtist.bind(this);
+    const resolveStream = typeof this.resolveStreamWithProvider === "function"
+      ? this.resolveStreamWithProvider.bind(this)
+      : BotInstance.prototype.resolveStreamWithProvider.bind(this);
+
+    let meta: SoundCloudPublicMetadata | null = null;
+    const needsMeta = isTitlePlaceholder(song.name) || isArtistPlaceholder(song.artist);
+    if (needsMeta) {
+      const scProvider = this.soundcloudProvider as (MusicProvider & {
+        resolvePublicMetadata?: (id: string) => Promise<SoundCloudPublicMetadata | null>;
+      }) | undefined;
+      try {
+        meta = typeof scProvider?.resolvePublicMetadata === "function"
+          ? await scProvider.resolvePublicMetadata(song.id)
+          : await resolveSoundCloudPublicMetadata(song.id, this.proxyRuntime);
+      } catch (err) {
+        if (isCancelled()) return { ok: false, cancelled: true };
+        const failure = toPlayFailure("soundcloud", song.id, err);
+        if (blocksProviderForAdvance(failure.code)) {
+          return { ok: false, failure };
+        }
+      }
+      if (isCancelled()) return { ok: false, cancelled: true };
+    }
+
+    const title = isTitlePlaceholder(song.name) ? (meta?.title ?? "") : song.name.trim();
+    const artist = isArtistPlaceholder(song.artist) ? (meta?.artist ?? "") : song.artist.trim();
+    if (!title) {
+      return { ok: false, failure: drmFailure };
+    }
+
+    const query = buildTrackSearchQuery(title, artist);
+    let searchSongs: Song[] = [];
+    try {
+      const searchRes = await this.youtubeProvider.search(query, 5);
+      searchSongs = searchRes.songs ?? [];
+    } catch (err) {
+      if (isCancelled()) return { ok: false, cancelled: true };
+      const failure = toPlayFailure("youtube", song.id, err);
+      if (blocksProviderForAdvance(failure.code)) {
+        return { ok: false, failure };
+      }
+      return { ok: false, failure: drmFailure };
+    }
+    if (isCancelled()) return { ok: false, cancelled: true };
+
+    const match = pickBestTrackMatch({ title, artist, duration: song.duration }, searchSongs);
+    if (!match) {
+      return { ok: false, failure: drmFailure };
+    }
+
+    const yt = await resolveStream(
+      this.youtubeProvider,
+      "youtube",
+      match.id,
+      isCancelled,
+      { songName: title },
+    );
+    if (isCancelled()) return { ok: false, cancelled: true };
+    if (yt.result?.url) {
+      if (isTitlePlaceholder(song.name)) song.name = title || match.name;
+      if (isArtistPlaceholder(song.artist)) song.artist = artist || match.artist;
+      if (!song.coverUrl) song.coverUrl = meta?.coverUrl || match.coverUrl;
+      if (!song.duration && match.duration > 0) song.duration = match.duration;
+      this.logger.info(
+        { songId: song.id, youtubeId: match.id, title: song.name, artist: song.artist },
+        "Resolved DRM-protected SoundCloud track via YouTube fallback",
+      );
+      return {
+        ok: true,
+        result: yt.result,
+        resolvedSource: { platform: "youtube", id: match.id },
+        selectedQuality: yt.selectedQuality,
+      };
+    }
+
+    if (yt.failure && blocksProviderForAdvance(yt.failure.code)) {
+      return { ok: false, failure: yt.failure };
+    }
+    return { ok: false, failure: drmFailure };
+  }
+
+  private async resolveBridgedSpotifyTrack(
+    song: QueuedSong,
+    isCancelled: () => boolean,
+  ): Promise<
+    | { ok: true; result: SongUrlResult; resolvedSource: { platform: Platform; id: string }; selectedQuality?: string }
+    | { ok: false; cancelled?: boolean; failure?: PlayFailure }
+  > {
+    const bridge = this.getSpotifyBridge();
+    const candidates: Array<{ platform: "youtube" | "soundcloud"; provider: MusicProvider }> = [];
+    if (this.youtubeProvider && (!this.config || isProviderEnabled(this.config, "youtube"))) {
+      candidates.push({ platform: "youtube", provider: this.youtubeProvider });
+    }
+    if (this.soundcloudProvider && (!this.config || isProviderEnabled(this.config, "soundcloud"))) {
+      candidates.push({ platform: "soundcloud", provider: this.soundcloudProvider });
+    }
+    if (candidates.length === 0) {
+      return {
+        ok: false,
+        failure: {
+          platform: song.platform,
+          songId: song.id,
+          code: "source_disabled",
+          message: "Spotify links require YouTube or SoundCloud to be enabled in settings.",
+        },
+      };
+    }
+
+    // Try cached match first when its provider is still enabled
+    const cached = bridge.getCachedMatch(song.id);
+    if (cached) {
+      const cachedProvider = candidates.find((c) => c.platform === cached.platform)?.provider;
+      if (cachedProvider) {
+        const hit = await this.resolveStreamWithProvider(
+          cachedProvider,
+          cached.platform,
+          cached.id,
+          isCancelled,
+          { songName: song.name },
+        );
+        if (isCancelled()) return { ok: false, cancelled: true };
+        if (hit.result?.url) {
+          song.platform = cached.platform;
+          if (!song.duration && cached.duration > 0) song.duration = cached.duration;
+          if (!song.coverUrl && cached.coverUrl) song.coverUrl = cached.coverUrl;
+          return {
+            ok: true,
+            result: hit.result,
+            resolvedSource: { platform: cached.platform, id: cached.id },
+            selectedQuality: hit.selectedQuality,
+          };
+        }
+        if (hit.failure && blocksProviderForAdvance(hit.failure.code)) {
+          return { ok: false, failure: hit.failure };
+        }
+        bridge.deleteCachedMatch(song.id);
+      }
+    }
+
+    const query = buildTrackSearchQuery(song.name, song.artist);
+    let lastFailure: PlayFailure | undefined;
+
+    for (const { platform, provider } of candidates) {
+      let searchSongs: Song[] = [];
+      try {
+        const searchRes = await provider.search(query, 5);
+        searchSongs = searchRes.songs ?? [];
+      } catch (err) {
+        if (isCancelled()) return { ok: false, cancelled: true };
+        const failure = toPlayFailure(platform, song.id, err);
+        if (blocksProviderForAdvance(failure.code)) {
+          return { ok: false, failure };
+        }
+        lastFailure = failure;
+        continue;
+      }
+      if (isCancelled()) return { ok: false, cancelled: true };
+
+      const match = pickBestTrackMatch(
+        { title: song.name, artist: song.artist, duration: song.duration },
+        searchSongs,
+      );
+      if (!match) continue;
+
+      const resolved = await this.resolveStreamWithProvider(
+        provider,
+        platform,
+        match.id,
+        isCancelled,
+        { songName: song.name },
+      );
+      if (isCancelled()) return { ok: false, cancelled: true };
+      if (resolved.result?.url) {
+        bridge.setCachedMatch(song.id, {
+          platform,
+          id: match.id,
+          duration: match.duration,
+          coverUrl: match.coverUrl,
+        });
+        song.platform = platform;
+        if (!song.duration && match.duration > 0) song.duration = match.duration;
+        if (!song.coverUrl && match.coverUrl) song.coverUrl = match.coverUrl;
+        return {
+          ok: true,
+          result: resolved.result,
+          resolvedSource: { platform, id: match.id },
+          selectedQuality: resolved.selectedQuality,
+        };
+      }
+
+      if (resolved.failure && blocksProviderForAdvance(resolved.failure.code)) {
+        return { ok: false, failure: resolved.failure };
+      }
+      lastFailure = resolved.failure;
+    }
+
+    return {
+      ok: false,
+      failure: lastFailure ?? {
+        platform: candidates[0].platform,
+        songId: song.id,
+        code: "not_found",
+        message: `No matching audio stream found for "${song.name}".`,
+      },
+    };
+  }
+
   /** Resolve the URL and start playback if this request still owns the queue. */
   async resolveAndPlay(
     song: QueuedSong,
@@ -1431,58 +1750,88 @@ export class BotInstance extends EventEmitter {
       return false;
     }
     try {
-      const provider = this.getProviderFor(song.platform);
-      // Retries happen here (not in the provider) so every queue path — web
-      // click, chat !play, auto-advance — shares the same budget. The
-      // policy lives in url-retry.ts so it is unit tested without a bot; a
-      // config without the field means 0 retries, i.e. the previous behaviour.
+      let result: SongUrlResult | null = null;
       let selectedQuality: string | undefined;
       let reportSubsonicPlay: ((submission: boolean) => Promise<void>) | undefined;
-      const result = await resolveUrlWithRetry({
-        retries: this.config?.playUrlRetries,
-        resolve: (quality) => {
-          selectedQuality = quality;
-          if (song.platform === "subsonic") reportSubsonicPlay = this.subsonicProvider?.createScrobble(song.id);
-          return provider.getSongUrl(song.id, quality);
-        },
-        fallbacks: provider.getFallbackQualities?.() ?? [],
-        // Stop / disconnect must abort the budget: retrying into a dead
-        // connection only delays the queue.
-        isCancelled,
-        onAttemptFailed: ({ attempt, total, quality, error }) => {
-          const fields = { songId: song.id, name: song.name, attempt, total, quality };
-          if (error) {
-            this.logger.warn({ ...fields, err: error }, "URL resolve attempt failed");
-          } else if (attempt < total) {
-            this.logger.debug(fields, "URL resolve returned no URL — retrying");
+      let resolvedSource: { platform: Platform; id: string } | undefined;
+      let finalFailure: PlayFailure | undefined;
+
+      const resolveBridged = typeof this.resolveBridgedSpotifyTrack === "function"
+        ? this.resolveBridgedSpotifyTrack.bind(this)
+        : BotInstance.prototype.resolveBridgedSpotifyTrack.bind(this);
+      const resolveStream = typeof this.resolveStreamWithProvider === "function"
+        ? this.resolveStreamWithProvider.bind(this)
+        : BotInstance.prototype.resolveStreamWithProvider.bind(this);
+      const resolveScDrm = typeof this.resolveSoundCloudDrmFallback === "function"
+        ? this.resolveSoundCloudDrmFallback.bind(this)
+        : BotInstance.prototype.resolveSoundCloudDrmFallback.bind(this);
+
+      if (isSpotifyBridgedSongId(song.id)) {
+        const bridged = await resolveBridged(song, isCancelled);
+        if (!bridged.ok) {
+          if (bridged.cancelled || isCancelled()) return false;
+          finalFailure = bridged.failure;
+        } else {
+          result = bridged.result;
+          selectedQuality = bridged.selectedQuality;
+          resolvedSource = bridged.resolvedSource;
+        }
+      } else {
+        const provider = this.getProviderFor(song.platform);
+        const primary = await resolveStream(
+          provider,
+          song.platform,
+          song.id,
+          isCancelled,
+          {
+            songName: song.name,
+            onSubsonicScrobble: (report) => { reportSubsonicPlay = report; },
+          },
+        );
+        result = primary.result;
+        selectedQuality = primary.selectedQuality;
+        finalFailure = primary.failure;
+
+        if (!result?.url && !isCancelled() && song.platform === "soundcloud" && finalFailure?.code === "drm_protected") {
+          const fallback = await resolveScDrm(song, finalFailure, isCancelled);
+          if (fallback.ok) {
+            result = fallback.result;
+            selectedQuality = fallback.selectedQuality;
+            resolvedSource = fallback.resolvedSource;
+            finalFailure = undefined;
+          } else if (fallback.cancelled) {
+            return false;
+          } else {
+            finalFailure = fallback.failure ?? finalFailure;
           }
-        },
-        onExhausted: ({ quality, error }) => {
-          const failure = error
-            ? toPlayFailure(provider.platform, song.id, error)
-            : {
-                platform: provider.platform,
-                songId: song.id,
-                code: "unknown" as const,
-                message: `No playable audio URL available (${quality ?? "default"}).`,
-              };
-          if (!isCancelled()) this.listening?.sourceResult(song.platform, failure.code);
-          onFailure?.(failure);
-          this.logger.warn(
-            {
-              songId: song.id,
-              name: song.name,
-              platform: provider.platform,
-              code: failure.code,
-              quality: quality ?? "default",
-              upstream: failure.upstream,
-              reason: failure.message,
-            },
-            "No URL available, skipping",
-          );
-        },
-      });
-      if (!result?.url || isCancelled()) return false;
+        }
+      }
+
+      if (isCancelled()) return false;
+      if (!result?.url) {
+        const failure = finalFailure ?? {
+          platform: song.platform,
+          songId: song.id,
+          code: "unknown" as const,
+          message: `No playable audio URL available (${selectedQuality ?? "default"}).`,
+        };
+        this.listening?.sourceResult(song.platform, failure.code);
+        onFailure?.(failure);
+        this.logger.warn(
+          {
+            songId: song.id,
+            name: song.name,
+            platform: failure.platform,
+            code: failure.code,
+            quality: selectedQuality ?? "default",
+            upstream: failure.upstream,
+            reason: failure.message,
+          },
+          "No URL available, skipping",
+        );
+        return false;
+      }
+
       if (commitQueue) this.player.resetFailures();
       this.effectiveDuration = song.duration;
       const httpProxyUrl = this.proxyRuntime?.isEnabled()
@@ -1496,7 +1845,10 @@ export class BotInstance extends EventEmitter {
       if (song.platform !== "subsonic" && song.platform !== "jellyfin") song.url = result.url;
       const duration = this.effectiveDuration ?? 0;
       this.currentStream = {
-        song, url: result.url, quality: result.quality ?? selectedQuality,
+        song,
+        url: result.url,
+        quality: result.quality ?? selectedQuality,
+        ...(resolvedSource ? { resolvedSource } : {}),
         scrobble: reportSubsonicPlay && {
           report: reportSubsonicPlay, listenedMs: 0,
           thresholdMs: Math.min(
@@ -1596,15 +1948,19 @@ export class BotInstance extends EventEmitter {
    */
   private async resumeInterruptedStream(): Promise<boolean> {
     const song = this.queue.current();
-    if (!song || !this.connected || !BotInstance.RESUMABLE_PLATFORMS.has(song.platform)) {
+    if (!song || !this.connected) {
       return false;
     }
-    const subsonic = song.platform === "subsonic";
-    const secretStream = subsonic || song.platform === "jellyfin";
-    if (subsonic && !isProviderEnabled(this.config, song.platform)) return false;
     const playback = this.currentStream?.song === song &&
-      (secretStream || this.currentStream.url === song.url)
+      ((song.platform === "subsonic" || song.platform === "jellyfin") || this.currentStream.url === song.url)
       ? this.currentStream : undefined;
+    const refreshPlatform = playback?.resolvedSource?.platform ?? song.platform;
+    const refreshSongId = playback?.resolvedSource?.id ?? song.id;
+    if (isSpotifyBridgedSongId(refreshSongId) || !BotInstance.RESUMABLE_PLATFORMS.has(refreshPlatform)) {
+      return false;
+    }
+    const subsonic = refreshPlatform === "subsonic";
+    if (subsonic && !isProviderEnabled(this.config, refreshPlatform)) return false;
     const sourceUrl = playback?.url ?? song.url;
     const source = sourceUrl ? URL.parse(sourceUrl) : null;
     const duration = this.effectiveDuration ?? song.duration;
@@ -1665,12 +2021,12 @@ export class BotInstance extends EventEmitter {
         let result: Awaited<ReturnType<MusicProvider["getSongUrl"]>> = null;
         let reason = "no-url";
         try {
-          result = await this.getProviderFor(song.platform).getSongUrl(
-            song.id, playback?.quality, { refresh: true },
+          result = await this.getProviderFor(refreshPlatform).getSongUrl(
+            refreshSongId, playback?.quality, { refresh: true },
           );
         } catch (err) {
           if (!isCurrent()) return cancelled();
-          if (blocksProviderForAdvance(toPlayFailure(song.platform, song.id, err).code)) return false;
+          if (blocksProviderForAdvance(toPlayFailure(refreshPlatform, refreshSongId, err).code)) return false;
           reason = "lookup-error";
         }
         // Skip, stop, reconnect, or a new playback session supersedes the lookup.
@@ -1678,12 +2034,12 @@ export class BotInstance extends EventEmitter {
         if (result?.url) {
           const stream = URL.parse(result.url);
           if (stream?.protocol !== "http:" && stream?.protocol !== "https:") {
-            this.logger.warn({ platform: song.platform, songId: song.id }, "Fresh URL cannot resume the full track");
+            this.logger.warn({ platform: refreshPlatform, songId: refreshSongId }, "Fresh URL cannot resume the full track");
             return false;
           }
           // Lookup retries do not consume the actual decoder resume budget.
           state.attempts++;
-          if (!secretStream) song.url = result.url;
+          if (song.platform !== "subsonic" && song.platform !== "jellyfin") song.url = result.url;
           if (playback) playback.url = result.url;
           const httpProxyUrl = this.proxyRuntime?.isEnabled()
             ? await this.proxyRuntime.getFfmpegHttpProxyUrl()
@@ -1737,12 +2093,54 @@ export class BotInstance extends EventEmitter {
       return { song };
     }
 
+    // 1.5) Public Spotify URL (accountless metadata bridge)
+    const spotifyRef = parseSpotifyRef(args);
+    if (spotifyRef) {
+      const targetPlatform = this.getSpotifyPlaybackPlatform();
+      if (!targetPlatform) {
+        return { error: "Spotify links require YouTube or SoundCloud to be enabled in settings." };
+      }
+      const resolved = await this.getSpotifyBridge().resolve(spotifyRef);
+      if (resolved.kind !== "track") {
+        return {
+          error: `Spotify ${resolved.kind} URLs must be loaded with ${p}playlist <url> or ${p}add <url>.`,
+        };
+      }
+      return { song: spotifyTrackToSong(resolved.tracks[0], targetPlatform) };
+    }
+
     // 2) id/URL — fetch that exact song.
     const ref = parseSongRef(args);
     if (ref) {
       if (ref.platform) this.assertProviderEnabled(ref.platform);
       const provider = ref.platform ? this.getProviderFor(ref.platform) : this.getProvider(cmd.flags);
-      const song = await provider.getSongDetail(ref.id);
+      let song: Song | null = null;
+      try {
+        song = await provider.getSongDetail(ref.id);
+      } catch (err) {
+        if (
+          provider.platform === "soundcloud" &&
+          err instanceof SongUrlUnavailable &&
+          err.failure.code === "drm_protected" &&
+          (!this.config || isProviderEnabled(this.config, "youtube"))
+        ) {
+          const meta = await resolveSoundCloudPublicMetadata(ref.id, this.proxyRuntime);
+          if (meta?.title) {
+            return {
+              song: {
+                id: ref.id,
+                name: meta.title,
+                artist: meta.artist || "SoundCloud",
+                album: "SoundCloud",
+                duration: 0,
+                coverUrl: meta.coverUrl ?? "",
+                platform: "soundcloud",
+              },
+            };
+          }
+        }
+        throw err;
+      }
       if (!song) return { error: `No song found for ${ref.platform ?? provider.platform} id: ${ref.id}` };
       return { song: { ...song, platform: provider.platform } };
     }
@@ -1775,10 +2173,90 @@ export class BotInstance extends EventEmitter {
     return parsePurePlaylistRef(rawArgs) !== null;
   }
 
+  private async loadSpotifyCollection(
+    resolved: SpotifyResolvedCollection,
+    mode: "replace" | "append",
+    requesterName?: string,
+    requesterKey?: string,
+  ): Promise<string> {
+    const targetPlatform = this.getSpotifyPlaybackPlatform();
+    if (!targetPlatform) {
+      return "Spotify links require YouTube or SoundCloud to be enabled in settings.";
+    }
+    const songs = resolved.tracks.map((track) =>
+      this.withRequester(spotifyTrackToSong(track, targetPlatform), requesterName, requesterKey),
+    );
+    if (songs.length === 0) {
+      return "Spotify track, playlist, or album is private, unavailable, or not found.";
+    }
+
+    const startFirstLazily = async (first: QueuedSong | null, label: string): Promise<string> => {
+      if (!first) return "No track to play";
+      this.player.resetFailures();
+      let failure: PlayFailure | undefined;
+      const capture = (reason: PlayFailure) => { failure = reason; };
+      let started = await this.resolveAndPlay(first, capture);
+      if (!started && failure && !blocksProviderForAdvance(failure.code) && this.queue.current() === first) {
+        started = await this.playNext(5, capture);
+      }
+      this.emit("stateChange");
+      if (!started) {
+        return failure?.message
+          ? `Cannot play: ${first.name} — ${failure.message}`
+          : `Cannot play: ${first.name}`;
+      }
+      const playing = this.queue.current() ?? first;
+      return `${label}. Now playing: ${playing.name} - ${playing.artist}`;
+    };
+
+    if (mode === "append") {
+      const wasIdle = typeof this.isPlayerIdle === "function"
+        ? this.isPlayerIdle()
+        : this.player.getState() === "idle";
+      const firstIndex = this.queue.size();
+      this.queue.addMany(songs);
+      if (wasIdle) {
+        const first = this.queue.playAt(firstIndex);
+        return startFirstLazily(first, `Appended ${songs.length} Spotify ${songs.length === 1 ? "track" : "tracks"}`);
+      }
+      this.emit("stateChange");
+      return `Appended ${songs.length} Spotify ${songs.length === 1 ? "track" : "tracks"} to queue.`;
+    }
+
+    this.listening?.finish("skipped");
+    this.player.stop();
+    this.queue.clear();
+    this.queue.addMany(songs);
+    this.sweepLocalAudio("queue_replaced");
+    const first = this.queue.play();
+    return startFirstLazily(first, `Loaded ${songs.length} Spotify ${songs.length === 1 ? "track" : "tracks"}`);
+  }
+
   private async cmdPlay(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
     if (!cmd.args) return `Usage: ${this.config.commandPrefix}play <song name | #N | id <id> | URL>`;
     if (this.isPurePlaylistUrl(cmd.args)) {
       return this.cmdPlaylist(cmd, requesterName, requesterKey);
+    }
+    const spotifyRef = parseSpotifyRef(cmd.args);
+    if (spotifyRef) {
+      const targetPlatform = this.getSpotifyPlaybackPlatform();
+      if (!targetPlatform) {
+        return "Spotify links require YouTube or SoundCloud to be enabled in settings.";
+      }
+      const resolved = await this.getSpotifyBridge().resolve(spotifyRef);
+      if (resolved.kind !== "track") {
+        return this.loadSpotifyCollection(resolved, "replace", requesterName, requesterKey);
+      }
+      const song0 = spotifyTrackToSong(resolved.tracks[0], targetPlatform);
+      let why: string | undefined;
+      const ok = await this.playSingleSong(song0, requesterName, (failure, currentTrackContinues) => {
+        why = currentTrackContinues
+          ? `Could not restart ${song0.name}. The current track is still playing: ${failure.message}`
+          : `Cannot play: ${song0.name} — ${failure.message}`;
+      }, requesterKey);
+      if (!ok) return why ?? `Cannot play: ${song0.name}`;
+      const active = this.queue?.current() ?? song0;
+      return `Now playing: ${active.name} - ${active.artist}`;
     }
     const { song, error } = await this.resolvePlayQuery(cmd);
     if (error) return error;
@@ -1790,7 +2268,8 @@ export class BotInstance extends EventEmitter {
         : `Cannot play: ${song0.name} — ${failure.message}`;
     }, requesterKey);
     if (!ok) return why ?? `Cannot play: ${song0.name}`;
-    return `Now playing: ${song0.name} - ${song0.artist}`;
+    const active = this.queue?.current() ?? song0;
+    return `Now playing: ${active.name} - ${active.artist}`;
   }
 
   /** Start the requested song before mutating the queue. */
@@ -1902,6 +2381,32 @@ export class BotInstance extends EventEmitter {
       };
       return this.cmdPlaylist(appendCmd, requesterName, requesterKey);
     }
+    const spotifyRef = parseSpotifyRef(cmd.args);
+    if (spotifyRef) {
+      const targetPlatform = this.getSpotifyPlaybackPlatform();
+      if (!targetPlatform) {
+        return "Spotify links require YouTube or SoundCloud to be enabled in settings.";
+      }
+      const resolved = await this.getSpotifyBridge().resolve(spotifyRef);
+      if (resolved.kind !== "track") {
+        return this.loadSpotifyCollection(resolved, "append", requesterName, requesterKey);
+      }
+      const s = spotifyTrackToSong(resolved.tracks[0], targetPlatform);
+      const wasIdle = typeof this.isPlayerIdle === "function"
+        ? this.isPlayerIdle()
+        : this.player.getState() === "idle";
+      const index = this.queue.add(this.withRequester(s, requesterName, requesterKey));
+      if (wasIdle) {
+        this.queue.playAt(index);
+        this.player.resetFailures();
+        const failure = await startTrackForCommand(this, this.queue.current());
+        this.emit("stateChange");
+        const active = this.queue.current() ?? s;
+        return failure ?? `Now playing: ${active.name} - ${active.artist}`;
+      }
+      this.emit("stateChange");
+      return `Added to queue: ${s.name} - ${s.artist} (position ${index + 1})`;
+    }
     const { song, error } = await this.resolvePlayQuery(cmd);
     if (error) return error;
     const s = song!;
@@ -1919,7 +2424,8 @@ export class BotInstance extends EventEmitter {
       this.player.resetFailures();
       const failure = await startTrackForCommand(this, this.queue.current());
       this.emit("stateChange");
-      return failure ?? `Now playing: ${s.name} - ${s.artist}`;
+      const active = this.queue.current() ?? s;
+      return failure ?? `Now playing: ${active.name} - ${active.artist}`;
     }
 
     this.emit("stateChange");
@@ -1930,6 +2436,39 @@ export class BotInstance extends EventEmitter {
     if (!cmd.args) return `Usage: ${this.config.commandPrefix}playnext <song name | #N | id <id> | URL>`;
     if (this.isPurePlaylistUrl(cmd.args)) {
       return `Playlist URLs cannot be inserted with playnext. Use ${this.config.commandPrefix}playlist <url> or ${this.config.commandPrefix}add <url>.`;
+    }
+    const spotifyRef = parseSpotifyRef(cmd.args);
+    if (spotifyRef) {
+      if (isSpotifyCollectionRef(spotifyRef)) {
+        return `Playlist/album URLs cannot be inserted with playnext. Use ${this.config.commandPrefix}playlist <url> or ${this.config.commandPrefix}add <url>.`;
+      }
+      const targetPlatform = this.getSpotifyPlaybackPlatform();
+      if (!targetPlatform) {
+        return "Spotify links require YouTube or SoundCloud to be enabled in settings.";
+      }
+      const resolved = await this.getSpotifyBridge().resolve(spotifyRef);
+      if (resolved.kind !== "track") {
+        return `Playlist/album URLs cannot be inserted with playnext. Use ${this.config.commandPrefix}playlist <url> or ${this.config.commandPrefix}add <url>.`;
+      }
+      const s = spotifyTrackToSong(resolved.tracks[0], targetPlatform);
+      const wasIdle = typeof this.isPlayerIdle === "function"
+        ? this.isPlayerIdle()
+        : this.player.getState() === "idle";
+      const insertedAt =
+        this.queue.getCurrentIndex() < 0
+          ? this.queue.size()
+          : this.queue.getCurrentIndex() + 1;
+      this.queue.addNext(this.withRequester(s, requesterName, requesterKey));
+      if (wasIdle) {
+        this.queue.playAt(insertedAt);
+        this.player.resetFailures();
+        const failure = await startTrackForCommand(this, this.queue.current());
+        this.emit("stateChange");
+        const active = this.queue.current() ?? s;
+        return failure ?? `Now playing: ${active.name} - ${active.artist}`;
+      }
+      this.emit("stateChange");
+      return `Up next: ${s.name} - ${s.artist}`;
     }
     const { song, error } = await this.resolvePlayQuery(cmd);
     if (error) return error;
@@ -1954,7 +2493,8 @@ export class BotInstance extends EventEmitter {
       this.player.resetFailures();
       const failure = await startTrackForCommand(this, this.queue.current());
       this.emit("stateChange");
-      return failure ?? `Now playing: ${s.name} - ${s.artist}`;
+      const active = this.queue.current() ?? s;
+      return failure ?? `Now playing: ${active.name} - ${active.artist}`;
     }
 
     this.emit("stateChange");
@@ -2168,6 +2708,17 @@ export class BotInstance extends EventEmitter {
   private async cmdPlaylist(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
     if (!cmd.args) return `Usage: ${this.config.commandPrefix}playlist <playlist URL or ID>`;
 
+    const spotifyRef = parseSpotifyRef(cmd.args);
+    if (spotifyRef) {
+      const resolved = await this.getSpotifyBridge().resolve(spotifyRef);
+      return this.loadSpotifyCollection(
+        resolved,
+        cmd.flags.has("a") ? "append" : "replace",
+        requesterName,
+        requesterKey,
+      );
+    }
+
     // A playlist link (#160) names its own platform, so it wins over flags.
     const ref = parsePlaylistRef(cmd.args);
     if (ref) this.assertProviderEnabled(ref.platform);
@@ -2246,6 +2797,16 @@ export class BotInstance extends EventEmitter {
 
   private async cmdAlbum(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
     if (!cmd.args) return `Usage: ${this.config.commandPrefix}album <album name or ID>`;
+    const spotifyRef = parseSpotifyRef(cmd.args);
+    if (spotifyRef) {
+      const resolved = await this.getSpotifyBridge().resolve(spotifyRef);
+      return this.loadSpotifyCollection(
+        resolved,
+        cmd.flags.has("a") ? "append" : "replace",
+        requesterName,
+        requesterKey,
+      );
+    }
     const provider = this.getProvider(cmd.flags);
 
     const explicitId = provider.platform === "subsonic" ? /^id:\s*(\S+)$/i.exec(cmd.args)?.[1] : undefined;
