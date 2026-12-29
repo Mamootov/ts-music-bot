@@ -33,6 +33,7 @@ const messages: Record<string, string> = {
   proxy_error: 'Proxy connection failed. Check that your HTTP/SOCKS5 proxy in Settings is running and reachable.',
   network_blocked: 'Could not reach the audio source. If it is blocked on your network, configure a proxy in Settings.',
   unsupported_url: 'Unsupported URL or no playable audio stream was found.',
+  drm_protected: 'This track is DRM-protected on the source platform and cannot be played directly.',
   upstream_request_failed: 'Upstream source request failed. Check network or proxy connectivity.',
   unknown: 'Could not obtain a playable audio stream. Try another track or check source availability.',
   resolving: 'Resolving audio stream URL; check diagnostics again in a moment.',

@@ -18,6 +18,7 @@ function isDeterministicFailure(code: PlayFailureCode): boolean {
     code === "ffmpeg_missing" ||
     code === "proxy_error" ||
     code === "unsupported_url" ||
+    code === "drm_protected" ||
     code === "source_disabled"
   );
 }

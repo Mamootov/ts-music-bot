@@ -37,12 +37,13 @@ describe("blocksProviderForAdvance", () => {
     expect(blocksProviderForAdvance("source_disabled")).toBe(true);
     expect(blocksProviderForAdvance("not_found")).toBe(false);
     expect(blocksProviderForAdvance("unsupported_url")).toBe(false);
+    expect(blocksProviderForAdvance("drm_protected")).toBe(false);
     expect(blocksProviderForAdvance("unknown")).toBe(false);
   });
 });
 
 describe("resolveUrlWithRetry", () => {
-  it.each(["ytdlp_missing", "ffmpeg_missing", "proxy_error", "unsupported_url", "source_disabled"] as PlayFailureCode[])(
+  it.each(["ytdlp_missing", "ffmpeg_missing", "proxy_error", "unsupported_url", "source_disabled", "drm_protected"] as PlayFailureCode[])(
     "stops immediately on deterministic failure (%s)",
     async (code) => {
       const error = new SongUrlUnavailable({

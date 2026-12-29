@@ -47,6 +47,7 @@ export type PlayFailureCode =
   | "proxy_error"
   | "network_blocked"
   | "unsupported_url"
+  | "drm_protected"
   | "source_disabled"
   | "not_found"
   | "unknown";

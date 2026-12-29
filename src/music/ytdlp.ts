@@ -168,6 +168,20 @@ export function classifyYtDlpError(
     return proxyFailure();
   }
 
+  // 2.5) DRM-protected tracks (deterministic, do not retry)
+  if (
+    lower.includes("drm protected") ||
+    lower.includes("drm protection") ||
+    lower.includes("is drm-protected")
+  ) {
+    return {
+      platform,
+      songId,
+      code: "drm_protected",
+      message: `This track is DRM-protected on ${source} and cannot be streamed directly.`,
+    };
+  }
+
   // 3) Unsupported URL or no playable streams
   if (
     lower.includes("unsupported url") ||

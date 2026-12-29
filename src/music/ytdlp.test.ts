@@ -296,6 +296,69 @@ describe("YtDlpRunner error classification", () => {
     });
   });
 
+  it("classifies SoundCloud and Spotify DRM-protected errors as drm_protected even when SOCKS5 --proxy is in err.message", async () => {
+    const exec = vi.fn<YtDlpExecFn>();
+    const runner = new YtDlpRunner({
+      platform: "linux",
+      existsSync: () => false,
+      exec,
+      getProxyUrl: () => "socks5h://alice:secret@127.0.0.1:1080",
+      getProxyDisplay: () => "socks5://127.0.0.1:1080",
+    });
+
+    exec.mockRejectedValueOnce(
+      Object.assign(
+        new Error("Command failed: yt-dlp --proxy socks5h://alice:secret@127.0.0.1:1080 https://soundcloud.com/theweeknd/blinding-lights"),
+        { stderr: "ERROR: [soundcloud] 123456: This video is DRM protected" },
+      ),
+    );
+    try {
+      await runner.run(["https://soundcloud.com/theweeknd/blinding-lights"], {
+        source: "SoundCloud",
+        songId: "https://soundcloud.com/theweeknd/blinding-lights",
+      });
+      expect.unreachable("should throw drm_protected");
+    } catch (err) {
+      expect(err).toBeInstanceOf(SongUrlUnavailable);
+      const failure = (err as SongUrlUnavailable).failure;
+      expect(failure.code).toBe("drm_protected");
+      expect(failure.message.toLowerCase()).toContain("drm");
+      expect(failure.message).not.toContain("secret");
+      expect(failure.message).not.toContain("Proxy connection failed");
+    }
+
+    exec.mockRejectedValueOnce(
+      Object.assign(
+        new Error("Command failed"),
+        {
+          stderr:
+            "ERROR: [spotify] Please DO NOT open an issue, unless you have evidence that the video is not DRM protected",
+        },
+      ),
+    );
+    await expect(
+      runner.run(["https://open.spotify.com/track/abc123"], {
+        source: "stream",
+        targetUrl: "https://open.spotify.com/track/abc123",
+      }),
+    ).rejects.toMatchObject({
+      name: "SongUrlUnavailable",
+      failure: { code: "drm_protected" },
+    });
+
+    exec.mockRejectedValueOnce(
+      Object.assign(new Error("Command failed"), {
+        stderr: "ERROR: Content blocked by DRM protection",
+      }),
+    );
+    await expect(
+      runner.run(["https://example.com/drm"], { source: "stream" }),
+    ).rejects.toMatchObject({
+      name: "SongUrlUnavailable",
+      failure: { code: "drm_protected" },
+    });
+  });
+
   it("strips ambient HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY env vars even when in-app proxy is disabled (#31)", async () => {
     const exec = vi.fn<YtDlpExecFn>().mockResolvedValueOnce({ stdout: "ok\n", stderr: "" });
     const runner = new YtDlpRunner({
