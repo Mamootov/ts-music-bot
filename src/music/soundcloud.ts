@@ -10,6 +10,163 @@ import {
   type AuthStatus,
 } from "./provider.js";
 import { YtDlpRunner } from "./ytdlp.js";
+import { ProxyConnectionError, type ProxyRuntime } from "../net/proxy.js";
+
+export type SoundCloudProxyClient = Pick<ProxyRuntime, "fetchWithProxy" | "isEnabled">;
+
+export interface SoundCloudPublicMetadata {
+  title: string;
+  artist: string;
+  coverUrl?: string;
+}
+
+const RESERVED_SC_FIRST_SEGMENTS = new Set([
+  "sets",
+  "tracks",
+  "playlists",
+  "discover",
+  "you",
+  "search",
+  "stream",
+  "charts",
+  "upload",
+]);
+
+const RESERVED_SC_SECOND_SEGMENTS = new Set([
+  "sets",
+  "tracks",
+  "likes",
+  "reposts",
+  "following",
+  "followers",
+  "albums",
+  "popular-tracks",
+]);
+
+function humanizeSlug(segment: string): string {
+  let decoded = segment;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    // keep raw segment if percent-encoding is malformed
+  }
+  return decoded.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Derive fallback artist/title metadata from a standard SoundCloud track URL
+ * (`https://soundcloud.com/<artist>/<track-slug>`).
+ */
+export function parseSoundCloudUrlSlug(rawUrl: string): SoundCloudPublicMetadata | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+  if (host !== "soundcloud.com" && host !== "m.soundcloud.com") {
+    return null;
+  }
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+  const artistSeg = segments[0].toLowerCase();
+  const trackSeg = segments[1].toLowerCase();
+  if (RESERVED_SC_FIRST_SEGMENTS.has(artistSeg) || RESERVED_SC_SECOND_SEGMENTS.has(trackSeg)) {
+    return null;
+  }
+  const artist = humanizeSlug(segments[0]);
+  const title = humanizeSlug(segments[1]);
+  if (!title) return null;
+  return { title, artist };
+}
+
+function stripTrailingByAuthor(title: string, authorName: string): string {
+  if (!authorName) return title;
+  const suffix = ` by ${authorName}`;
+  if (title.toLowerCase().endsWith(suffix.toLowerCase())) {
+    const trimmed = title.slice(0, title.length - suffix.length).trim();
+    if (trimmed) return trimmed;
+  }
+  return title;
+}
+
+/**
+ * Resolve public SoundCloud metadata using oEmbed (routed strictly through
+ * `proxyClient.fetchWithProxy()` when supplied), falling back to URL slug parsing
+ * on non-proxy errors or non-200 responses.
+ */
+export async function resolveSoundCloudPublicMetadata(
+  rawUrl: string,
+  proxyClient?: SoundCloudProxyClient,
+): Promise<SoundCloudPublicMetadata | null> {
+  const trimmedUrl = rawUrl.trim();
+  const slug = parseSoundCloudUrlSlug(trimmedUrl);
+  const oembedUrl = `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(trimmedUrl)}`;
+
+  try {
+    let res: Response;
+    if (proxyClient) {
+      res = await proxyClient.fetchWithProxy(oembedUrl, {
+        method: "GET",
+        timeoutMs: 8_000,
+        maxResponseBytes: 256 * 1024,
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "Mozilla/5.0 (compatible; TSMusicBot/1.0)",
+        },
+      });
+    } else {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error("oEmbed probe timed out")), 8_000);
+      try {
+        res = await fetch(oembedUrl, {
+          method: "GET",
+          signal: controller.signal,
+          headers: {
+            Accept: "application/json",
+            "User-Agent": "Mozilla/5.0 (compatible; TSMusicBot/1.0)",
+          },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    if (res.ok) {
+      const data = (await res.json()) as {
+        title?: unknown;
+        author_name?: unknown;
+        thumbnail_url?: unknown;
+      };
+      const rawTitle = typeof data?.title === "string" ? data.title.trim() : "";
+      if (rawTitle) {
+        const authorName = typeof data.author_name === "string" ? data.author_name.trim() : "";
+        const cleanTitle = stripTrailingByAuthor(rawTitle, authorName);
+        const coverUrl = typeof data.thumbnail_url === "string" ? data.thumbnail_url.trim() : "";
+        return {
+          title: cleanTitle,
+          artist: authorName || slug?.artist || "",
+          ...(coverUrl ? { coverUrl } : {}),
+        };
+      }
+    } else {
+      void res.body?.cancel().catch(() => {});
+    }
+  } catch (err) {
+    if (err instanceof ProxyConnectionError) {
+      throw new SongUrlUnavailable({
+        platform: "soundcloud",
+        songId: trimmedUrl,
+        code: "proxy_error",
+        message: err.message,
+      });
+    }
+    // Non-proxy oEmbed failure falls back to URL slug parsing below
+  }
+
+  return slug;
+}
 
 interface YtDlpSoundCloudEntry {
   id?: string;
@@ -31,7 +188,7 @@ function resolveEntryId(entry: YtDlpSoundCloudEntry): string {
 function entryToSong(entry: YtDlpSoundCloudEntry): Song {
   return {
     id: resolveEntryId(entry),
-    name: entry.title ?? "Unknown",
+    name: entry.title?.trim() || "Unknown",
     artist: entry.artist ?? entry.uploader ?? entry.creator ?? "SoundCloud",
     album: "SoundCloud",
     duration: Math.round(entry.duration ?? 0),
@@ -50,9 +207,15 @@ export class SoundCloudProvider implements MusicProvider {
   readonly platform = "soundcloud" as const;
   private quality = "bestaudio";
   private readonly ytdlp: YtDlpRunner;
+  private readonly proxyClient?: SoundCloudProxyClient;
 
-  constructor(ytdlp?: YtDlpRunner) {
+  constructor(ytdlp?: YtDlpRunner, proxyClient?: SoundCloudProxyClient) {
     this.ytdlp = ytdlp ?? new YtDlpRunner();
+    this.proxyClient = proxyClient;
+  }
+
+  resolvePublicMetadata(songId: string): Promise<SoundCloudPublicMetadata | null> {
+    return resolveSoundCloudPublicMetadata(toSoundCloudUrl(songId), this.proxyClient);
   }
 
   async search(query: string, limit = 5, offset = 0): Promise<SearchResult> {
@@ -107,18 +270,36 @@ export class SoundCloudProvider implements MusicProvider {
 
   async getSongDetail(songId: string): Promise<Song | null> {
     const url = toSoundCloudUrl(songId);
-    const raw = await this.ytdlp.run(
-      [url, "--dump-json", "--no-warnings", "--quiet"],
-      {
-        platform: "soundcloud",
-        source: "SoundCloud",
-        songId,
-        targetUrl: url,
-      },
-    );
-    const firstLine = raw.trim().split(/\r?\n/).find(Boolean);
-    if (!firstLine) return null;
-    return entryToSong(JSON.parse(firstLine) as YtDlpSoundCloudEntry);
+    try {
+      const raw = await this.ytdlp.run(
+        [url, "--dump-json", "--no-warnings", "--quiet"],
+        {
+          platform: "soundcloud",
+          source: "SoundCloud",
+          songId,
+          targetUrl: url,
+        },
+      );
+      const firstLine = raw.trim().split(/\r?\n/).find(Boolean);
+      if (!firstLine) return null;
+      return entryToSong(JSON.parse(firstLine) as YtDlpSoundCloudEntry);
+    } catch (err) {
+      if (err instanceof SongUrlUnavailable && err.failure.code === "drm_protected") {
+        const meta = await resolveSoundCloudPublicMetadata(url, this.proxyClient);
+        if (meta?.title) {
+          return {
+            id: url,
+            name: meta.title,
+            artist: meta.artist || "SoundCloud",
+            album: "SoundCloud",
+            duration: 0,
+            coverUrl: meta.coverUrl ?? "",
+            platform: "soundcloud",
+          };
+        }
+      }
+      throw err;
+    }
   }
 
   async getPlaylistSongs(playlistId: string): Promise<Song[]> {

@@ -1,7 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
-import { SoundCloudProvider } from "./soundcloud.js";
+import {
+  SoundCloudProvider,
+  parseSoundCloudUrlSlug,
+  resolveSoundCloudPublicMetadata,
+} from "./soundcloud.js";
 import { YtDlpRunner, YTDLP_MISSING_HINT, type YtDlpExecFn } from "./ytdlp.js";
 import { SongUrlUnavailable } from "./provider.js";
+import { ProxyConnectionError } from "../net/proxy.js";
 
 function makeRunner(execImpl: YtDlpExecFn, opts: { proxyUrl?: string; proxyDisplay?: string } = {}) {
   const exec = vi.fn<YtDlpExecFn>(execImpl);
@@ -151,5 +156,110 @@ describe("SoundCloudProvider (T052)", () => {
       expect((err as SongUrlUnavailable).failure.code).toBe("network_blocked");
       expect((err as SongUrlUnavailable).failure.message).toContain("SoundCloud");
     }
+  });
+
+  it("parses SoundCloud URL slugs and rejects sets/short links/non-SoundCloud hosts", () => {
+    expect(parseSoundCloudUrlSlug("https://soundcloud.com/theweeknd/blinding-lights")).toEqual({
+      title: "blinding lights",
+      artist: "theweeknd",
+    });
+    expect(parseSoundCloudUrlSlug("https://m.soundcloud.com/kanye_west/heartless?si=abc")).toEqual({
+      title: "heartless",
+      artist: "kanye west",
+    });
+    expect(parseSoundCloudUrlSlug("https://soundcloud.com/dj/sets/chill-mix")).toBeNull();
+    expect(parseSoundCloudUrlSlug("https://on.soundcloud.com/xyz123")).toBeNull();
+    expect(parseSoundCloudUrlSlug("https://example.com/artist/track")).toBeNull();
+  });
+
+  it("resolves public metadata via proxyClient.fetchWithProxy oEmbed, strips 'by <author>', falls back to slug on 404, and propagates ProxyConnectionError", async () => {
+    const fetchWithProxy = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () =>
+      new Response(
+        JSON.stringify({
+          title: "Blinding Lights by The Weeknd",
+          author_name: "The Weeknd",
+          thumbnail_url: "https://i1.sndcdn.com/blinding.jpg",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const proxyClient = { fetchWithProxy, isEnabled: () => true };
+
+    const meta = await resolveSoundCloudPublicMetadata(
+      "https://soundcloud.com/theweeknd/blinding-lights",
+      proxyClient,
+    );
+    expect(fetchWithProxy).toHaveBeenCalledTimes(1);
+    expect(fetchWithProxy.mock.calls[0][0]).toContain("https://soundcloud.com/oembed?format=json&url=");
+    expect(meta).toEqual({
+      title: "Blinding Lights",
+      artist: "The Weeknd",
+      coverUrl: "https://i1.sndcdn.com/blinding.jpg",
+    });
+
+    fetchWithProxy.mockResolvedValueOnce(new Response("Not Found", { status: 404 }));
+    const fallback = await resolveSoundCloudPublicMetadata(
+      "https://soundcloud.com/kanyewest/heartless",
+      proxyClient,
+    );
+    expect(fallback).toEqual({ title: "heartless", artist: "kanyewest" });
+
+    fetchWithProxy.mockRejectedValueOnce(
+      new ProxyConnectionError({ protocol: "socks5", host: "127.0.0.1", port: 1080 }),
+    );
+    await expect(
+      resolveSoundCloudPublicMetadata("https://soundcloud.com/theweeknd/blinding-lights", proxyClient),
+    ).rejects.toMatchObject({
+      name: "SongUrlUnavailable",
+      failure: { code: "proxy_error" },
+    });
+  });
+
+  it("recovers public metadata in getSongDetail when yt-dlp fails with drm_protected and trims empty titles to Unknown", async () => {
+    const fetchWithProxy = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          title: "Raindance by Dave",
+          author_name: "Dave",
+          thumbnail_url: "https://i1.sndcdn.com/raindance.jpg",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const proxyClient = { fetchWithProxy, isEnabled: () => true };
+
+    const drmRunner = makeRunner(async (_bin, args) => {
+      if (args.includes("--flat-playlist")) {
+        return {
+          stdout: JSON.stringify({ id: "1", title: "   ", uploader: "SC", url: "https://soundcloud.com/a/untitled" }) + "\n",
+          stderr: "",
+        };
+      }
+      throw Object.assign(new Error("Command failed"), {
+        stderr: "ERROR: [soundcloud] 999: This video is DRM protected",
+      });
+    });
+
+    const provider = new SoundCloudProvider(drmRunner.runner, proxyClient);
+    const detail = await provider.getSongDetail("https://soundcloud.com/santandave/raindance");
+    expect(detail).toEqual({
+      id: "https://soundcloud.com/santandave/raindance",
+      name: "Raindance",
+      artist: "Dave",
+      album: "SoundCloud",
+      duration: 0,
+      coverUrl: "https://i1.sndcdn.com/raindance.jpg",
+      platform: "soundcloud",
+    });
+
+    const playlist = await provider.getPlaylistSongs("https://soundcloud.com/a/sets/test");
+    expect(playlist[0].name).toBe("Unknown");
+
+    // Unresolvable short link + oEmbed 404 still rethrows drm_protected
+    fetchWithProxy.mockResolvedValueOnce(new Response("Not found", { status: 404 }));
+    await expect(provider.getSongDetail("https://on.soundcloud.com/drmshort")).rejects.toMatchObject({
+      name: "SongUrlUnavailable",
+      failure: { code: "drm_protected" },
+    });
   });
 });
