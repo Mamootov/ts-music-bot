@@ -121,6 +121,19 @@ export interface FavoritePlaylist {
   createdAt: string;
 }
 
+export interface FavoriteTrack {
+  id: number;
+  userId: string;
+  platform: string;
+  songId: string;
+  name: string;
+  artist: string;
+  album: string;
+  duration: number;
+  coverUrl: string;
+  createdAt: string;
+}
+
 export interface BotDatabase {
   db: Database.Database;
   addPlayHistory(entry: PlayHistoryEntry): void;
@@ -143,6 +156,11 @@ export interface BotDatabase {
   removeFavorite(userId: string, playlistId: string, platform: string): boolean;
   getFavorites(userId: string): FavoritePlaylist[];
   isFavorited(userId: string, playlistId: string, platform: string): boolean;
+  addFavoriteTrack(userId: string, track: { platform: string; songId: string; name: string; artist: string; album: string; duration: number; coverUrl: string }): FavoriteTrack;
+  removeFavoriteTrack(userId: string, songId: string, platform: string): boolean;
+  removeFavoriteTrackById(userId: string, id: number): boolean;
+  getFavoriteTracks(userId: string): FavoriteTrack[];
+  isTrackFavorited(userId: string, songId: string, platform: string): boolean;
   saveQueue(ownerId: string, name: string, songs: StoredSong[]): SavedQueue;
   listSavedQueues(ownerId: string, includeShared: boolean): SavedQueueMeta[];
   getSavedQueue(id: number): SavedQueue | null;
@@ -352,6 +370,22 @@ function initTables(db: Database.Database): void {
       UNIQUE(userId, platform, playlistId)
     );
     CREATE INDEX IF NOT EXISTS idx_favorites_userId ON favorite_playlists(userId);
+
+    CREATE TABLE IF NOT EXISTS favorite_tracks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      userId TEXT NOT NULL,
+      platform TEXT NOT NULL,
+      songId TEXT NOT NULL,
+      name TEXT NOT NULL,
+      artist TEXT NOT NULL DEFAULT '',
+      album TEXT NOT NULL DEFAULT '',
+      duration REAL NOT NULL DEFAULT 0,
+      coverUrl TEXT NOT NULL DEFAULT '',
+      createdAt TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
+      UNIQUE(userId, platform, songId)
+    );
+    CREATE INDEX IF NOT EXISTS idx_favorite_tracks_userId ON favorite_tracks(userId);
 
     CREATE TABLE IF NOT EXISTS user_permissions (
       userId     TEXT NOT NULL,
@@ -596,6 +630,28 @@ export function createDatabase(dbPath: string): BotDatabase {
     SELECT 1 FROM favorite_playlists WHERE userId = ? AND playlistId = ? AND platform = ?
   `);
 
+  const insertFavoriteTrack = db.prepare(`
+    INSERT INTO favorite_tracks (userId, platform, songId, name, artist, album, duration, coverUrl)
+    VALUES (@userId, @platform, @songId, @name, @artist, @album, @duration, @coverUrl)
+  `);
+  const selectFavoriteTrackByKey = db.prepare(`
+    SELECT id, userId, platform, songId, name, artist, album, duration, coverUrl, createdAt
+    FROM favorite_tracks WHERE userId = ? AND platform = ? AND songId = ?
+  `);
+  const deleteFavoriteTrack = db.prepare(`
+    DELETE FROM favorite_tracks WHERE userId = ? AND songId = ? AND platform = ?
+  `);
+  const deleteFavoriteTrackByIdStmt = db.prepare(`
+    DELETE FROM favorite_tracks WHERE userId = ? AND id = ?
+  `);
+  const selectFavoriteTracks = db.prepare(`
+    SELECT id, userId, platform, songId, name, artist, album, duration, coverUrl, createdAt
+    FROM favorite_tracks WHERE userId = ? ORDER BY createdAt DESC, id DESC
+  `);
+  const checkTrackFavorited = db.prepare(`
+    SELECT 1 FROM favorite_tracks WHERE userId = ? AND songId = ? AND platform = ?
+  `);
+
   const parseSongs = (raw: string): StoredSong[] => {
     try {
       const v = JSON.parse(raw);
@@ -808,6 +864,36 @@ export function createDatabase(dbPath: string): BotDatabase {
     isFavorited(userId, playlistId, platform) {
       const row = checkFavorited.get(userId, playlistId, platform);
       return row !== undefined;
+    },
+
+    addFavoriteTrack(userId, track) {
+      insertFavoriteTrack.run({
+        userId,
+        platform: track.platform,
+        songId: track.songId,
+        name: track.name,
+        artist: track.artist,
+        album: track.album,
+        duration: Number.isFinite(track.duration) && track.duration > 0 ? track.duration : 0,
+        coverUrl: track.coverUrl,
+      });
+      return selectFavoriteTrackByKey.get(userId, track.platform, track.songId) as FavoriteTrack;
+    },
+
+    removeFavoriteTrack(userId, songId, platform) {
+      return deleteFavoriteTrack.run(userId, songId, platform).changes > 0;
+    },
+
+    removeFavoriteTrackById(userId, id) {
+      return deleteFavoriteTrackByIdStmt.run(userId, id).changes > 0;
+    },
+
+    getFavoriteTracks(userId) {
+      return selectFavoriteTracks.all(userId) as FavoriteTrack[];
+    },
+
+    isTrackFavorited(userId, songId, platform) {
+      return checkTrackFavorited.get(userId, songId, platform) !== undefined;
     },
 
     saveQueue(ownerId, name, songs) {

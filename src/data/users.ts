@@ -9,6 +9,8 @@ export type UserRole = "admin" | "member" | "guest";
 /** Reserved synthetic principal for login-less guest sessions. */
 export const GUEST_USER_ID = "__guest__";
 export const GUEST_USERNAME = "Guest";
+/** Default accent color assigned to newly created accounts (Studio Deck v2 Spotify Emerald). */
+export const DEFAULT_USER_ACCENT = "#1db954";
 
 export interface UserRow {
   id: string;
@@ -48,7 +50,7 @@ export function createUserStore(db: Database.Database): UserStore {
   const countStmt = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role != 'guest'");
   const countAdminsStmt = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'");
   const insertStmt = db.prepare(
-    "INSERT INTO users (id, username, passwordHash, createdAt, updatedAt, role) VALUES (?, ?, ?, ?, ?, ?)"
+    "INSERT INTO users (id, username, passwordHash, createdAt, updatedAt, role, accentColor) VALUES (?, ?, ?, ?, ?, ?, ?)"
   );
   const findByUsernameStmt = db.prepare(
     "SELECT id, username, passwordHash, createdAt, updatedAt, role FROM users WHERE username = ? COLLATE NOCASE"
@@ -69,7 +71,7 @@ export function createUserStore(db: Database.Database): UserStore {
 
   return {
     getAccentColor(userId) {
-      return (db.prepare("SELECT accentColor FROM users WHERE id = ?").get(userId) as { accentColor: string } | undefined)?.accentColor ?? "#335eea";
+      return (db.prepare("SELECT accentColor FROM users WHERE id = ?").get(userId) as { accentColor: string } | undefined)?.accentColor ?? DEFAULT_USER_ACCENT;
     },
     setAccentColor(userId, color) {
       return db.prepare("UPDATE users SET accentColor = ?, updatedAt = ? WHERE id = ? AND role != 'guest'").run(color, Date.now(), userId).changes > 0;
@@ -87,7 +89,7 @@ export function createUserStore(db: Database.Database): UserStore {
       const id = randomUUID();
       const now = Date.now();
       try {
-        insertStmt.run(id, username, hash, now, now, role);
+        insertStmt.run(id, username, hash, now, now, role, DEFAULT_USER_ACCENT);
       } catch (err) {
         if (err && typeof err === "object" && (err as { code?: string }).code === "SQLITE_CONSTRAINT_UNIQUE") {
           throw new UsernameTakenError(username);
@@ -105,7 +107,7 @@ export function createUserStore(db: Database.Database): UserStore {
         const count = (countStmt.get() as { n: number }).n;
         if (count !== 0) return null;
         try {
-          insertStmt.run(id, username, hash, now, now, "admin");
+          insertStmt.run(id, username, hash, now, now, "admin", DEFAULT_USER_ACCENT);
         } catch (err) {
           if (err && typeof err === "object" && (err as { code?: string }).code === "SQLITE_CONSTRAINT_UNIQUE") {
             return null;

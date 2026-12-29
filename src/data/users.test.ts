@@ -223,4 +223,11 @@ describe("guest row exclusion", () => {
     // The guest row still exists.
     expect(users.findById(GUEST_USER_ID)).not.toBeNull();
   });
+
+  it("assigns Studio Deck Spotify Emerald (#1db954) accent to newly created accounts", async () => {
+    const first = await users.createFirstUser("admin1", "password123");
+    const member = await users.createUser("member1", "password123", "member");
+    expect(users.getAccentColor(first!.id)).toBe("#1db954");
+    expect(users.getAccentColor(member.id)).toBe("#1db954");
+  });
 });

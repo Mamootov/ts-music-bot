@@ -4,7 +4,7 @@ import cookieParser from "cookie-parser";
 import request from "supertest";
 import pino from "pino";
 import { createDatabase, type BotDatabase } from "../../data/database.js";
-import { createUserStore, type UserStore } from "../../data/users.js";
+import { createUserStore, DEFAULT_USER_ACCENT, type UserStore } from "../../data/users.js";
 import { createSessionStore, type SessionStore } from "../../data/sessions.js";
 import { createApiKeyStore, type ApiKeyStore } from "../../data/api-keys.js";
 import { createAuditStore } from "../../data/audit.js";
@@ -137,7 +137,7 @@ describe("session router", () => {
     expect(updated.status).toBe(200);
     expect(updated.body.accentColor).toBe('#8b5cf6');
     expect((await request(app).get('/api/session/me').set('Cookie', cookieB)).body.accentColor).toBe('#8b5cf6');
-    expect(users.getAccentColor(bob.id)).toBe('#335eea');
+    expect(users.getAccentColor(bob.id)).toBe(DEFAULT_USER_ACCENT);
   });
 
   it("rejects anonymous and invalid preference updates without altering the account", async () => {
@@ -147,7 +147,7 @@ describe("session router", () => {
     for (const accentColor of ['red', '#fff', '#zzzzzz', null, 123]) {
       expect((await request(app).put('/api/session/preferences').set('Cookie', cookie).send({ accentColor })).status).toBe(400);
     }
-    expect(users.getAccentColor(alice.id)).toBe('#335eea');
+    expect(users.getAccentColor(alice.id)).toBe(DEFAULT_USER_ACCENT);
   });
 
   it("POST /logout deletes the session and clears the cookie", async () => {
