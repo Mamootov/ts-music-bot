@@ -1,29 +1,36 @@
 <template>
   <div class="playlist-page">
-    <button class="back-btn" @click="$router.back()">
+    <button type="button" class="back-btn" @click="$router.back()">
       <Icon icon="mdi:arrow-left" />
       Back
     </button>
-    <div v-if="loading" class="loading">Loading...</div>
+
+    <div v-if="loading" class="empty-state">Loading {{ kind }}...</div>
 
     <template v-else-if="playlist">
-      <!-- Hero Header -->
       <div class="playlist-hero">
-        <CoverArt :url="playlist.coverUrl" :size="200" :radius="14" :show-shadow="true" />
+        <CoverArt :url="playlist.coverUrl" :size="176" :radius="10" class="hero-art" />
         <div class="playlist-meta">
-          <h1 class="playlist-title">{{ playlist.name }}</h1>
-          <p class="playlist-desc" v-if="playlist.description">{{ playlist.description }}</p>
-          <div class="playlist-stats">
+          <div class="playlist-kicker">
+            <span class="source-dot" :class="`src-${platform}`" />
+            <span>{{ PLATFORM_LABELS[platform] ?? platform }}</span>
+            <span class="meta-sep">·</span>
+            <span>{{ kind === 'album' ? 'Album' : 'Playlist' }}</span>
+          </div>
+          <h1 class="playlist-title"><bdi>{{ playlist.name }}</bdi></h1>
+          <p v-if="playlist.description" class="playlist-desc"><bdi>{{ playlist.description }}</bdi></p>
+          <div class="playlist-stats mono">
             {{ songs.length }} {{ songs.length === 1 ? 'track' : 'tracks' }}
           </div>
           <div class="playlist-actions">
-            <button v-if="canPlayAll" class="play-all-btn" @click="playAll">
+            <button v-if="canPlayAll" type="button" class="btn btn-accent" @click="playAll">
               <Icon icon="mdi:play" />
-              Play All
+              Play all
             </button>
             <button
-              v-if="kind === 'playlist'"
-              class="fav-btn"
+              v-if="kind === 'playlist' && !isGuest"
+              type="button"
+              class="btn btn-secondary"
               :class="{ favorited }"
               @click="toggleFavorite"
             >
@@ -34,14 +41,22 @@
         </div>
       </div>
 
-      <!-- Song List -->
-      <div class="song-list">
+      <div class="track-table">
+        <div class="track-header">
+          <span style="text-align:center">#</span>
+          <span>Title</span>
+          <span>Artist</span>
+          <span class="col-source">Source</span>
+          <span />
+          <span style="text-align:end">Time</span>
+          <span />
+        </div>
         <SongCard
           v-for="(song, i) in songs"
-          :key="song.id"
+          :key="`${song.platform}-${song.id}-${i}`"
           :song="song"
           :index="i + 1"
-          :active="store.currentSong?.id === song.id"
+          :active="store.currentSong?.id === song.id && store.currentSong?.platform === song.platform"
           @play="store.playSong(song)"
           @playNext="store.playNextSong(song)"
           @add="store.addSong(song)"
@@ -49,29 +64,28 @@
       </div>
     </template>
 
-    <div v-else class="loading">{{ kind === 'album' ? 'Album' : 'Playlist' }} not found or failed to load</div>
+    <div v-else class="empty-state">
+      {{ kind === 'album' ? 'Album' : 'Playlist' }} not found or failed to load.
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
 import { usePlayerStore, type Platform, type Song } from '../stores/player.js';
 import { useSession } from '../composables/useSession.js';
+import { PLATFORM_LABELS } from '../utils/trackDisplay.js';
 import CoverArt from '../components/CoverArt.vue';
 import SongCard from '../components/SongCard.vue';
 
 const store = usePlayerStore();
 const route = useRoute();
-const { guestCan } = useSession();
+const { guestCan, isGuest } = useSession();
 
-// "Play all" loads + plays the whole collection (clears the queue). Members
-// need player.control; guests need the playCollection flag (issue #103).
 const canPlayAll = computed(() => store.canUsePlayback('player.control') || guestCan('playCollection'));
-
-// Song type imported above.
 
 interface PlaylistDetail {
   id: string;
@@ -81,7 +95,7 @@ interface PlaylistDetail {
   songCount: number;
 }
 
-const kind = computed(() => (route.meta.kind as string) ?? 'playlist'); // 'playlist' | 'album'
+const kind = computed(() => (route.meta.kind as string) ?? 'playlist');
 const rawId = computed(() => String(route.params.id ?? ''));
 const platform = computed(() => ((route.query.platform as string) || 'youtube') as Platform);
 
@@ -116,14 +130,15 @@ async function loadCollection() {
     return;
   }
 
-  const detailUrl = currentKind === 'album'
-    ? `/api/music/album/${encodedId}/detail`
-    : `/api/music/playlist/${encodedId}/detail`;
-  const songsUrl = currentKind === 'album'
-    ? `/api/music/album/${encodedId}`
-    : `/api/music/playlist/${encodedId}`;
+  const detailUrl =
+    currentKind === 'album'
+      ? `/api/music/album/${encodedId}/detail`
+      : `/api/music/playlist/${encodedId}/detail`;
+  const songsUrl =
+    currentKind === 'album'
+      ? `/api/music/album/${encodedId}`
+      : `/api/music/playlist/${encodedId}`;
 
-  // allSettled so we still show tracks if the optional detail call 404s.
   const [detailRes, songsRes] = await Promise.allSettled([
     axios.get(detailUrl, { params: { platform: plat } }),
     axios.get(songsUrl, { params: { platform: plat } }),
@@ -137,21 +152,15 @@ async function loadCollection() {
   if (detail) {
     playlist.value = detail;
   } else if (songList.length > 0) {
-    const fallbackName = currentKind === 'album'
-      ? (songList[0]?.album || 'Album')
-      : 'Playlist';
     playlist.value = {
       id,
-      name: fallbackName,
+      name: currentKind === 'album' ? (songList[0]?.album || 'Album') : 'Playlist',
       description: '',
       coverUrl: songList[0]?.coverUrl ?? '',
       songCount: songList.length,
     };
   } else {
     playlist.value = null;
-    if (detailRes.status === 'rejected') {
-      console.error('Failed to load detail:', (detailRes.reason as any)?.response?.status, (detailRes.reason as any)?.message);
-    }
   }
   songs.value = songList;
   loading.value = false;
@@ -166,9 +175,7 @@ async function toggleFavorite() {
   const plat = platform.value;
   if (favorited.value) {
     const fav = store.favoritedPlaylists.find((f) => f.playlistId === id && f.platform === plat);
-    if (fav) {
-      await store.removeFavorite(fav.id);
-    }
+    if (fav) await store.removeFavorite(fav.id);
   } else {
     await store.addFavorite({
       platform: plat,
@@ -182,114 +189,84 @@ async function toggleFavorite() {
 </script>
 
 <style lang="scss" scoped>
-.back-btn {
+.playlist-page {
   display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.back-btn {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 14px;
-  opacity: 0.7;
-  margin-bottom: 16px;
-  transition: opacity var(--transition-fast);
-  &:hover { opacity: 1; }
+  font-size: 13px;
+  color: var(--text-secondary);
+  width: fit-content;
+
+  &:hover {
+    color: var(--text-primary);
+  }
 }
 
 .playlist-hero {
   display: flex;
-  gap: 32px;
-  margin-bottom: 36px;
+  align-items: center;
+  gap: 24px;
+
+  @media (max-width: 768px) {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 16px;
+  }
+}
+
+.hero-art {
+  box-shadow: var(--shadow-art);
 }
 
 .playlist-meta {
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.playlist-kicker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .playlist-title {
-  font-size: 28px;
-  font-weight: 800;
-  margin-bottom: 8px;
+  font-size: 26px;
+  font-weight: 600;
+  margin: 0;
+  line-height: 1.25;
 }
 
 .playlist-desc {
   font-size: 13px;
   color: var(--text-secondary);
-  margin-bottom: 8px;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  margin: 0;
+  max-width: 600px;
 }
 
 .playlist-stats {
   font-size: 12px;
-  color: var(--text-tertiary);
-  margin-bottom: 16px;
-}
-
-.play-all-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 28px;
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  border-radius: var(--radius-lg);
-  font-size: 14px;
-  font-weight: 600;
-  width: fit-content;
-  transition: transform var(--transition-fast);
-
-  &:hover { transform: scale(1.04); }
-  &:active { transform: scale(0.96); }
+  color: var(--text-muted);
 }
 
 .playlist-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  margin-top: 4px;
 }
 
-.fav-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 20px;
-  background: transparent;
-  color: var(--text-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg);
-  font-size: 14px;
-  font-weight: 500;
-  transition: all var(--transition-fast);
-  cursor: pointer;
-
-  &:hover {
-    color: var(--color-primary);
-    border-color: var(--color-primary);
-    background: var(--color-primary-8);
-  }
-
-  &.favorited {
-    color: #e74c3c;
-    border-color: #e74c3c;
-    background: rgba(231, 76, 60, 0.08);
-
-    &:hover {
-      background: rgba(231, 76, 60, 0.15);
-    }
-  }
-}
-
-.song-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.loading {
-  text-align: center;
-  padding: 60px;
-  color: var(--text-secondary);
+.favorited {
+  color: var(--accent-ink);
+  border-color: var(--accent-border);
 }
 </style>

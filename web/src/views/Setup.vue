@@ -220,15 +220,15 @@ async function saveJellyfinAndNext() {
 
 <style lang="scss" scoped>
 .setup-wizard {
-  max-width: 560px;
+  max-width: 520px;
   margin: 0 auto;
-  padding-top: 40px;
+  padding: 48px 20px;
 }
 
 .steps {
   display: flex;
   justify-content: space-between;
-  margin-bottom: 48px;
+  margin-bottom: 36px;
 }
 
 .step {
@@ -237,118 +237,128 @@ async function saveJellyfinAndNext() {
 }
 
 .step-dot {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-weight: 700;
-  font-size: 14px;
-  background: var(--hover-bg);
-  margin-bottom: 8px;
-  opacity: 0.5;
+  font-weight: 600;
+  font-size: 13px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  color: var(--text-muted);
+  margin-bottom: 6px;
 }
 
-.step.active .step-dot {
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  opacity: 1;
-}
-
+.step.active .step-dot,
 .step.done .step-dot {
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  opacity: 0.7;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-on);
 }
 
 .step-label {
   font-size: 12px;
-  opacity: 0.5;
+  color: var(--text-muted);
 }
 
-.step.active .step-label { opacity: 1; color: var(--color-primary); }
+.step.active .step-label {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.step-content {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-xl);
+  padding: 24px;
+}
 
 .step-content h2 {
-  font-size: 28px;
-  font-weight: 700;
-  margin-bottom: 8px;
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0 0 8px;
 }
 
 .subtitle {
+  font-size: 13px;
   color: var(--text-secondary);
-  margin-bottom: 32px;
+  margin: 0 0 24px;
 }
 
 .form-group {
-  margin-bottom: 20px;
+  margin-bottom: 14px;
 
   label {
     display: block;
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
     margin-bottom: 6px;
-    opacity: 0.8;
   }
 }
 
 .input {
   width: 100%;
-  padding: 10px 14px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  font-size: 14px;
+  height: 36px;
+  padding: 0 12px;
+  background: var(--bg-rail);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  font-size: 13px;
   color: var(--text-primary);
   outline: none;
-  font-family: inherit;
 
   &:focus {
-    border-color: var(--color-primary);
+    border-color: var(--accent);
   }
   &.disabled {
-    opacity: 0.4;
+    opacity: 0.45;
     cursor: not-allowed;
   }
 }
 
 .btn-primary {
-  padding: 10px 32px;
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  border-radius: var(--radius-md);
-  font-size: 14px;
-  font-weight: 600;
-  transition: transform var(--transition-fast);
-
-  &:hover { transform: scale(1.04); }
-  &:active { transform: scale(0.96); }
+  height: 36px;
+  padding: 0 20px;
+  background: var(--accent);
+  color: var(--accent-on);
+  border-radius: var(--r-full);
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .btn-secondary {
-  padding: 10px 32px;
-  background: var(--hover-bg);
-  border-radius: var(--radius-md);
-  font-size: 14px;
-  font-weight: 600;
+  height: 36px;
+  padding: 0 18px;
+  background: var(--bg-rail);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-full);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
 }
 
 .btn-row {
   display: flex;
-  gap: 12px;
-  margin-top: 32px;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 24px;
 }
 
 .test-message {
-  font-size: 13px;
-  color: #e67e22;
-  margin-top: -6px;
+  font-size: 12px;
+  color: var(--warning);
+  margin-top: 6px;
 
-  &.ok { color: var(--color-online, #22c55e); }
+  &.ok {
+    color: var(--online);
+  }
 }
 
 .done-step {
   text-align: center;
-  padding-top: 60px;
+  padding: 40px 24px;
 }
 </style>

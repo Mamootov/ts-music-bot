@@ -1,37 +1,46 @@
 <template>
   <div class="lyrics-page" :style="bgStyle">
     <div class="lyrics-overlay" />
-    <button class="back-btn" @click="goBack">
+    <button type="button" class="back-btn" @click="goBack">
       <Icon icon="mdi:arrow-left" />
       Back
     </button>
 
     <div v-if="currentSong" class="lyrics-content">
       <div class="lyrics-left">
-        <CoverArt :url="currentSong.coverUrl" :size="280" :radius="14" :show-shadow="true" />
+        <CoverArt :url="currentSong.coverUrl" :size="240" :radius="12" class="lyrics-art" />
         <div class="song-meta">
-          <div class="song-name">{{ currentSong.name }}</div>
-          <div class="song-artist">{{ currentSong.artist }}</div>
+          <div class="song-name"><bdi>{{ currentSong.name }}</bdi></div>
+          <div class="song-artist"><bdi>{{ currentSong.artist }}</bdi></div>
+          <div v-if="canSeek && !unsynced && lines.length > 0" class="seek-hint">
+            Click any line to seek
+          </div>
         </div>
       </div>
 
       <div class="lyrics-right" :class="{ 'lyrics-untimed': unsynced }">
-        <div v-if="loading" class="lyrics-loading">Loading lyrics...</div>
+        <div v-if="loading" class="lyrics-empty">Loading lyrics...</div>
         <div v-else-if="lines.length === 0" class="lyrics-empty">No lyrics available</div>
-        <div v-else-if="unsynced" class="lyrics-plain">{{ plainLyrics }}</div>
-        <div v-else class="lyrics-scroll" ref="scrollContainer">
-          <div class="lyrics-inner" :style="{ transform: `translateY(${scrollOffset}px)`, transition: 'transform 0.6s cubic-bezier(0.25, 0.1, 0.25, 1)' }">
+        <div v-else-if="unsynced" class="lyrics-plain"><bdi>{{ plainLyrics }}</bdi></div>
+        <div v-else ref="scrollContainer" class="lyrics-scroll">
+          <div
+            class="lyrics-inner"
+            :style="{
+              transform: `translateY(${scrollOffset}px)`,
+              transition: 'transform 0.55s cubic-bezier(0.22, 1, 0.36, 1)',
+            }"
+          >
             <div class="lyrics-spacer" />
             <div
               v-for="(line, i) in lines"
               :key="i"
-              :ref="el => { if (el) lineRefs[i] = el as HTMLElement }"
+              :ref="(el) => { if (el) lineRefs[i] = el as HTMLElement; }"
               class="lyrics-line"
-              :class="{ active: i === activeLine }"
+              :class="{ active: i === activeLine, seekable: canSeek }"
               @click="seekToLine(i)"
             >
-              <div class="lyrics-text">{{ line.text }}</div>
-              <div v-if="line.translation" class="lyrics-translation">{{ line.translation }}</div>
+              <div class="lyrics-text"><bdi>{{ line.text }}</bdi></div>
+              <div v-if="line.translation" class="lyrics-translation"><bdi>{{ line.translation }}</bdi></div>
             </div>
             <div class="lyrics-spacer" />
           </div>
@@ -39,30 +48,29 @@
       </div>
     </div>
 
-    <div v-else class="no-song">
-      Nothing is currently playing
-    </div>
+    <div v-else class="no-song">Nothing is currently playing</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
 import { usePlayerStore } from '../stores/player.js';
+import { useSession } from '../composables/useSession.js';
 import CoverArt from '../components/CoverArt.vue';
 
 const router = useRouter();
 const store = usePlayerStore();
+const { guestCan } = useSession();
 const currentSong = computed(() => store.currentSong);
+const canTransport = computed(() => store.canUsePlayback('player.control') || guestCan('transport'));
+const canSeek = computed(() => canTransport.value && (currentSong.value?.duration ?? 0) > 0);
 
 function goBack() {
-  if (window.history.length > 1) {
-    router.back();
-  } else {
-    router.push('/');
-  }
+  if (window.history.length > 1) router.back();
+  else void router.push('/');
 }
 
 interface LyricLine {
@@ -81,6 +89,7 @@ const scrollContainer = ref<HTMLElement | null>(null);
 const lineRefs = ref<Record<number, HTMLElement>>({});
 const scrollOffset = ref(0);
 let syncTimer: ReturnType<typeof setInterval> | null = null;
+let fetchSeq = 0;
 
 const bgStyle = computed(() => {
   if (currentSong.value?.coverUrl) {
@@ -94,7 +103,11 @@ const bgStyle = computed(() => {
 });
 
 async function fetchLyrics() {
-  if (!currentSong.value) return;
+  const seq = ++fetchSeq;
+  if (!currentSong.value) {
+    lines.value = [];
+    return;
+  }
   loading.value = true;
   lines.value = [];
   activeLine.value = -1;
@@ -104,24 +117,25 @@ async function fetchLyrics() {
     const res = await axios.get(`/api/music/lyrics/${encodeURIComponent(currentSong.value.id)}`, {
       params: { platform: currentSong.value.platform },
     });
+    if (seq !== fetchSeq) return;
     lines.value = res.data.lyrics || [];
   } catch {
+    if (seq !== fetchSeq) return;
     lines.value = [];
   } finally {
-    loading.value = false;
+    if (seq === fetchSeq) {
+      loading.value = false;
+      syncLyrics();
+    }
   }
 }
 
 function findActiveLine(elapsed: number): number {
   if (lines.value.length === 0) return -1;
-  // Find the last line whose time <= elapsed
   let idx = -1;
   for (let i = 0; i < lines.value.length; i++) {
-    if (lines.value[i].time <= elapsed) {
-      idx = i;
-    } else {
-      break;
-    }
+    if (lines.value[i].time <= elapsed) idx = i;
+    else break;
   }
   return idx;
 }
@@ -130,37 +144,35 @@ function scrollToActiveLine(idx: number) {
   const el = lineRefs.value[idx];
   const container = scrollContainer.value;
   if (!el || !container) return;
-
-  // Use CSS transform for smooth, jank-free scrolling
   const containerHeight = container.clientHeight;
-  const lineTop = el.offsetTop;
-  const lineHeight = el.offsetHeight;
-  const targetOffset = -(lineTop - containerHeight / 2 + lineHeight / 2);
-  scrollOffset.value = targetOffset;
+  scrollOffset.value = -(el.offsetTop - containerHeight / 2 + el.offsetHeight / 2);
 }
 
 function syncLyrics() {
-  if (!store.isPlaying || unsynced.value || lines.value.length === 0) return;
-  // liveElapsed() (action) is recomputed now; the cached `elapsed` getter only
-  // refreshed on server pushes, leaving highlights ~half a line behind (#107).
-  const elapsed = store.liveElapsed();
-  const idx = findActiveLine(elapsed);
-  // Only update when the active line actually changes
+  if (unsynced.value || lines.value.length === 0) return;
+  const idx = findActiveLine(store.liveElapsed());
   if (idx !== activeLine.value && idx >= 0) {
     activeLine.value = idx;
     scrollToActiveLine(idx);
   }
 }
 
-function seekToLine(index: number) {
-  // Can't actually seek server-side playback, just highlight
+async function seekToLine(index: number) {
+  const line = lines.value[index];
   activeLine.value = index;
   scrollToActiveLine(index);
+  if (!canSeek.value || !line || !Number.isFinite(line.time) || line.time < 0) return;
+  try {
+    await store.seek(line.time);
+  } catch {
+    store.notify('Failed to seek track', 'error');
+  }
 }
 
 function startSync() {
   stopSync();
-  syncTimer = setInterval(syncLyrics, 500);
+  syncLyrics();
+  syncTimer = setInterval(syncLyrics, 400);
 }
 
 function stopSync() {
@@ -171,96 +183,149 @@ function stopSync() {
 }
 
 watch(currentSong, () => {
-  fetchLyrics();
+  void fetchLyrics();
   lineRefs.value = {};
 });
 
-watch(() => store.isPlaying, (playing) => {
-  if (playing) startSync();
-  else stopSync();
-}, { immediate: true });
+watch(
+  () => store.isPlaying,
+  (playing) => {
+    if (playing) startSync();
+    else stopSync();
+  },
+  { immediate: true },
+);
 
 onMounted(() => {
-  if (currentSong.value) fetchLyrics();
+  if (currentSong.value) void fetchLyrics();
   if (store.isPlaying) startSync();
 });
 
-onUnmounted(() => {
-  stopSync();
-});
+onUnmounted(stopSync);
 </script>
 
 <style lang="scss" scoped>
 .lyrics-page {
   position: fixed;
-  inset: 0;
-  z-index: 50;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: var(--player-h);
+  z-index: 60;
   display: flex;
   align-items: center;
   justify-content: center;
+  background: var(--bg-rail);
+
+  @media (max-width: 768px) {
+    bottom: 124px;
+  }
 }
 
 .lyrics-overlay {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.75);
-  backdrop-filter: blur(60px);
-  -webkit-backdrop-filter: blur(60px);
+  background: rgba(12, 14, 17, 0.84);
+  backdrop-filter: blur(56px);
+  -webkit-backdrop-filter: blur(56px);
 }
 
 .back-btn {
   position: absolute;
-  top: 24px;
-  left: 24px;
+  top: 20px;
+  left: 20px;
   z-index: 2;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 14px;
-  color: rgba(255, 255, 255, 0.7);
-  transition: color var(--transition-fast);
-  &:hover { color: white; }
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 13px;
+  color: #eef0f4;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.14);
+  }
 }
 
 .lyrics-content {
   position: relative;
   z-index: 1;
   display: flex;
-  gap: 60px;
-  max-width: 1000px;
+  gap: 56px;
+  max-width: 960px;
   width: 100%;
   padding: 40px;
-  height: 80vh;
+  height: 78vh;
+
+  @media (max-width: 768px) {
+    flex-direction: column;
+    gap: 20px;
+    padding: 64px 20px 20px;
+    height: 100%;
+  }
 }
 
 .lyrics-left {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 24px;
+  justify-content: center;
+  gap: 20px;
   flex-shrink: 0;
+
+  @media (max-width: 768px) {
+    flex-direction: row;
+    justify-content: flex-start;
+
+    :deep(.cover-art) {
+      width: 68px !important;
+      height: 68px !important;
+    }
+  }
+}
+
+.lyrics-art {
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
 }
 
 .song-meta {
   text-align: center;
+  max-width: 260px;
+
+  @media (max-width: 768px) {
+    text-align: start;
+    max-width: none;
+    min-width: 0;
+  }
 }
 
 .song-name {
-  font-size: 20px;
-  font-weight: 700;
-  color: white;
+  font-size: 18px;
+  font-weight: 600;
+  color: #eef0f4;
   margin-bottom: 4px;
 }
 
 .song-artist {
-  font-size: 14px;
-  color: rgba(255, 255, 255, 0.6);
+  font-size: 13px;
+  color: rgba(238, 240, 244, 0.65);
+}
+
+.seek-hint {
+  margin-top: 8px;
+  font-size: 11px;
+  color: rgba(238, 240, 244, 0.45);
 }
 
 .lyrics-right {
   flex: 1;
   overflow: hidden;
   position: relative;
+  min-height: 0;
 
   &:not(.lyrics-untimed) {
     mask-image: linear-gradient(transparent 0%, black 15%, black 85%, transparent 100%);
@@ -278,15 +343,11 @@ onUnmounted(() => {
   height: 100%;
   overflow-y: auto;
   padding: 16px 0;
-  color: rgba(255, 255, 255, 0.85);
+  color: rgba(238, 240, 244, 0.85);
   font-size: 18px;
-  line-height: 1.8;
+  line-height: 1.9;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.lyrics-inner {
-  will-change: transform;
 }
 
 .lyrics-spacer {
@@ -295,54 +356,49 @@ onUnmounted(() => {
 
 .lyrics-line {
   padding: 8px 0;
-  cursor: pointer;
-  transition: all 0.4s cubic-bezier(0.25, 0.1, 0.25, 1);
+  transition: opacity 0.3s var(--ease-out);
+
+  &.seekable {
+    cursor: pointer;
+  }
 
   .lyrics-text {
     font-size: 18px;
-    line-height: 1.5;
-    color: rgba(255, 255, 255, 0.3);
-    transition: all 0.4s cubic-bezier(0.25, 0.1, 0.25, 1);
+    line-height: 1.65;
+    color: rgba(238, 240, 244, 0.34);
+    transition: color 0.3s var(--ease-out), font-size 0.3s var(--ease-out);
   }
 
   .lyrics-translation {
     font-size: 14px;
-    line-height: 1.4;
-    color: rgba(255, 255, 255, 0.15);
+    color: rgba(238, 240, 244, 0.22);
     margin-top: 2px;
-    transition: all 0.4s cubic-bezier(0.25, 0.1, 0.25, 1);
   }
 
   &.active {
     .lyrics-text {
       font-size: 22px;
       font-weight: 600;
-      color: white;
+      color: #ffffff;
     }
+
     .lyrics-translation {
-      color: rgba(255, 255, 255, 0.5);
+      color: rgba(238, 240, 244, 0.65);
     }
   }
 
-  &:hover:not(.active) {
-    .lyrics-text {
-      color: rgba(255, 255, 255, 0.5);
-    }
+  &:hover:not(.active) .lyrics-text {
+    color: rgba(238, 240, 244, 0.62);
   }
 }
 
-.lyrics-loading,
-.lyrics-empty {
-  color: rgba(255, 255, 255, 0.5);
-  font-size: 14px;
-  text-align: center;
-  padding: 60px 0;
-}
-
+.lyrics-empty,
 .no-song {
   position: relative;
   z-index: 1;
-  color: rgba(255, 255, 255, 0.5);
-  font-size: 16px;
+  color: rgba(238, 240, 244, 0.55);
+  font-size: 14px;
+  text-align: center;
+  padding: 60px 0;
 }
 </style>

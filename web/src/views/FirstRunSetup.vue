@@ -1,23 +1,39 @@
 <template>
   <div class="auth-page">
-    <form class="auth-card" @submit.prevent="submit">
-      <h1>First-Time Setup</h1>
-      <p class="auth-hint">Create an administrator account with full access to the WebUI.</p>
-      <label>
-        <span>Username</span>
-        <input v-model="username" type="text" autocomplete="username" autofocus required />
-      </label>
-      <label>
-        <span>Password (min. 8 characters)</span>
-        <input v-model="password" type="password" autocomplete="new-password" minlength="8" required />
-      </label>
-      <label>
-        <span>Confirm Password</span>
-        <input v-model="confirm" type="password" autocomplete="new-password" minlength="8" required />
-      </label>
-      <p v-if="error" class="auth-error">{{ error }}</p>
-      <button type="submit" :disabled="loading">{{ loading ? 'Creating...' : 'Create Admin Account' }}</button>
-    </form>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg class="brand-ico" viewBox="0 0 24 24">
+            <path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2" />
+          </svg>
+        </div>
+        <span class="brand-name">TSMusicBot</span>
+      </div>
+
+      <div>
+        <h1>First-time setup</h1>
+        <p class="auth-hint">Create an administrator account with full WebUI access.</p>
+      </div>
+
+      <form class="auth-form" @submit.prevent="submit">
+        <div class="field-row">
+          <label class="field-label" for="setup-user">Username</label>
+          <input id="setup-user" v-model="username" class="text-input" type="text" autocomplete="username" autofocus required />
+        </div>
+        <div class="field-row">
+          <label class="field-label" for="setup-pass">Password (min 8 characters)</label>
+          <input id="setup-pass" v-model="password" class="text-input" type="password" autocomplete="new-password" minlength="8" required />
+        </div>
+        <div class="field-row">
+          <label class="field-label" for="setup-confirm">Confirm password</label>
+          <input id="setup-confirm" v-model="confirm" class="text-input" type="password" autocomplete="new-password" minlength="8" required />
+        </div>
+        <p v-if="error" class="auth-error" role="alert">{{ error }}</p>
+        <button type="submit" class="btn btn-accent auth-submit" :disabled="loading">
+          {{ loading ? 'Creating...' : 'Create admin account' }}
+        </button>
+      </form>
+    </div>
   </div>
 </template>
 
@@ -43,7 +59,7 @@ async function submit() {
   loading.value = true;
   try {
     await session.setup(username.value, password.value);
-    router.replace('/');
+    void router.replace('/');
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -53,23 +69,86 @@ async function submit() {
 </script>
 
 <style scoped lang="scss">
-.auth-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: var(--bg-primary); }
+.auth-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg-canvas);
+}
+
 .auth-card {
-  width: 360px; padding: 32px; background: var(--bg-secondary);
-  border-radius: var(--radius-md); display: flex; flex-direction: column; gap: 12px;
-  box-shadow: var(--shadow-dropdown);
+  width: 100%;
+  max-width: 380px;
+  padding: 28px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-xl);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
 }
-.auth-card h1 { margin: 0; font-size: 20px; color: var(--text-primary); }
-.auth-hint { margin: 0 0 4px; font-size: 12px; color: var(--text-secondary); }
-.auth-card label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-secondary); }
-.auth-card input {
-  height: 36px; padding: 0 10px; border-radius: var(--radius-sm);
-  background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-color);
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
-.auth-card button {
-  height: 38px; border-radius: var(--radius-sm); border: 0;
-  background: var(--color-primary); color: var(--color-on-primary); font-weight: 500; cursor: pointer;
+
+.brand-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  display: grid;
+  place-items: center;
+  color: var(--accent-ink);
 }
-.auth-card button:disabled { opacity: 0.6; cursor: progress; }
-.auth-error { color: #e26a6a; font-size: 13px; margin: 0; }
+
+.brand-ico {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.brand-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.auth-card h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.auth-hint {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.auth-submit {
+  width: 100%;
+  height: 38px;
+  border-radius: var(--r-md);
+}
+
+.auth-error {
+  color: var(--danger);
+  font-size: 12px;
+  margin: 0;
+}
 </style>

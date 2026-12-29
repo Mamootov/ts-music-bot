@@ -1,60 +1,83 @@
 <template>
   <div class="saved-queues-page">
-    <button class="back-btn" @click="$router.back()">
-      <Icon icon="mdi:arrow-left" />
-      Back
-    </button>
-    <h1 class="page-title">Saved Queues</h1>
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Saved queues</h1>
+        <p class="page-sub">Reusable track lists for quick loading or room autoplay.</p>
+      </div>
+    </div>
 
-    <div v-if="disabled" class="empty">
-      Saved queues are disabled. Enable "Saved Queues" in Settings &rarr; Playback to use this page.
+    <div v-if="disabled" class="empty-state">
+      Saved queues are disabled. Enable "Saved queues" in Settings → Music &amp; audio to use this page.
     </div>
 
     <template v-else>
-      <!-- Save current queue -->
       <section class="save-card">
-        <div class="save-title">Save Current Queue</div>
-        <div class="save-hint">
-          Save <strong>{{ activeBotName }}</strong>'s current queue as a reusable list to load or append later.
+        <div class="save-card-head">
+          <div>
+            <h2 class="save-title">Save current queue</h2>
+            <p class="save-hint">
+              Snapshot <strong><bdi>{{ activeBotName }}</bdi></strong>'s live queue for later playback.
+            </p>
+          </div>
         </div>
-        <div class="save-row">
+        <form class="save-row" @submit.prevent="onSave">
           <input
             v-model="newName"
-            class="input"
+            class="text-input save-input"
             type="text"
-            placeholder="Queue name"
+            placeholder="Queue name (e.g. Late Night Synthwave)"
             maxlength="80"
-            @keyup.enter="onSave"
           />
           <label class="shared-check">
             <input v-model="newShared" type="checkbox" />
-            Shared
+            Shared with room
           </label>
-          <button class="btn-primary" :disabled="!canSave || saving" @click="onSave">
-            {{ saving ? 'Saving...' : 'Save' }}
+          <button type="submit" class="btn btn-accent" :disabled="!canSave || saving">
+            {{ saving ? 'Saving...' : 'Save queue' }}
           </button>
-        </div>
+        </form>
       </section>
 
-      <div v-if="loading" class="loading">Loading...</div>
-      <div v-else-if="queues.length === 0" class="empty">No saved queues yet</div>
+      <div v-if="loading" class="empty-state">Loading saved queues...</div>
+      <div v-else-if="queues.length === 0" class="empty-state">No saved queues yet.</div>
 
-      <div v-else class="queue-list">
-        <div v-for="q in queues" :key="q.id" class="queue-row">
-          <div class="queue-info">
-            <span class="queue-name">{{ q.name }}</span>
-            <span v-if="isShared(q)" class="badge shared">Shared</span>
-            <span v-else class="badge private">Private</span>
-            <span class="queue-count">{{ q.songCount }} {{ q.songCount === 1 ? 'track' : 'tracks' }}</span>
+      <div v-else class="saved-grid">
+        <div v-for="q in queues" :key="q.id" class="saved-card">
+          <div class="saved-card-top">
+            <div class="saved-title-wrap">
+              <h3 class="saved-name"><bdi>{{ q.name }}</bdi></h3>
+              <div class="saved-meta mono">
+                {{ q.songCount }} {{ q.songCount === 1 ? 'track' : 'tracks' }}
+              </div>
+            </div>
+            <span class="status-pill" :class="{ ok: isShared(q) }">
+              {{ isShared(q) ? 'Shared' : 'Private' }}
+            </span>
           </div>
-          <div class="queue-actions">
-            <button class="btn-sm primary" :disabled="!canReplace || busyId === q.id" @click="onLoad(q, 'replace')">
+          <div class="saved-card-foot">
+            <button
+              type="button"
+              class="btn btn-sm btn-accent"
+              :disabled="!canReplace || busyId === q.id"
+              @click="onLoad(q, 'replace')"
+            >
               Load
             </button>
-            <button class="btn-sm" :disabled="!canAppend || busyId === q.id" @click="onLoad(q, 'append')">
+            <button
+              type="button"
+              class="btn btn-sm btn-secondary"
+              :disabled="!canAppend || busyId === q.id"
+              @click="onLoad(q, 'append')"
+            >
               Append
             </button>
-            <button class="btn-sm danger" :disabled="busyId === q.id" @click="onDelete(q)">
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost delete-btn"
+              :disabled="busyId === q.id"
+              @click="onDelete(q)"
+            >
               Delete
             </button>
           </div>
@@ -65,8 +88,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
-import { Icon } from '@iconify/vue';
+import { computed, onMounted, ref } from 'vue';
 import { usePlayerStore } from '../stores/player.js';
 import { useSavedQueues } from '../composables/useSavedQueues.js';
 import { isShared, type SavedQueueMeta } from '../composables/savedQueues.js';
@@ -82,8 +104,10 @@ const saving = ref(false);
 const busyId = ref<number | null>(null);
 
 const activeBotId = computed(() => store.activeBotId);
-const activeBotName = computed(() => store.activeBot?.name ?? '(none selected)');
-const canSave = computed(() => !!activeBotId.value && canControlBot(activeBotId.value) && newName.value.trim().length > 0);
+const activeBotName = computed(() => store.activeBot?.name ?? 'no bot selected');
+const canSave = computed(
+  () => !!activeBotId.value && canControlBot(activeBotId.value) && newName.value.trim().length > 0,
+);
 const canAppend = computed(() => store.canUsePlayback('player.queue'));
 const canReplace = computed(() => canAppend.value && store.canUsePlayback('player.control'));
 
@@ -91,8 +115,10 @@ async function onSave() {
   if (!canSave.value || saving.value) return;
   saving.value = true;
   try {
-    await save(activeBotId.value!, newName.value.trim(), newShared.value);
-    store.notify(`Saved "${newName.value.trim()}"`, 'info');
+    const trimmed = newName.value.trim();
+    await save(activeBotId.value!, trimmed, newShared.value);
+    store.savedQueuesCount = queues.value.length;
+    store.notify(`Saved "${trimmed}"`, 'info');
     newName.value = '';
     newShared.value = false;
   } catch (e: unknown) {
@@ -112,15 +138,16 @@ async function onLoad(q: SavedQueueMeta, mode: 'replace' | 'append') {
       store.notify(res.message, 'error');
     } else {
       store.notify(
-        mode === 'append' ? `Appended "${q.name}" (${res.loaded} tracks)` : `Loaded "${q.name}" (${res.loaded} tracks)`,
+        mode === 'append'
+          ? `Appended "${q.name}" (${res.loaded} tracks)`
+          : `Loaded "${q.name}" (${res.loaded} tracks)`,
         'info',
       );
     }
-    store.fetchQueue();
+    void store.fetchQueue();
   } catch (e: unknown) {
-    const msg = (e as { response?: { data?: { error?: string; message?: string } } })?.response?.data?.error
-      || (e as { response?: { data?: { error?: string; message?: string } } })?.response?.data?.message;
-    store.notify(msg || 'Failed to load queue', 'error');
+    const err = e as { response?: { data?: { error?: string; message?: string } } };
+    store.notify(err?.response?.data?.error || err?.response?.data?.message || 'Failed to load queue', 'error');
   } finally {
     busyId.value = null;
   }
@@ -130,6 +157,7 @@ async function onDelete(q: SavedQueueMeta) {
   busyId.value = q.id;
   try {
     await remove(q.id);
+    store.savedQueuesCount = queues.value.length;
     store.notify(`Deleted "${q.name}"`, 'info');
   } catch {
     store.notify('Failed to delete queue', 'error');
@@ -139,49 +167,40 @@ async function onDelete(q: SavedQueueMeta) {
 }
 
 onMounted(async () => {
-  if (!store.activeBotId) {
-    await store.fetchBots();
-  }
+  if (!store.activeBotId) await store.fetchBots();
   await list();
+  store.savedQueuesCount = queues.value.length;
 });
 </script>
 
 <style lang="scss" scoped>
-.back-btn {
+.saved-queues-page {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 14px;
-  opacity: 0.7;
-  margin-bottom: 16px;
-  transition: opacity var(--transition-fast);
-  &:hover { opacity: 1; }
-}
-
-.page-title {
-  font-size: 28px;
-  font-weight: 800;
-  margin-bottom: 24px;
+  flex-direction: column;
+  gap: 20px;
 }
 
 .save-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  padding: 18px;
-  margin-bottom: 24px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .save-title {
-  font-size: 16px;
-  font-weight: 700;
-  margin-bottom: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--text-primary);
 }
 
 .save-hint {
-  font-size: 13px;
+  font-size: 12px;
   color: var(--text-secondary);
-  margin-bottom: 14px;
+  margin: 4px 0 0;
 }
 
 .save-row {
@@ -191,121 +210,92 @@ onMounted(async () => {
   flex-wrap: wrap;
 }
 
-.input {
+.save-input {
   flex: 1;
-  min-width: 180px;
-  padding: 10px 12px;
-  font-size: 14px;
-  background: var(--hover-bg);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
-  color: inherit;
-  &:focus { outline: none; border-color: var(--color-primary); }
+  min-width: 200px;
 }
 
 .shared-check {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 13px;
   color: var(--text-secondary);
   white-space: nowrap;
   cursor: pointer;
+  accent-color: var(--accent);
 }
 
-.btn-primary {
-  padding: 10px 18px;
-  font-size: 14px;
-  font-weight: 600;
-  border-radius: var(--radius-sm);
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  border: 1px solid var(--color-primary);
-  cursor: pointer;
-  transition: filter var(--transition-fast);
-  &:hover:not(:disabled) { filter: brightness(1.08); }
-  &:disabled { opacity: 0.5; cursor: not-allowed; }
+.saved-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+
+  @media (max-width: 1180px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  @media (max-width: 768px) {
+    grid-template-columns: 1fr;
+  }
 }
 
-.queue-list {
+.saved-card {
+  padding: 16px;
+  border-radius: var(--r-lg);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 14px;
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+
+  &:hover {
+    border-color: var(--border-default);
+    background: var(--bg-elevated);
+  }
 }
 
-.queue-row {
+.saved-card-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
-  flex-wrap: wrap;
+  gap: 10px;
 }
 
-.queue-info {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.saved-title-wrap {
   min-width: 0;
 }
 
-.queue-name {
-  font-size: 15px;
+.saved-name {
+  font-size: 14px;
   font-weight: 600;
+  margin: 0;
+  color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.queue-count {
+.saved-meta {
   font-size: 12px;
-  color: var(--text-tertiary);
+  color: var(--text-muted);
+  margin-top: 2px;
 }
 
-.badge {
-  font-size: 10px;
-  font-weight: 700;
-  padding: 2px 6px;
-  border-radius: 4px;
-  flex-shrink: 0;
-  &.shared { background: var(--color-primary-15); color: var(--color-primary); }
-  &.private { background: var(--hover-bg); color: var(--text-secondary); }
-}
-
-.queue-actions {
+.saved-card-foot {
   display: flex;
+  align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
-.btn-sm {
-  padding: 6px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  border-radius: var(--radius-sm);
-  background: var(--hover-bg);
-  border: 1px solid var(--border-color);
-  color: var(--text-primary);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  &:hover:not(:disabled) { background: var(--bg-secondary); border-color: var(--color-primary); }
-  &:disabled { opacity: 0.5; cursor: not-allowed; }
-  &.primary { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary); }
-  &.danger { color: #ef4444; }
-}
+.delete-btn {
+  margin-inline-start: auto;
 
-.loading {
-  text-align: center;
-  padding: 60px;
-  color: var(--text-secondary);
-}
-
-.empty {
-  text-align: center;
-  padding: 60px 20px;
-  color: var(--text-tertiary);
-  font-size: 14px;
+  &:hover:not(:disabled) {
+    color: var(--danger);
+    background: var(--danger-soft);
+  }
 }
 </style>

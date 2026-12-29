@@ -1,11 +1,11 @@
 <template>
   <div class="artist-page">
-    <button class="back-btn" @click="$router.back()">
+    <button type="button" class="back-btn" @click="$router.back()">
       <Icon icon="mdi:arrow-left" />
       Back
     </button>
 
-    <div v-if="loading" class="loading">Loading...</div>
+    <div v-if="loading" class="empty-state">Loading...</div>
 
     <template v-else-if="artist">
       <div class="artist-hero">
@@ -18,25 +18,29 @@
             referrerpolicy="no-referrer"
           />
           <div v-else class="artist-portrait artist-portrait-fallback">
-            <Icon icon="mdi:account-music" />
+            <Icon icon="mdi:account-music-outline" />
           </div>
         </div>
         <div class="artist-meta">
-          <div class="artist-platform">{{ platformLabel }}</div>
-          <h1 class="artist-title">{{ artist.name }}</h1>
-          <div v-if="artist.aliases?.length" class="artist-aliases">
-            {{ artist.aliases.join(' / ') }}
+          <div class="artist-platform">
+            <span class="source-dot" :class="`src-${platform}`" />
+            <span>{{ platformLabel }}</span>
           </div>
-          <div class="artist-stats">
+          <h1 class="artist-title"><bdi>{{ artist.name }}</bdi></h1>
+          <div v-if="artist.aliases?.length" class="artist-aliases">
+            <bdi>{{ artist.aliases.join(' / ') }}</bdi>
+          </div>
+          <div class="artist-stats mono">
             <span v-if="hotSongs.length">{{ songSectionLabel }}: {{ hotSongs.length }}</span>
             <span v-if="albums.length">{{ albums.length }} albums</span>
             <span v-if="artist.songCount">{{ artist.songCount }} total tracks</span>
           </div>
-          <p v-if="artist.description" class="artist-desc">{{ artist.description }}</p>
+          <p v-if="artist.description" class="artist-desc"><bdi>{{ artist.description }}</bdi></p>
           <div class="artist-actions">
             <button
               v-if="canPlayAll"
-              class="play-all-btn"
+              type="button"
+              class="btn btn-accent"
               :disabled="!artist"
               title="Play artist tracks"
               @click="playAll"
@@ -46,7 +50,8 @@
             </button>
             <button
               v-if="canShuffle"
-              class="shuffle-btn"
+              type="button"
+              class="btn btn-secondary"
               :disabled="!artist"
               title="Shuffle artist tracks"
               @click="shuffleAll"
@@ -58,9 +63,18 @@
         </div>
       </div>
 
-      <section v-if="hotSongs.length" class="artist-section">
+      <section v-if="hotSongs.length" class="section">
         <h2 class="section-title">{{ songSectionLabel }}</h2>
-        <div class="song-list">
+        <div class="track-table">
+          <div class="track-header">
+            <span style="text-align:center">#</span>
+            <span>Title</span>
+            <span>Artist</span>
+            <span class="col-source">Source</span>
+            <span />
+            <span style="text-align:end">Time</span>
+            <span />
+          </div>
           <SongCard
             v-for="(song, i) in visibleSongs"
             :key="song.id"
@@ -72,35 +86,35 @@
             @add="store.addSong(song)"
           />
         </div>
-        <button v-if="hotSongs.length > visibleCount" class="more-btn" @click="expanded = true">
+        <button v-if="hotSongs.length > visibleCount" type="button" class="btn btn-sm btn-secondary more-btn" @click="expanded = true">
           Show all {{ hotSongs.length }} tracks
         </button>
       </section>
 
-      <section v-if="albums.length" class="artist-section">
+      <section v-if="albums.length" class="section">
         <h2 class="section-title">Albums</h2>
         <div class="album-row">
-          <router-link
+          <RouterLink
             v-for="al in albums"
             :key="al.id"
             :to="`/album/${encodeURIComponent(al.id)}?platform=${al.platform}`"
             class="album-card hover-scale"
           >
-            <CoverArt :url="al.coverUrl" :size="150" :radius="10" :show-shadow="true" />
-            <div class="album-name">{{ al.name }}</div>
+            <CoverArt :url="al.coverUrl" :size="150" :radius="8" />
+            <div class="album-name"><bdi>{{ al.name }}</bdi></div>
             <div v-if="al.songCount" class="album-sub">{{ al.songCount }} tracks</div>
-          </router-link>
+          </RouterLink>
         </div>
       </section>
     </template>
 
-    <div v-else class="loading">Artist not found or failed to load</div>
+    <div v-else class="empty-state">Artist not found or failed to load.</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { computed, onMounted, ref, watch } from 'vue';
+import { RouterLink, useRoute } from 'vue-router';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
 import { usePlayerStore, type Platform, type Song } from '../stores/player.js';
@@ -135,11 +149,9 @@ const store = usePlayerStore();
 const route = useRoute();
 const { guestCan } = useSession();
 
-// Same permission as "play all" on a playlist: members need player.control,
-// guests need the playCollection flag.
 const canPlayAll = computed(() => store.canUsePlayback('player.control') || guestCan('playCollection'));
-const canShuffle = computed(() =>
-  canPlayAll.value && (store.canUsePlayback('player.control') || guestCan('playMode')),
+const canShuffle = computed(
+  () => canPlayAll.value && (store.canUsePlayback('player.control') || guestCan('playMode')),
 );
 
 const artist = ref<ArtistDetail | null>(null);
@@ -179,8 +191,6 @@ async function playAll() {
 
 async function shuffleAll() {
   if (!canShuffle.value) return;
-  // Shuffle reuses the queue's own random mode (the same switch the player
-  // toolbar exposes), so the play button and the mode badge stay consistent.
   try {
     await store.setMode('random');
     await store.playArtist(artistId(), platform.value);
@@ -195,8 +205,6 @@ async function shuffleAll() {
 async function loadArtist() {
   const request = ++artistRequest;
   loading.value = true;
-  // Reset every per-artist piece: RouterView reuses this component when only the
-  // route params change, so artist → artist navigation must not show stale rows.
   artist.value = null;
   hotSongs.value = [];
   albums.value = [];
@@ -222,71 +230,80 @@ watch(() => `${route.params.id}|${route.query.platform ?? ''}`, loadArtist);
 </script>
 
 <style lang="scss" scoped>
-.back-btn {
+.artist-page {
   display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.back-btn {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 14px;
-  opacity: 0.7;
-  margin-bottom: 16px;
-  transition: opacity var(--transition-fast);
-  &:hover { opacity: 1; }
+  font-size: 13px;
+  color: var(--text-secondary);
+  width: fit-content;
+
+  &:hover {
+    color: var(--text-primary);
+  }
 }
 
 .artist-hero {
   display: flex;
   align-items: center;
-  gap: 32px;
-  margin-bottom: 36px;
-}
+  gap: 28px;
 
-.artist-portrait-wrap {
-  flex-shrink: 0;
+  @media (max-width: 768px) {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 16px;
+  }
 }
 
 .artist-portrait {
-  width: 180px;
-  height: 180px;
+  width: 156px;
+  height: 156px;
   border-radius: 50%;
   object-fit: cover;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-art);
 }
 
 .artist-portrait-fallback {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 72px;
-  color: var(--text-secondary);
-  background: var(--bg-card);
+  font-size: 64px;
+  color: var(--text-muted);
+  background: var(--bg-surface);
 }
 
 .artist-meta {
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  gap: 6px;
   min-width: 0;
 }
 
 .artist-platform {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--color-primary);
-  margin-bottom: 6px;
+  color: var(--text-secondary);
 }
 
 .artist-title {
-  font-size: 32px;
-  font-weight: 800;
-  margin-bottom: 6px;
+  font-size: 28px;
+  font-weight: 600;
+  margin: 0;
+  line-height: 1.25;
 }
 
 .artist-aliases {
   font-size: 13px;
   color: var(--text-secondary);
-  margin-bottom: 8px;
 }
 
 .artist-stats {
@@ -294,141 +311,52 @@ watch(() => `${route.params.id}|${route.query.platform ?? ''}`, loadArtist);
   flex-wrap: wrap;
   gap: 12px;
   font-size: 12px;
-  color: var(--text-tertiary);
-  margin-bottom: 12px;
+  color: var(--text-muted);
 }
 
 .artist-desc {
   font-size: 13px;
   color: var(--text-secondary);
-  margin-bottom: 16px;
+  margin: 4px 0 0;
   max-width: 640px;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 .artist-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
-}
-
-.play-all-btn,
-.shuffle-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 24px;
-  border-radius: var(--radius-lg);
-  font-size: 14px;
-  font-weight: 600;
-  transition: transform var(--transition-fast), background var(--transition-fast);
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: default;
-    transform: none;
-  }
-}
-
-.play-all-btn {
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  &:not(:disabled):hover { transform: scale(1.04); }
-  &:not(:disabled):active { transform: scale(0.96); }
-}
-
-.shuffle-btn {
-  background: transparent;
-  color: var(--text-secondary);
-  border: 1px solid var(--border-color);
-  &:not(:disabled):hover {
-    color: var(--color-primary);
-    border-color: var(--color-primary);
-    background: var(--color-primary-8);
-  }
-}
-
-.artist-section {
-  margin-bottom: 32px;
-}
-
-.section-title {
-  font-size: 18px;
-  font-weight: 700;
-  margin-bottom: 14px;
-}
-
-.song-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  gap: 10px;
+  margin-top: 6px;
 }
 
 .more-btn {
-  margin-top: 10px;
-  padding: 8px 18px;
-  font-size: 13px;
-  color: var(--text-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  transition: color var(--transition-fast), border-color var(--transition-fast);
-
-  &:hover {
-    color: var(--color-primary);
-    border-color: var(--color-primary);
-  }
+  width: fit-content;
 }
 
 .album-row {
   display: flex;
-  gap: 18px;
+  gap: 16px;
   overflow-x: auto;
-  padding-bottom: 8px;
+  padding-bottom: 6px;
 }
 
 .album-card {
   flex: 0 0 auto;
   width: 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .album-name {
-  margin-top: 8px;
   font-size: 13px;
-  font-weight: 600;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  font-weight: 500;
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .album-sub {
   font-size: 12px;
-  color: var(--text-tertiary);
-}
-
-.loading {
-  text-align: center;
-  padding: 60px;
-  color: var(--text-secondary);
-}
-
-@media (max-width: 640px) {
-  .artist-hero {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 18px;
-  }
-
-  .artist-portrait {
-    width: 128px;
-    height: 128px;
-  }
-
-  .artist-title {
-    font-size: 24px;
-  }
+  color: var(--text-muted);
 }
 </style>

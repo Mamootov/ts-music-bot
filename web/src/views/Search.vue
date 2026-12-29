@@ -1,76 +1,88 @@
 <template>
   <div class="search-page">
-    <button class="back-btn" @click="$router.back()">
-      <Icon icon="mdi:arrow-left" />
-      Back
-    </button>
-    <div class="search-header">
-      <div class="search-input-wrap">
-        <Icon icon="mdi:magnify" class="search-icon" />
-        <input
-          ref="searchInput"
-          v-model="query"
-          class="search-input"
-          placeholder="Search YouTube, SoundCloud, or paste a URL..."
-          @focus="historyOpen = true"
-          @blur="historyOpen = false"
-          @keyup.enter="doSearch"
-          autofocus
-        />
-        <button v-if="query" class="search-clear" aria-label="Clear search" @click="clearSearch()">
-          <Icon icon="mdi:close-circle" />
-        </button>
-        <div v-if="historyOpen && historyEntries.length" class="history-dropdown">
-          <div class="history-dropdown-head">
-            <span>Recent Searches</span>
-            <button class="history-clear-btn" @mousedown.prevent @click="clearAllHistory">Clear</button>
-          </div>
-          <div
-            v-for="h in historyEntries"
-            :key="`${h.platform}:${h.q}`"
-            class="history-dropdown-item"
-            @mousedown.prevent="applyHistory(h)"
-          >
-            <Icon icon="mdi:history" class="history-item-icon" />
-            <span class="history-item-query">{{ h.q }}</span>
-            <span class="platform-badge" :class="badgeClass(h.platform)">{{ badgeLabel(h.platform) }}</span>
-            <button class="history-item-remove" @mousedown.prevent.stop="removeHistoryEntry(h)">
-              <Icon icon="mdi:close" />
-            </button>
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Search</h1>
+        <p class="page-sub">Search YouTube, SoundCloud, and libraries — or paste a direct link / drop audio files.</p>
+      </div>
+    </div>
+
+    <!-- Search + URL Toolbar -->
+    <section class="search-controls">
+      <div class="search-row">
+        <div class="search-box">
+          <Icon icon="mdi:magnify" class="search-ico" />
+          <input
+            ref="searchInput"
+            v-model="query"
+            class="search-field"
+            type="search"
+            placeholder="Track, artist, album, or paste Spotify / YouTube / SoundCloud / stream URL..."
+            @focus="historyOpen = true"
+            @blur="historyOpen = false"
+            @keydown.enter.prevent="doSearch"
+          />
+          <button v-if="query" type="button" class="clear-btn" aria-label="Clear search" @click="clearSearch()">
+            <Icon icon="mdi:close" />
+          </button>
+
+          <div v-if="historyOpen && historyEntries.length" class="history-dropdown">
+            <div class="history-dropdown-head">
+              <span>Recent searches</span>
+              <button type="button" class="text-link" @mousedown.prevent @click="clearAllHistory">Clear</button>
+            </div>
+            <div
+              v-for="h in historyEntries"
+              :key="`${h.platform}:${h.q}`"
+              class="history-dropdown-item"
+              @mousedown.prevent="applyHistory(h)"
+            >
+              <Icon icon="mdi:history" class="hist-ico" />
+              <span class="hist-query"><bdi>{{ h.q }}</bdi></span>
+              <span class="source-tag">
+                <span class="source-dot" :class="`src-${h.platform}`" />
+                <span>{{ badgeLabel(h.platform) }}</span>
+              </span>
+              <button
+                type="button"
+                class="hist-rm"
+                aria-label="Remove search"
+                @mousedown.prevent.stop="removeHistoryEntry(h)"
+              >
+                <Icon icon="mdi:close" />
+              </button>
+            </div>
           </div>
         </div>
+
+        <button type="button" class="btn btn-accent" :disabled="loading || !query.trim()" @click="doSearch">
+          {{ loading ? 'Searching...' : isUrlQuery ? 'Resolve' : 'Search' }}
+        </button>
+        <template v-if="isUrlQuery && store.activeBotId">
+          <button
+            v-if="canPlayUrl"
+            type="button"
+            class="btn btn-secondary"
+            :disabled="urlBusy"
+            @click="playDirectUrl(query, false)"
+          >
+            <Icon icon="mdi:play" />
+            Play URL
+          </button>
+          <button
+            v-if="canQueueUrl"
+            type="button"
+            class="btn btn-secondary"
+            :disabled="urlBusy"
+            @click="playDirectUrl(query, true)"
+          >
+            <Icon icon="mdi:playlist-plus" />
+            Enqueue
+          </button>
+        </template>
       </div>
 
-      <div class="url-play-bar">
-        <Icon icon="mdi:link-variant" class="url-icon" />
-        <input
-          v-model="directUrl"
-          class="url-input"
-          placeholder="Paste YouTube, SoundCloud, HTTP/HLS radio, or Bandcamp/public URL..."
-          @keyup.enter="playDirectUrl(false)"
-        />
-        <button class="url-btn" :disabled="urlBusy || !directUrl.trim()" @click="resolveDirectUrl">
-          {{ urlBusy ? 'Working...' : 'Resolve' }}
-        </button>
-        <button
-          class="url-btn primary"
-          :disabled="urlBusy || !directUrl.trim() || !store.activeBotId"
-          @click="playDirectUrl(false)"
-        >
-          <Icon icon="mdi:play" />
-          Play URL
-        </button>
-        <button
-          class="url-btn"
-          :disabled="urlBusy || !directUrl.trim() || !store.activeBotId"
-          @click="playDirectUrl(true)"
-        >
-          <Icon icon="mdi:playlist-plus" />
-          Enqueue
-        </button>
-      </div>
-      <div v-if="urlFeedback" class="upload-message" :class="urlFeedbackType" role="status">{{ urlFeedback }}</div>
-
+      <!-- Compact Local Audio Upload Strip -->
       <div
         v-if="canUpload"
         class="local-upload"
@@ -80,97 +92,140 @@
         @dragleave.prevent="isDragging = false"
         @drop.prevent="handleDrop"
       >
-        <Icon icon="mdi:tray-arrow-up" class="upload-icon" />
+        <Icon icon="mdi:tray-arrow-up" class="upload-ico" />
         <div class="upload-copy">
-          <div class="upload-title">Drag &amp; drop local audio or video files here</div>
-          <div class="upload-subtitle">Supports mp3, flac, wav, m4a, ogg, opus, aac, webm, and common video containers (audio track extracted automatically).</div>
+          <div class="upload-title">Upload local audio or video files</div>
+          <div class="upload-sub">Drop MP3, FLAC, WAV, M4A, OGG, Opus, WebM, MP4 here (audio extracted automatically).</div>
         </div>
-        <button class="upload-btn" :disabled="uploading" @click="fileInput?.click()">
-          {{ uploading ? 'Uploading...' : 'Choose Files' }}
+        <button type="button" class="btn btn-sm btn-secondary" :disabled="uploading" @click="fileInput?.click()">
+          {{ uploading ? 'Uploading...' : 'Choose files' }}
         </button>
         <input
           ref="fileInput"
-          class="file-input"
+          class="hidden-input"
           type="file"
           multiple
           accept="audio/*,video/*,.mp3,.flac,.wav,.m4a,.aac,.ogg,.opus,.webm,.wma,.alac,.aiff,.ape,.mp4,.mov,.avi,.mkv,.flv,.wmv,.m4v,.mpg,.mpeg,.3gp,.ts,.m2ts,.ogv"
           @change="handleFileSelect"
         />
       </div>
-      <div v-else-if="hasUploadPermission && store.enabledProviders.length" class="local-upload disabled">
-        <Icon icon="mdi:music-off" class="upload-icon" />
-        <div class="upload-copy">
-          <div class="upload-title">Local audio playback is disabled</div>
-          <div class="upload-subtitle">An admin can enable it under Settings &rarr; Playback &rarr; Local Audio Playback.</div>
-        </div>
+      <div v-if="uploadStopped" class="feedback-line error" role="alert">
+        Upload stopped. Check your sign-in status and upload permissions.
       </div>
-      <div v-if="uploadStopped" class="upload-message error" role="alert">Upload stopped. Check your sign-in status and upload permissions.</div>
-      <div v-else-if="canUpload && uploadMessage" class="upload-message" :class="uploadMessageType">{{ uploadMessage }}</div>
+      <div v-else-if="canUpload && uploadMessage" class="feedback-line" :class="uploadMessageType">
+        {{ uploadMessage }}
+      </div>
+    </section>
+
+    <!-- Resolved collection banner -->
+    <div v-if="resolvedBanner" class="resolved-banner">
+      <div class="resolved-copy">
+        <span class="source-dot" :class="resolvedDotClass" />
+        <span><bdi>{{ resolvedBanner }}</bdi></span>
+      </div>
+      <button type="button" class="text-link" @click="resolvedBanner = ''">Dismiss</button>
     </div>
 
-    <div v-if="loading" class="loading" role="status">Searching...</div>
+    <div v-if="loading" class="empty-state" role="status">Searching sources...</div>
 
-    <div v-if="!loading && (visibleSourceStatuses.length || searchError)" class="search-source-statuses">
-      <ul v-if="visibleSourceStatuses.length" aria-label="Source search status" aria-live="polite">
+    <!-- Source Status Strip -->
+    <div v-if="!loading && (visibleSourceStatuses.length || searchError)" class="status-strip">
+      <ul v-if="visibleSourceStatuses.length" class="source-status-list" aria-label="Source search status" aria-live="polite">
         <li v-for="source in visibleSourceStatuses" :key="source.platform" :class="source.status">
+          <span class="source-dot" :class="`src-${source.platform}`" />
           <strong>{{ badgeLabel(source.platform) }}</strong>
-          <span v-if="source.status === 'success'">{{ resultCount(source) }} results</span>
+          <span v-if="source.status === 'success'">{{ resultCount(source) }}</span>
           <span v-else>{{ statusLabel(source.status) }}</span>
-          <span>{{ source.elapsedMs }} ms</span>
+          <span class="mono">{{ source.elapsedMs }}ms</span>
         </li>
       </ul>
-      <button v-if="retryableSources.length" type="button" class="source-btn" :disabled="retrying" @click="retryFailedSources">
-        {{ retrying ? 'Retrying...' : 'Retry Failed Sources' }}
+      <button
+        v-if="retryableSources.length"
+        type="button"
+        class="btn btn-sm btn-secondary"
+        :disabled="retrying"
+        @click="retryFailedSources"
+      >
+        {{ retrying ? 'Retrying...' : 'Retry failed sources' }}
       </button>
-      <div v-if="searchError" role="status" class="search-error">{{ searchError }}</div>
+      <div v-if="searchError" role="status" class="feedback-line error">{{ searchError }}</div>
     </div>
 
+    <!-- Results -->
     <template v-if="!loading && (allSongs.length || allAlbums.length || allPlaylists.length || allArtists.length)">
-      <div class="source-bar">
+      <!-- Source filter tabs -->
+      <div class="tabs" role="tablist" aria-label="Audio source filter">
         <button
           v-if="sourceEnabled('youtube')"
-          class="source-btn"
+          type="button"
+          class="tab-btn"
           :class="{ active: selectedSource === 'youtube' }"
           @click="selectedSource = 'youtube'"
-        >YouTube</button>
+        >
+          <span class="source-dot src-youtube" />
+          YouTube
+          <span v-if="countForSource('youtube') > 0" class="mono tab-count">{{ countForSource('youtube') }}</span>
+        </button>
         <button
           v-if="sourceEnabled('soundcloud')"
-          class="source-btn"
+          type="button"
+          class="tab-btn"
           :class="{ active: selectedSource === 'soundcloud' }"
           @click="selectedSource = 'soundcloud'"
-        >SoundCloud</button>
+        >
+          <span class="source-dot src-soundcloud" />
+          SoundCloud
+          <span v-if="countForSource('soundcloud') > 0" class="mono tab-count">{{ countForSource('soundcloud') }}</span>
+        </button>
         <button
           v-if="hasStreamSongs"
-          class="source-btn"
+          type="button"
+          class="tab-btn"
           :class="{ active: selectedSource === 'stream' }"
           @click="selectedSource = 'stream'"
-        >Stream</button>
+        >
+          <span class="source-dot src-stream" />
+          Stream
+        </button>
         <button
           v-if="hasLocalSongs"
-          class="source-btn"
+          type="button"
+          class="tab-btn"
           :class="{ active: selectedSource === 'local' }"
           @click="selectedSource = 'local'"
-        >Local</button>
+        >
+          <span class="source-dot src-local" />
+          Local
+        </button>
         <button
           v-if="sourceEnabled('jellyfin')"
-          class="source-btn"
+          type="button"
+          class="tab-btn"
           :class="{ active: selectedSource === 'jellyfin' }"
           @click="selectedSource = 'jellyfin'"
-        >Jellyfin</button>
+        >
+          <span class="source-dot src-jellyfin" />
+          Jellyfin
+        </button>
         <button
           v-if="sourceEnabled('subsonic')"
-          class="source-btn"
+          type="button"
+          class="tab-btn"
           :class="{ active: selectedSource === 'subsonic' }"
           @click="selectedSource = 'subsonic'"
-        >Subsonic</button>
+        >
+          <span class="source-dot src-subsonic" />
+          Subsonic
+        </button>
       </div>
 
+      <!-- Artists Row -->
       <section v-if="filteredArtists.length" class="artist-row">
-        <router-link
+        <RouterLink
           v-for="ar in filteredArtists"
           :key="`${ar.platform}-${ar.id}`"
           :to="`/artist/${encodeURIComponent(ar.id)}?platform=${ar.platform}`"
-          class="artist-card"
+          class="artist-chip"
         >
           <img
             v-if="ar.avatarUrl"
@@ -180,89 +235,100 @@
             loading="lazy"
             referrerpolicy="no-referrer"
           />
-          <div v-else class="artist-avatar artist-avatar-fallback">
-            <Icon icon="mdi:account-music" />
+          <div v-else class="artist-avatar fallback">
+            <Icon icon="mdi:account-music-outline" />
           </div>
-          <div class="artist-card-name">{{ ar.name }}</div>
-          <div v-if="ar.songCount" class="artist-card-sub">{{ ar.songCount }} tracks</div>
-        </router-link>
+          <div class="artist-meta">
+            <div class="artist-name"><bdi>{{ ar.name }}</bdi></div>
+            <div v-if="ar.songCount" class="artist-sub">{{ ar.songCount }} tracks</div>
+          </div>
+        </RouterLink>
       </section>
 
-      <div class="tab-bar">
+      <!-- Collection sub-tabs (Jellyfin / Subsonic) -->
+      <div v-if="supportsCollections" class="sub-tabs">
         <button
-          class="tab"
+          type="button"
+          class="sub-pill"
           :class="{ active: activeTab === 'songs' }"
           @click="activeTab = 'songs'"
         >
-          Tracks<span class="tab-count">{{ filteredSongs.length }}</span>
+          Tracks <span class="mono">{{ filteredSongs.length }}</span>
         </button>
         <button
-          v-if="supportsCollections"
-          class="tab"
+          type="button"
+          class="sub-pill"
           :class="{ active: activeTab === 'albums' }"
           @click="activeTab = 'albums'"
         >
-          Albums<span class="tab-count">{{ filteredAlbums.length }}</span>
+          Albums <span class="mono">{{ filteredAlbums.length }}</span>
         </button>
         <button
-          v-if="supportsCollections"
-          class="tab"
+          type="button"
+          class="sub-pill"
           :class="{ active: activeTab === 'playlists' }"
           @click="activeTab = 'playlists'"
         >
-          Playlists<span class="tab-count">{{ filteredPlaylists.length }}</span>
+          Playlists <span class="mono">{{ filteredPlaylists.length }}</span>
         </button>
       </div>
 
-      <section v-if="activeTab === 'albums' && filteredAlbums.length" class="result-section">
-        <div class="card-grid">
-          <router-link
-            v-for="al in filteredAlbums"
-            :key="`${al.platform}-${al.id}`"
-            :to="`/album/${encodeURIComponent(al.id)}?platform=${al.platform}`"
-            class="card hover-scale"
-          >
-            <CoverArt :url="al.coverUrl" :size="160" :radius="10" :show-shadow="true" />
-            <div class="card-name">
-              {{ al.name }}
-              <span class="platform-badge" :class="badgeClass(al.platform)">{{ badgeLabel(al.platform) }}</span>
-            </div>
-            <div class="card-sub">{{ al.artist }}</div>
-          </router-link>
-        </div>
+      <!-- Albums Grid -->
+      <section v-if="activeTab === 'albums' && filteredAlbums.length" class="media-grid">
+        <RouterLink
+          v-for="al in filteredAlbums"
+          :key="`${al.platform}-${al.id}`"
+          :to="`/album/${encodeURIComponent(al.id)}?platform=${al.platform}`"
+          class="media-card hover-scale"
+        >
+          <CoverArt :url="al.coverUrl" :size="152" :radius="8" class="media-cover" />
+          <div class="media-name"><bdi>{{ al.name }}</bdi></div>
+          <div class="media-sub"><bdi>{{ al.artist }}</bdi></div>
+        </RouterLink>
       </section>
 
-      <section v-if="activeTab === 'playlists' && filteredPlaylists.length" class="result-section">
-        <div class="card-grid">
-          <router-link
-            v-for="pl in filteredPlaylists"
-            :key="`${pl.platform}-${pl.id}`"
-            :to="`/playlist/${encodeURIComponent(pl.id)}?platform=${pl.platform}`"
-            class="card hover-scale"
-          >
-            <CoverArt :url="pl.coverUrl" :size="160" :radius="10" :show-shadow="true" />
+      <!-- Playlists Grid -->
+      <section v-if="activeTab === 'playlists' && filteredPlaylists.length" class="media-grid">
+        <RouterLink
+          v-for="pl in filteredPlaylists"
+          :key="`${pl.platform}-${pl.id}`"
+          :to="`/playlist/${encodeURIComponent(pl.id)}?platform=${pl.platform}`"
+          class="media-card hover-scale"
+        >
+          <div class="media-thumb-wrap">
+            <CoverArt :url="pl.coverUrl" :size="152" :radius="8" class="media-cover" />
             <button
+              v-if="!session.isGuest.value"
+              type="button"
               class="fav-badge"
               :class="{ favorited: isFav(pl) }"
+              :aria-label="isFav(pl) ? 'Remove favorite playlist' : 'Favorite playlist'"
               @click.prevent.stop="toggleFavPlaylist(pl)"
             >
               <Icon :icon="isFav(pl) ? 'mdi:heart' : 'mdi:heart-outline'" />
             </button>
-            <div class="card-name">
-              {{ pl.name }}
-              <span class="platform-badge" :class="badgeClass(pl.platform)">{{ badgeLabel(pl.platform) }}</span>
-            </div>
-          </router-link>
-        </div>
+          </div>
+          <div class="media-name"><bdi>{{ pl.name }}</bdi></div>
+        </RouterLink>
       </section>
 
-      <section v-if="activeTab === 'songs' && filteredSongs.length" class="result-section">
+      <!-- Tracks Table -->
+      <section v-if="activeTab === 'songs' && filteredSongs.length" class="track-table">
+        <div class="track-header">
+          <span style="text-align:center">#</span>
+          <span>Title</span>
+          <span>Artist</span>
+          <span class="col-source">Source</span>
+          <span />
+          <span style="text-align:end">Time</span>
+          <span />
+        </div>
         <SongCard
           v-for="(song, i) in filteredSongs"
           :key="`${song.platform}-${song.id}`"
           :song="song"
           :index="i + 1"
-          :active="store.currentSong?.id === song.id"
+          :active="store.currentSong?.id === song.id && store.currentSong?.platform === song.platform"
           @play="store.playSong(song)"
           @playNext="store.playNextSong(song)"
           @add="store.addSong(song)"
@@ -270,33 +336,39 @@
       </section>
 
       <div v-if="showLoadMore" class="load-more-wrap">
-        <button class="load-more-btn" :disabled="currentLoadingMore" @click="loadMore">
-          <Icon v-if="currentLoadingMore" icon="mdi:loading" class="spin" />
-          {{ currentLoadingMore ? 'Loading...' : 'Load More' }}
+        <button type="button" class="btn btn-secondary" :disabled="currentLoadingMore" @click="loadMore">
+          {{ currentLoadingMore ? 'Loading...' : 'Load more' }}
         </button>
       </div>
     </template>
 
+    <!-- Initial / Idle Search State -->
     <div v-else-if="!loading && !searched" class="search-intro">
-      <template v-if="historyEntries.length">
-        <div class="history-tags-title">Recent Searches</div>
-        <div class="history-tags">
+      <section v-if="historyEntries.length" class="section">
+        <div class="section-head">
+          <h2 class="section-title">Recent searches</h2>
+          <button type="button" class="text-link" @click="clearAllHistory">Clear all</button>
+        </div>
+        <div class="history-chips">
           <button
             v-for="h in historyEntries"
             :key="`tag-${h.platform}:${h.q}`"
-            class="history-tag"
+            type="button"
+            class="chip-btn"
             @click="applyHistory(h)"
           >
             <Icon icon="mdi:history" />
-            {{ h.q }}
+            <bdi>{{ h.q }}</bdi>
           </button>
         </div>
-      </template>
-      <div v-else class="search-intro-text">Search tracks across YouTube, SoundCloud, or self-hosted libraries (UTF-8 supported).</div>
+      </section>
 
-      <section v-if="localAudioEnabled && storedLocalSongs.length" class="local-library-section">
-        <div class="history-tags-title">Uploaded Local Audio ({{ storedLocalSongs.length }})</div>
-        <div class="song-list">
+      <section v-if="localAudioEnabled && storedLocalSongs.length" class="section">
+        <div class="section-head">
+          <h2 class="section-title">Uploaded local audio</h2>
+          <span class="section-meta">{{ storedLocalSongs.length }}</span>
+        </div>
+        <div class="track-table">
           <SongCard
             v-for="(s, i) in storedLocalSongs"
             :key="`local-${s.id}`"
@@ -311,13 +383,15 @@
       </section>
     </div>
 
-    <div v-else-if="!loading && !searchError && !retryableSources.length" class="empty">No matching results found</div>
+    <div v-else-if="!loading && !searchError && !retryableSources.length" class="empty-state">
+      No matching results found.
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
 import { usePlayerStore, type Song } from '../stores/player.js';
@@ -325,7 +399,7 @@ import { useSession } from '../composables/useSession.js';
 import SongCard from '../components/SongCard.vue';
 import CoverArt from '../components/CoverArt.vue';
 import { useLocalUpload } from './useLocalUpload.js';
-import { mergeDedup, hasMore, nextOffset } from './searchPagination.js';
+import { hasMore, mergeDedup, nextOffset } from './searchPagination.js';
 import {
   createSearchRequests,
   failedSearchSources,
@@ -341,31 +415,19 @@ import {
   saveHistory,
   type SearchHistoryEntry,
 } from './searchHistory.js';
+import { isCollectionUrl, PLATFORM_LABELS, sourceMeta } from '../utils/trackDisplay.js';
 
 const PAGE_SIZE = 20;
-
-const store = usePlayerStore();
-const { refreshPermissions } = useSession();
-const route = useRoute();
-const router = useRouter();
-
 const SOURCE_STORAGE_KEY = 'search-source';
 const SEARCH_SOURCES: SearchSource[] = ['youtube', 'soundcloud', 'stream', 'local', 'jellyfin', 'subsonic'];
 
-function loadSource(): SearchSource {
-  try {
-    const stored = localStorage.getItem(SOURCE_STORAGE_KEY);
-    if (SEARCH_SOURCES.includes(stored as SearchSource)) return stored as SearchSource;
-  } catch { /* localStorage blocked */ }
-  return 'youtube';
-}
+const store = usePlayerStore();
+const session = useSession();
+const { refreshPermissions } = session;
+const route = useRoute();
+const router = useRouter();
 
 type TabType = 'songs' | 'albums' | 'playlists';
-
-const query = ref(typeof route.query.q === 'string' ? route.query.q : '');
-const activeTab = ref<TabType>('songs');
-const selectedSource = ref<SearchSource>(loadSource());
-
 interface Album { id: string; name: string; artist: string; coverUrl: string; songCount?: number; platform: string; }
 interface Playlist { id: string; name: string; coverUrl: string; songCount?: number; platform: string; }
 interface Artist { id: string; name: string; avatarUrl: string; platform: string; songCount?: number; albumCount?: number; }
@@ -376,6 +438,19 @@ interface UnifiedSearchResult {
   artists?: Artist[];
   sources?: SearchSourceStatus[];
 }
+
+function loadSource(): SearchSource {
+  try {
+    const stored = localStorage.getItem(SOURCE_STORAGE_KEY);
+    if (SEARCH_SOURCES.includes(stored as SearchSource)) return stored as SearchSource;
+  } catch { /* ignore */ }
+  return 'youtube';
+}
+
+const searchInput = ref<HTMLInputElement | null>(null);
+const query = ref(typeof route.query.q === 'string' ? route.query.q : '');
+const activeTab = ref<TabType>('songs');
+const selectedSource = ref<SearchSource>(loadSource());
 
 const allSongs = ref<Song[]>([]);
 const allAlbums = ref<Album[]>([]);
@@ -390,48 +465,56 @@ const searched = ref(false);
 const sourceStatuses = ref<SearchSourceStatus[]>([]);
 const retrying = ref(false);
 const searchError = ref('');
+const resolvedBanner = ref('');
+const resolvedDotClass = ref('src-youtube');
 const searchRequests = createSearchRequests();
+
 const uploading = ref(false);
 const uploadStopped = ref(false);
 const uploadMessage = ref('');
 const uploadMessageType = ref<'info' | 'error'>('info');
 const fileInput = ref<HTMLInputElement | null>(null);
-const directUrl = ref('');
 const urlBusy = ref(false);
-const urlFeedback = ref('');
-const urlFeedbackType = ref<'info' | 'error'>('info');
 const storedLocalSongs = ref<Song[]>([]);
+
 const localAudioEnabled = computed(() => store.enabledProviders.includes('local'));
-const { hasUploadPermission, canUpload, isDragging, handleDrop, handleFileSelect } =
-  useLocalUpload(localAudioEnabled, uploadLocalFiles);
-
-const filteredSongs = computed(() =>
-  allSongs.value.filter((s) => s.platform === selectedSource.value),
-);
-const filteredAlbums = computed(() =>
-  allAlbums.value.filter((a) => a.platform === selectedSource.value),
-);
-const filteredPlaylists = computed(() =>
-  allPlaylists.value.filter((p) => p.platform === selectedSource.value),
-);
-const filteredArtists = computed(() =>
-  allArtists.value.filter((a) => a.platform === selectedSource.value),
+const { canUpload, isDragging, handleDrop, handleFileSelect } = useLocalUpload(
+  localAudioEnabled,
+  uploadLocalFiles,
 );
 
+const isUrlQuery = computed(() => /^https?:\/\/\S+/i.test(query.value.trim()));
+const canPlayUrl = computed(() => {
+  if (store.canUsePlayback('player.control')) return true;
+  return isCollectionUrl(query.value)
+    ? session.guestCan('playCollection')
+    : session.guestCan('playNow');
+});
+const canQueueUrl = computed(() => store.canUsePlayback('player.queue') || session.guestCan('addToQueue'));
+const filteredSongs = computed(() => allSongs.value.filter((s) => s.platform === selectedSource.value));
+const filteredAlbums = computed(() => allAlbums.value.filter((a) => a.platform === selectedSource.value));
+const filteredPlaylists = computed(() => allPlaylists.value.filter((p) => p.platform === selectedSource.value));
+const filteredArtists = computed(() => allArtists.value.filter((a) => a.platform === selectedSource.value));
 const hasLocalSongs = computed(() => localAudioEnabled.value && allSongs.value.some((s) => s.platform === 'local'));
 const hasStreamSongs = computed(() => allSongs.value.some((s) => s.platform === 'stream'));
-const supportsCollections = computed(() =>
-  selectedSource.value === 'jellyfin' || selectedSource.value === 'subsonic',
+const supportsCollections = computed(
+  () => selectedSource.value === 'jellyfin' || selectedSource.value === 'subsonic',
 );
+
+function countForSource(platform: string): number {
+  return allSongs.value.filter((s) => s.platform === platform).length;
+}
 
 function sourceEnabled(p: string): boolean {
   if (p === 'subsonic' || p === 'jellyfin') return store.enabledProviders.includes(p);
   return store.enabledProviders.length === 0 || store.enabledProviders.includes(p);
 }
 
-const visibleSourceStatuses = computed(() => sourceStatuses.value.filter(({ platform }) =>
-  platform === 'local' ? localAudioEnabled.value : sourceEnabled(platform),
-));
+const visibleSourceStatuses = computed(() =>
+  sourceStatuses.value.filter(({ platform }) =>
+    platform === 'local' ? localAudioEnabled.value : sourceEnabled(platform),
+  ),
+);
 const retryableSources = computed(() => failedSearchSources(visibleSourceStatuses.value));
 
 function resultCount({ counts }: SearchSourceStatus): number {
@@ -444,6 +527,10 @@ function statusLabel(status: SearchSourceStatus['status']): string {
   return 'Failed';
 }
 
+function badgeLabel(platform: string): string {
+  return PLATFORM_LABELS[platform] ?? platform;
+}
+
 function fixupSelectedSource() {
   const fromQuery = typeof route.query.platform === 'string' ? route.query.platform : '';
   if (SEARCH_SOURCES.includes(fromQuery as SearchSource) && sourceEnabled(fromQuery)) {
@@ -452,9 +539,10 @@ function fixupSelectedSource() {
   }
   if (sourceEnabled(selectedSource.value)) return;
   const def = store.defaultSource as SearchSource;
-  selectedSource.value = SEARCH_SOURCES.includes(def) && sourceEnabled(def)
-    ? def
-    : SEARCH_SOURCES.find((s) => s !== 'local' && s !== 'stream' && sourceEnabled(s)) ?? 'youtube';
+  selectedSource.value =
+    SEARCH_SOURCES.includes(def) && sourceEnabled(def)
+      ? def
+      : SEARCH_SOURCES.find((s) => s !== 'local' && s !== 'stream' && sourceEnabled(s)) ?? 'youtube';
 }
 
 function pageKey(type: TabType, source: string): string {
@@ -466,11 +554,8 @@ const currentItems = computed(() => {
   if (activeTab.value === 'playlists') return filteredPlaylists.value;
   return filteredSongs.value;
 });
-
 const currentLoadingMore = computed(() => loadingMore.value[activeTab.value]);
-const currentHasMore = computed(
-  () => hasMoreMap.value[pageKey(activeTab.value, selectedSource.value)] ?? false,
-);
+const currentHasMore = computed(() => hasMoreMap.value[pageKey(activeTab.value, selectedSource.value)] ?? false);
 const showLoadMore = computed(() => currentItems.value.length > 0 && currentHasMore.value);
 
 function resetPagination() {
@@ -479,10 +564,7 @@ function resetPagination() {
 }
 
 function setHasMore(type: TabType, source: string, returnedCount: number) {
-  hasMoreMap.value = {
-    ...hasMoreMap.value,
-    [pageKey(type, source)]: hasMore(returnedCount, PAGE_SIZE),
-  };
+  hasMoreMap.value = { ...hasMoreMap.value, [pageKey(type, source)]: hasMore(returnedCount, PAGE_SIZE) };
 }
 
 function recordInitialHasMore(items: { platform: string }[], type: TabType) {
@@ -522,18 +604,14 @@ async function loadMore() {
       allSongs.value = mergeDedup(allSongs.value, incoming);
       setHasMore(type, source, incoming.length);
     }
-  } catch {
-    // Keep hasMore unchanged so the user can retry.
-  } finally {
+  } catch { /* retryable */ } finally {
     if (!request.signal.aborted) loadingMore.value = { ...loadingMore.value, [type]: false };
   }
 }
 
 watch(selectedSource, (src) => {
   try { localStorage.setItem(SOURCE_STORAGE_KEY, src); } catch { /* ignore */ }
-  if (!supportsCollections.value && activeTab.value !== 'songs') {
-    activeTab.value = 'songs';
-  }
+  if (!supportsCollections.value && activeTab.value !== 'songs') activeTab.value = 'songs';
 });
 
 function isFav(pl: { id: string; platform: string }): boolean {
@@ -568,61 +646,42 @@ async function loadLocalSongs() {
   }
 }
 
-async function resolveUrlIntoResults(targetUrl: string) {
-  const { data } = await axios.post<{ platform: SearchSource; songs: Song[]; song?: Song }>(
-    '/api/music/resolve-url',
-    { url: targetUrl },
-  );
-  const songs = Array.isArray(data.songs) ? data.songs : data.song ? [data.song] : [];
-  allSongs.value = mergeDedup(songs, allSongs.value);
-  if (songs.length > 0 && SEARCH_SOURCES.includes(songs[0].platform as SearchSource)) {
-    selectedSource.value = songs[0].platform as SearchSource;
+function applyResolvedPayload(payload: { songs: Song[]; sourceKind?: string; collectionName?: string }) {
+  allSongs.value = mergeDedup(payload.songs, allSongs.value);
+  if (payload.songs.length > 0) {
+    resolvedDotClass.value = sourceMeta(payload.songs[0]).dotClass;
+    if (SEARCH_SOURCES.includes(payload.songs[0].platform as SearchSource)) {
+      selectedSource.value = payload.songs[0].platform as SearchSource;
+    }
   }
   activeTab.value = 'songs';
   searched.value = true;
-  return songs;
-}
-
-async function resolveDirectUrl() {
-  const url = directUrl.value.trim();
-  if (!url || urlBusy.value) return;
-  urlBusy.value = true;
-  urlFeedback.value = '';
-  try {
-    const songs = await resolveUrlIntoResults(url);
-    urlFeedbackType.value = 'info';
-    urlFeedback.value = `Resolved ${songs.length} track${songs.length === 1 ? '' : 's'}. Click a track to play or enqueue.`;
-  } catch (err: any) {
-    urlFeedbackType.value = 'error';
-    urlFeedback.value = err?.response?.data?.error || 'Could not resolve URL.';
-  } finally {
-    urlBusy.value = false;
+  if (payload.collectionName) {
+    resolvedBanner.value = `Resolved ${payload.collectionName} (${payload.songs.length} tracks)`;
+  } else if (payload.songs.length > 0) {
+    resolvedBanner.value = `Resolved ${payload.songs.length} track${payload.songs.length === 1 ? '' : 's'} from URL`;
   }
 }
 
-async function playDirectUrl(enqueue: boolean) {
-  const url = directUrl.value.trim();
-  const botId = store.activeBotId;
-  if (!url || !botId || urlBusy.value) return;
+async function resolveUrlIntoResults(targetUrl: string) {
+  const { data } = await axios.post<{
+    songs?: Song[];
+    song?: Song;
+    sourceKind?: string;
+    collectionName?: string;
+  }>('/api/music/resolve-url', { url: targetUrl });
+  const songs = Array.isArray(data.songs) ? data.songs : data.song ? [data.song] : [];
+  applyResolvedPayload({ songs, sourceKind: data.sourceKind, collectionName: data.collectionName });
+  return songs;
+}
+
+async function playDirectUrl(raw: string, enqueue: boolean) {
+  const url = raw.trim();
+  if (!url || !store.activeBotId || urlBusy.value) return;
   urlBusy.value = true;
-  urlFeedback.value = '';
   try {
-    const { data } = await axios.post<{ ok?: boolean; message?: string }>(
-      `/api/player/${botId}/play-url`,
-      { url, enqueue },
-    );
-    const ok = data?.ok !== false;
-    urlFeedbackType.value = ok ? 'info' : 'error';
-    urlFeedback.value = data?.message || (enqueue ? 'Added URL to queue' : 'Playing URL');
-    store.notify(urlFeedback.value, ok ? 'info' : 'error');
-    if (ok) {
-      directUrl.value = '';
-      void store.fetchQueue();
-    }
-  } catch (err: any) {
-    urlFeedbackType.value = 'error';
-    urlFeedback.value = err?.response?.data?.error || 'Failed to play URL.';
-    store.notify(urlFeedback.value, 'error');
+    const res = await store.playUrl(url, enqueue);
+    if (res.ok) query.value = '';
   } finally {
     urlBusy.value = false;
   }
@@ -631,6 +690,7 @@ async function playDirectUrl(enqueue: boolean) {
 async function doSearch() {
   const keyword = query.value.trim();
   if (!keyword) return;
+  historyOpen.value = false;
   if (/^https?:\/\//i.test(keyword)) {
     loading.value = true;
     searchError.value = '';
@@ -658,7 +718,6 @@ async function doSearch() {
     if (request.signal.aborted) return;
     sourceStatuses.value = data.sources ?? [];
     appendSearchResults(data);
-    // Auto-switch tab to first source with results if current tab has none
     if (filteredSongs.value.length === 0 && (data.songs?.length ?? 0) > 0) {
       const firstPlatform = data.songs![0].platform as SearchSource;
       if (SEARCH_SOURCES.includes(firstPlatform)) selectedSource.value = firstPlatform;
@@ -686,9 +745,9 @@ async function retryFailedSources() {
       searchError.value = 'Unable to retry failed sources right now.';
       return;
     }
-    const retried = new Set<string>(data.sources
-      .filter((source) => sources.includes(source.platform))
-      .map((source) => source.platform));
+    const retried = new Set<string>(
+      data.sources.filter((s) => sources.includes(s.platform)).map((s) => s.platform),
+    );
     sourceStatuses.value = updateSearchSourceStatuses(sourceStatuses.value, sources, data.sources);
     appendSearchResults({
       songs: data.songs?.filter((item) => retried.has(item.platform)),
@@ -720,6 +779,7 @@ function resetSearchResults() {
   allArtists.value = [];
   sourceStatuses.value = [];
   searchError.value = '';
+  resolvedBanner.value = '';
   retrying.value = false;
   resetPagination();
 }
@@ -733,16 +793,31 @@ function clearSearch() {
   if (route.query.q !== undefined) void router.replace({ query: { ...route.query, q: undefined } });
 }
 
-watch(() => route.query.q, (value) => {
-  if (route.name !== 'search') return;
-  const keyword = typeof value === 'string' ? value.trim() : '';
-  if (keyword && keyword === searchRequests.current()?.query) return;
-  if (!keyword) clearSearch();
-  else {
-    query.value = keyword;
-    void doSearch();
-  }
-});
+watch(
+  () => route.query.q,
+  (value) => {
+    if (route.name !== 'search') return;
+    const keyword = typeof value === 'string' ? value.trim() : '';
+    if (keyword && keyword === searchRequests.current()?.query) return;
+    if (!keyword) clearSearch();
+    else {
+      query.value = keyword;
+      void doSearch();
+    }
+  },
+);
+
+watch(
+  () => store.pendingResolvedUrl,
+  (pending) => {
+    if (!pending) return;
+    query.value = pending.url;
+    resetSearchResults();
+    applyResolvedPayload(pending);
+    store.pendingResolvedUrl = null;
+  },
+  { immediate: true },
+);
 
 function recordHistory() {
   historyEntries.value = pushHistory(historyEntries.value, query.value, selectedSource.value);
@@ -755,7 +830,7 @@ function applyHistory(entry: SearchHistoryEntry) {
   if (SEARCH_SOURCES.includes(entry.platform as SearchSource) && sourceEnabled(entry.platform)) {
     selectedSource.value = entry.platform as SearchSource;
   }
-  doSearch();
+  void doSearch();
 }
 
 function removeHistoryEntry(entry: SearchHistoryEntry) {
@@ -772,9 +847,13 @@ const UPLOAD_MAX_MB = 500;
 const UPLOAD_MAX_BYTES = UPLOAD_MAX_MB * 1024 * 1024;
 
 function isMediaFile(file: File): boolean {
-  return file.type.startsWith('audio/')
-    || file.type.startsWith('video/')
-    || /\.(mp3|flac|wav|m4a|aac|ogg|opus|webm|wma|alac|aiff|ape|mp4|mov|avi|mkv|flv|wmv|m4v|mpg|mpeg|3gp|ts|m2ts|ogv)$/i.test(file.name);
+  return (
+    file.type.startsWith('audio/') ||
+    file.type.startsWith('video/') ||
+    /\.(mp3|flac|wav|m4a|aac|ogg|opus|webm|wma|alac|aiff|ape|mp4|mov|avi|mkv|flv|wmv|m4v|mpg|mpeg|3gp|ts|m2ts|ogv)$/i.test(
+      file.name,
+    )
+  );
 }
 
 async function uploadLocalFiles(fileList: File[]) {
@@ -783,18 +862,16 @@ async function uploadLocalFiles(fileList: File[]) {
   const candidates = fileList.filter(isMediaFile);
   if (candidates.length === 0) {
     uploadMessageType.value = 'error';
-    uploadMessage.value = 'No supported audio or video files selected';
+    uploadMessage.value = 'No supported audio or video files selected.';
     return;
   }
-
   const files = candidates.filter((f) => f.size <= UPLOAD_MAX_BYTES);
   const oversize = candidates.filter((f) => f.size > UPLOAD_MAX_BYTES);
   if (files.length === 0) {
     uploadMessageType.value = 'error';
-    uploadMessage.value = `File too large (max ${UPLOAD_MAX_MB} MB per file): ${oversize[0].name}`;
+    uploadMessage.value = `File too large (max ${UPLOAD_MAX_MB} MB): ${oversize[0].name}`;
     return;
   }
-
   uploading.value = true;
   uploadMessageType.value = 'info';
   uploadMessage.value = `Uploading ${files.length} file${files.length === 1 ? '' : 's'}...`;
@@ -807,11 +884,6 @@ async function uploadLocalFiles(fileList: File[]) {
       break;
     }
     const label = files.length > 1 ? ` (${i + 1}/${files.length})` : '';
-    const setProgress = (text: string) => {
-      uploadMessageType.value = 'info';
-      uploadMessage.value = `${text}${label}: ${file.name}`;
-    };
-    setProgress('Uploading');
     try {
       const res = await axios.post('/api/music/local/upload', file, {
         headers: {
@@ -822,7 +894,8 @@ async function uploadLocalFiles(fileList: File[]) {
         onUploadProgress: (e) => {
           if (!e.total) return;
           const pct = Math.round((e.loaded / e.total) * 100);
-          setProgress(pct >= 100 ? 'Processing on server' : `Uploading ${pct}%`);
+          uploadMessageType.value = 'info';
+          uploadMessage.value = `${pct >= 100 ? 'Processing' : `Uploading ${pct}%`}${label}: ${file.name}`;
         },
       });
       if (res.data?.song) uploaded.push(res.data.song as Song);
@@ -855,28 +928,7 @@ async function uploadLocalFiles(fileList: File[]) {
     uploadMessageType.value = 'error';
     uploadMessage.value = failed[0] || 'Upload failed';
   }
-
   uploading.value = false;
-}
-
-function badgeLabel(platform: string): string {
-  if (platform === 'youtube') return 'YouTube';
-  if (platform === 'soundcloud') return 'SoundCloud';
-  if (platform === 'stream') return 'Stream';
-  if (platform === 'local') return 'Local';
-  if (platform === 'jellyfin') return 'Jellyfin';
-  if (platform === 'subsonic') return 'Subsonic';
-  return platform;
-}
-
-function badgeClass(platform: string): string {
-  if (platform === 'youtube') return 'badge-youtube';
-  if (platform === 'soundcloud') return 'badge-soundcloud';
-  if (platform === 'stream') return 'badge-stream';
-  if (platform === 'local') return 'badge-local';
-  if (platform === 'jellyfin') return 'badge-jellyfin';
-  if (platform === 'subsonic') return 'badge-subsonic';
-  return 'badge-youtube';
 }
 
 watch(localAudioEnabled, () => {
@@ -885,7 +937,7 @@ watch(localAudioEnabled, () => {
 
 onMounted(async () => {
   historyEntries.value = loadHistory();
-  if (query.value) doSearch();
+  if (query.value && !allSongs.value.length) void doSearch();
   await store.fetchProviders();
   fixupSelectedSource();
   void loadLocalSongs();
@@ -895,102 +947,161 @@ onBeforeUnmount(() => searchRequests.cancel());
 </script>
 
 <style lang="scss" scoped>
-.back-btn {
+.search-page {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 14px;
-  opacity: 0.7;
-  margin-bottom: 16px;
-  transition: opacity var(--transition-fast);
-  &:hover { opacity: 1; }
+  flex-direction: column;
+  gap: 20px;
 }
 
-.search-header {
-  margin-bottom: 24px;
+.search-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.url-play-bar {
+.search-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
-  margin-top: 12px;
-  margin-bottom: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  background: var(--bg-card);
+  flex-wrap: wrap;
+}
 
-  .url-icon {
-    font-size: 18px;
-    color: var(--color-primary);
-    flex-shrink: 0;
+.search-box {
+  position: relative;
+  flex: 1;
+  min-width: 240px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border-radius: var(--r-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+
+  &:focus-within {
+    border-color: var(--accent);
+    background: var(--bg-elevated);
+  }
+}
+
+.search-ico {
+  font-size: 18px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.search-field {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  color: var(--text-primary);
+
+  &::placeholder {
+    color: var(--text-muted);
   }
 
-  .url-input {
-    flex: 1 1 240px;
-    min-width: 160px;
-    background: transparent;
-    border: none;
-    outline: none;
-    color: var(--text-primary);
-    font-size: 14px;
+  &::-webkit-search-cancel-button {
+    display: none;
   }
+}
 
-  .url-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 7px 12px;
-    border-radius: var(--radius-sm);
-    font-size: 13px;
-    font-weight: 500;
+.clear-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-full);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+
+  &:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
-    cursor: pointer;
-
-    &.primary {
-      background: var(--color-primary);
-      color: #fff;
-    }
-
-    &:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
   }
 }
 
-.local-library-section {
-  margin-top: 24px;
+.history-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  inset-inline-start: 0;
+  inset-inline-end: 0;
+  background: var(--bg-elevated);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-pop);
+  padding: 8px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.history-dropdown-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.history-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--bg-hover);
+  }
+}
+
+.hist-ico {
+  color: var(--text-muted);
+  font-size: 15px;
+}
+
+.hist-query {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hist-rm {
+  color: var(--text-muted);
+  font-size: 14px;
+  padding: 2px;
+
+  &:hover {
+    color: var(--danger);
+  }
 }
 
 .local-upload {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 14px 16px;
-  border: 1px dashed var(--border-color);
-  border-radius: var(--radius-md);
-  background: var(--bg-card);
-  transition: border-color var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--r-lg);
+  border: 1px dashed var(--border-default);
+  background: var(--bg-surface);
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 
   &.dragging {
-    border-color: var(--color-primary);
-    background: var(--color-primary-10);
-    transform: translateY(-1px);
-  }
-
-  &.uploading {
-    opacity: 0.8;
+    border-color: var(--accent);
+    background: var(--accent-soft);
   }
 }
 
-.upload-icon {
+.upload-ico {
+  font-size: 22px;
+  color: var(--accent-ink);
   flex-shrink: 0;
-  font-size: 28px;
-  color: var(--color-primary);
 }
 
 .upload-copy {
@@ -999,511 +1110,262 @@ onBeforeUnmount(() => searchRequests.cancel());
 }
 
 .upload-title {
-  font-size: 14px;
-  font-weight: var(--fw-semi);
+  font-size: 13px;
+  font-weight: 500;
   color: var(--text-primary);
 }
 
-.upload-subtitle {
-  margin-top: 3px;
+.upload-sub {
   font-size: 12px;
-  color: var(--text-tertiary);
-  line-height: 1.4;
+  color: var(--text-muted);
 }
 
-.upload-btn {
-  flex-shrink: 0;
-  padding: 8px 14px;
-  border-radius: var(--radius-sm);
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  font-size: 13px;
-  font-weight: var(--fw-semi);
-  cursor: pointer;
-
-  &:disabled {
-    cursor: not-allowed;
-    opacity: 0.65;
-  }
-}
-
-.file-input {
+.hidden-input {
   display: none;
 }
 
-.local-upload.disabled {
-  opacity: 0.65;
-  border-style: solid;
-}
-
-.upload-message {
-  margin-top: 8px;
+.feedback-line {
   font-size: 12px;
   color: var(--text-secondary);
 
   &.error {
-    color: #e74c3c;
+    color: var(--danger);
   }
 }
 
-.search-input-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  padding: 14px 20px;
-  background: var(--bg-card);
-  border-radius: var(--radius-md);
-  margin-bottom: 16px;
-}
-
-.search-clear {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  font-size: 18px;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  transition: color var(--transition-fast);
-
-  &:hover { color: var(--text-primary); }
-}
-
-.history-dropdown {
-  position: absolute;
-  top: calc(100% - 10px);
-  left: 0;
-  right: 0;
-  z-index: 20;
-  padding: 8px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
-}
-
-.history-dropdown-head {
+.resolved-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 8px 8px;
-  font-size: 12px;
-  color: var(--text-tertiary);
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  font-size: 13px;
 }
 
-.history-clear-btn {
-  font-size: 12px;
-  font-family: inherit;
-  color: var(--text-secondary);
-  cursor: pointer;
-
-  &:hover { color: var(--color-primary); }
-}
-
-.history-dropdown-item {
+.resolved-copy {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  transition: background var(--transition-fast);
-
-  &:hover { background: var(--bg-card); }
 }
 
-.history-item-icon {
-  flex-shrink: 0;
-  font-size: 16px;
-  color: var(--text-tertiary);
-}
-
-.history-item-query {
-  flex: 1;
-  min-width: 0;
-  font-size: 14px;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.history-item-remove {
-  flex-shrink: 0;
+.status-strip {
   display: flex;
   align-items: center;
-  font-size: 14px;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity var(--transition-fast), color var(--transition-fast);
-
-  .history-dropdown-item:hover & { opacity: 1; }
-
-  &:hover { color: #e74c3c; }
-}
-
-.search-intro {
-  padding: 24px 0;
-}
-
-.history-tags-title {
-  font-size: 13px;
-  color: var(--text-tertiary);
-  margin-bottom: 12px;
-}
-
-.history-tags {
-  display: flex;
+  gap: 12px;
   flex-wrap: wrap;
-  gap: 10px;
 }
 
-.history-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
-  border-radius: 999px;
-  background: var(--bg-card);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-color);
-  font-size: 13px;
-  font-family: inherit;
-  cursor: pointer;
-  transition: color var(--transition-fast), border-color var(--transition-fast);
-
-  &:hover {
-    color: var(--color-primary);
-    border-color: var(--color-primary);
-  }
-}
-
-.search-intro-text {
-  font-size: 14px;
-  color: var(--text-tertiary);
-}
-
-.artist-row {
-  display: flex;
-  gap: 18px;
-  overflow-x: auto;
-  padding-bottom: 8px;
-  margin-bottom: 16px;
-}
-
-.artist-card {
-  flex: 0 0 auto;
-  width: 104px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  text-decoration: none;
-  color: inherit;
-}
-
-.artist-avatar {
-  width: 96px;
-  height: 96px;
-  border-radius: 50%;
-  object-fit: cover;
-  background: var(--bg-secondary);
-  transition: transform var(--transition-fast);
-}
-
-.artist-avatar-fallback {
+.source-status-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
   align-items: center;
-  justify-content: center;
-  font-size: 34px;
-  color: var(--text-tertiary);
-}
-
-.artist-card:hover .artist-avatar {
-  transform: scale(1.05);
-}
-
-.artist-card-name {
-  margin-top: 8px;
-  max-width: 100%;
-  font-size: 13px;
-  font-weight: var(--fw-semi);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.artist-card-sub {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-
-.search-icon {
-  font-size: 22px;
-  opacity: 0.4;
-  margin-right: 12px;
-}
-
-.search-input {
-  flex: 1;
-  border: none;
-  background: none;
-  outline: none;
-  font-size: 16px;
-  font-family: inherit;
-  color: var(--text-primary);
-
-  &::placeholder {
-    color: var(--text-tertiary);
-  }
-}
-
-.loading {
-  text-align: center;
-  padding: 40px;
-  color: var(--text-secondary);
-}
-
-.search-source-statuses {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 16px;
-
-  ul {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 0;
-    margin: 0;
-    list-style: none;
-  }
+  flex-wrap: wrap;
 
   li {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
+    display: inline-flex;
+    align-items: center;
     gap: 6px;
-    padding: 4px 8px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    color: var(--text-secondary);
+    padding: 4px 10px;
+    border-radius: var(--r-full);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
     font-size: 12px;
-  }
+    color: var(--text-secondary);
 
-  strong { color: var(--text-primary); }
-  li.error span:first-of-type, li.timeout span:first-of-type, li.proxy_error span:first-of-type, .search-error { color: var(--danger, #d46666); }
-  button:disabled { opacity: 0.6; cursor: default; }
-}
-
-.empty {
-  text-align: center;
-  padding: 60px;
-  color: var(--text-tertiary);
-  font-size: 14px;
-}
-
-.source-bar {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-  flex-wrap: wrap;
-}
-
-.source-btn {
-  padding: 5px 16px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  font-family: inherit;
-  font-weight: var(--fw-semi);
-  color: var(--text-secondary);
-  background: var(--bg-card);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  white-space: nowrap;
-
-  &:hover { color: var(--text-primary); }
-
-  &.active {
-    color: var(--color-primary);
-    background: var(--color-primary-12);
-  }
-}
-
-.tab-bar {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 24px;
-  padding: 4px;
-  background: var(--bg-card);
-  border-radius: var(--radius-md);
-  width: fit-content;
-}
-
-.tab {
-  padding: 8px 20px;
-  border-radius: calc(var(--radius-md) - 2px);
-  font-size: 14px;
-  font-family: inherit;
-  font-weight: var(--fw-semi);
-  color: var(--text-secondary);
-  background: transparent;
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  white-space: nowrap;
-
-  &:hover { color: var(--text-primary); }
-
-  &.active {
-    background: var(--color-primary);
-    color: var(--color-on-primary);
-    .tab-count { opacity: 0.85; }
+    &.timeout,
+    &.error,
+    &.proxy_error {
+      border-color: rgba(229, 72, 77, 0.35);
+      color: var(--danger);
+    }
   }
 }
 
 .tab-count {
-  margin-left: 5px;
-  opacity: 0.55;
-  font-weight: var(--fw-regular);
-  font-size: 13px;
-
-  &::before { content: '('; }
-  &::after  { content: ')'; }
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
-.result-section {
-  margin-bottom: 32px;
-}
-
-.load-more-wrap {
+.artist-row {
   display: flex;
-  justify-content: center;
-  margin: 8px 0 32px;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
 }
 
-.load-more-btn {
+.artist-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px 8px 8px;
+  border-radius: var(--r-full);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+
+  &:hover {
+    background: var(--bg-elevated);
+    border-color: var(--border-default);
+  }
+}
+
+.artist-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-full);
+  object-fit: cover;
+
+  &.fallback {
+    display: grid;
+    place-items: center;
+    background: var(--bg-elevated);
+    color: var(--text-muted);
+    font-size: 18px;
+  }
+}
+
+.artist-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.artist-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.sub-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sub-pill {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--r-full);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 9px 28px;
-  border-radius: var(--radius-md);
-  font-size: 14px;
-  font-family: inherit;
-  font-weight: var(--fw-semi);
-  color: var(--text-secondary);
-  background: var(--bg-card);
-  cursor: pointer;
-  transition: color var(--transition-fast), background var(--transition-fast);
 
-  &:hover:not(:disabled) {
-    color: var(--color-primary);
-    background: var(--color-primary-12);
-  }
-
-  &:disabled {
-    cursor: not-allowed;
-    opacity: 0.7;
-  }
-
-  .spin {
-    animation: load-more-spin 0.8s linear infinite;
+  &.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent-ink);
   }
 }
 
-@keyframes load-more-spin {
-  to { transform: rotate(360deg); }
-}
-
-.card-grid {
+.media-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 16px 28px;
+  grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
+  gap: 16px;
 }
 
-.card {
-  position: relative;
+.media-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  text-decoration: none;
-  color: inherit;
-  .card-name { font-size: 14px; line-height: 1.3; max-height: 2.6em; overflow: hidden; }
-  .card-sub  { font-size: 12px; opacity: 0.6; }
+  gap: 8px;
+  min-width: 0;
 }
 
-.platform-badge {
-  vertical-align: middle;
-  flex-shrink: 0;
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semi);
-  padding: 1px 5px;
-  border-radius: var(--radius-xs);
-  line-height: 1.4;
+.media-thumb-wrap {
+  position: relative;
 }
 
-.badge-youtube {
-  background: var(--brand-youtube-12);
-  color: var(--brand-youtube);
-}
-
-.badge-soundcloud {
-  background: var(--brand-soundcloud-12);
-  color: var(--brand-soundcloud);
-}
-
-.badge-stream {
-  background: var(--brand-stream-12);
-  color: var(--brand-stream);
-}
-
-.badge-local {
-  background: var(--color-primary-10);
-  color: var(--color-primary);
-}
-
-.badge-jellyfin {
-  background: var(--brand-jellyfin-12);
-  color: var(--brand-jellyfin);
-}
-
-.badge-subsonic {
-  background: var(--brand-subsonic-12);
-  color: var(--brand-subsonic);
+.media-cover {
+  width: 100% !important;
+  height: auto !important;
+  aspect-ratio: 1 / 1;
 }
 
 .fav-badge {
   position: absolute;
   top: 8px;
-  right: 8px;
-  width: 32px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(4px);
-  color: rgba(255, 255, 255, 0.7);
+  inset-inline-end: 8px;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-full);
+  background: rgba(12, 14, 17, 0.72);
+  color: #eef0f4;
+  display: grid;
+  place-items: center;
   font-size: 16px;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity var(--transition-fast), color var(--transition-fast);
-  z-index: 2;
-
-  .card:hover & {
-    opacity: 1;
-  }
 
   &.favorited {
-    color: #e74c3c;
-    opacity: 1;
+    color: var(--accent);
   }
+}
+
+.media-name {
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.media-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding-top: 8px;
+}
+
+.search-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.history-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--r-full);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
 
   &:hover {
-    color: #e74c3c;
-    background: rgba(0, 0, 0, 0.7);
+    background: var(--bg-elevated);
+    border-color: var(--border-default);
+    color: var(--text-primary);
+  }
+}
+
+.text-link {
+  font-size: 12px;
+  color: var(--text-secondary);
+
+  &:hover {
+    color: var(--text-primary);
   }
 }
 </style>

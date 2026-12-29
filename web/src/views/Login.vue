@@ -1,27 +1,45 @@
 <template>
   <div class="auth-page">
-    <form class="auth-card" @submit.prevent="submit">
-      <h1>Sign in to TSMusicBot</h1>
-      <label>
-        <span>Username</span>
-        <input v-model="username" type="text" autocomplete="username" autofocus required />
-      </label>
-      <label>
-        <span>Password</span>
-        <input v-model="password" type="password" autocomplete="current-password" required />
-      </label>
-      <p v-if="error" class="auth-error">{{ error }}</p>
-      <button type="submit" :disabled="loading">{{ loading ? 'Signing in...' : 'Sign In' }}</button>
-    </form>
-    <button
-      v-if="session.guestAllowed.value"
-      type="button"
-      class="guest-btn"
-      :disabled="loading"
-      @click="enterAsGuest"
-    >
-      Continue as Guest
-    </button>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg class="brand-ico" viewBox="0 0 24 24">
+            <path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2" />
+          </svg>
+        </div>
+        <span class="brand-name">TSMusicBot</span>
+      </div>
+
+      <div>
+        <h1>Sign in</h1>
+        <p class="auth-hint">Control TeamSpeak audio playback and queues.</p>
+      </div>
+
+      <form class="auth-form" @submit.prevent="submit">
+        <div class="field-row">
+          <label class="field-label" for="login-user">Username</label>
+          <input id="login-user" v-model="username" class="text-input" type="text" autocomplete="username" autofocus required />
+        </div>
+        <div class="field-row">
+          <label class="field-label" for="login-pass">Password</label>
+          <input id="login-pass" v-model="password" class="text-input" type="password" autocomplete="current-password" required />
+        </div>
+        <p v-if="error" class="auth-error" role="alert">{{ error }}</p>
+        <button type="submit" class="btn btn-accent auth-submit" :disabled="loading">
+          {{ loading ? 'Signing in...' : 'Sign in' }}
+        </button>
+      </form>
+
+      <button
+        v-if="session.guestAllowed.value"
+        type="button"
+        class="btn btn-secondary auth-submit"
+        :disabled="loading"
+        @click="enterAsGuest"
+      >
+        Continue as guest
+      </button>
+    </div>
   </div>
 </template>
 
@@ -45,7 +63,7 @@ async function submit() {
     await session.login(username.value, password.value);
     const rawNext = typeof route.query.next === 'string' ? route.query.next : '/';
     const next = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/';
-    router.replace(next);
+    void router.replace(next);
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -60,7 +78,7 @@ async function enterAsGuest() {
     await session.continueAsGuest();
     const rawNext = typeof route.query.next === 'string' ? route.query.next : '/';
     const next = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/';
-    router.replace(next);
+    void router.replace(next);
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -73,38 +91,83 @@ async function enterAsGuest() {
 .auth-page {
   min-height: 100vh;
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: var(--bg-primary);
+  padding: 24px;
+  background: var(--bg-canvas);
 }
+
 .auth-card {
-  width: 360px;
-  padding: 32px;
-  background: var(--bg-secondary);
-  border-radius: var(--radius-md);
+  width: 100%;
+  max-width: 368px;
+  padding: 28px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-xl);
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  box-shadow: var(--shadow-dropdown);
+  gap: 18px;
 }
-.auth-card h1 { margin: 0 0 8px; font-size: 20px; color: var(--text-primary); }
-.auth-card label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-secondary); }
-.auth-card input {
-  height: 36px; padding: 0 10px; border-radius: var(--radius-sm);
-  background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-color);
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
-.auth-card button {
-  height: 38px; border-radius: var(--radius-sm); border: 0;
-  background: var(--color-primary); color: var(--color-on-primary); font-weight: 500; cursor: pointer;
+
+.brand-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  display: grid;
+  place-items: center;
+  color: var(--accent-ink);
 }
-.auth-card button:disabled { opacity: 0.6; cursor: progress; }
-.auth-error { color: #e26a6a; font-size: 13px; margin: 0; }
-.guest-btn {
-  width: 360px; height: 38px; margin-top: 4px; border-radius: var(--radius-sm);
-  background: transparent; color: var(--text-secondary);
-  border: 1px solid var(--border-color); cursor: pointer;
+
+.brand-ico {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
 }
-.guest-btn:hover { color: var(--text-primary); }
-.guest-btn:disabled { opacity: 0.6; cursor: progress; }
+
+.brand-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.auth-card h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.auth-hint {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.auth-submit {
+  width: 100%;
+  height: 38px;
+  border-radius: var(--r-md);
+}
+
+.auth-error {
+  color: var(--danger);
+  font-size: 12px;
+  margin: 0;
+}
 </style>
