@@ -1,8 +1,11 @@
-export const DEFAULT_ACCENT = '#335eea';
+export const DEFAULT_ACCENT = '#1db954';
 export const ACCENT_COOKIE = 'tsmb_accent';
 
 export function readGuestAccent(): string {
-  const value = document.cookie.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${ACCENT_COOKIE}=`));
+  const value = document.cookie
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${ACCENT_COOKIE}=`));
   return normalizeAccent(value?.slice(ACCENT_COOKIE.length + 1) ?? '') ?? DEFAULT_ACCENT;
 }
 
@@ -12,13 +15,31 @@ export function saveGuestAccent(color: string): void {
 }
 
 export const ACCENT_PRESETS = [
-  { name: 'Classic Blue', color: DEFAULT_ACCENT },
-  { name: 'Violet', color: '#8b5cf6' },
-  { name: 'Rose Pink', color: '#e8447a' },
-  { name: 'Coral Orange', color: '#ea580c' },
-  { name: 'Emerald Green', color: '#16a34a' },
-  { name: 'Ocean Teal', color: '#0891b2' },
+  { name: 'Spotify Emerald', color: DEFAULT_ACCENT },
+  { name: 'TeamSpeak Cobalt', color: '#3b82f6' },
+  { name: 'Studio Teal', color: '#14b8a6' },
+  { name: 'Broadcast Amber', color: '#f59e0b' },
+  { name: 'Crimson', color: '#f43f5e' },
+  { name: 'Classic Blue', color: '#335eea' },
 ] as const;
+
+const PRESET_INK_DARK: Record<string, string> = {
+  '#1db954': '#34d399',
+  '#3b82f6': '#60a5fa',
+  '#14b8a6': '#2dd4bf',
+  '#f59e0b': '#fbbf24',
+  '#f43f5e': '#fb7185',
+  '#335eea': '#7696ff',
+};
+
+const PRESET_INK_LIGHT: Record<string, string> = {
+  '#1db954': '#15803d',
+  '#3b82f6': '#2563eb',
+  '#14b8a6': '#0f766e',
+  '#f59e0b': '#b45309',
+  '#f43f5e': '#be123c',
+  '#335eea': '#2747c6',
+};
 
 export function normalizeAccent(value: string): string | null {
   const hex = value.trim().toLowerCase();
@@ -27,7 +48,7 @@ export function normalizeAccent(value: string): string | null {
   return null;
 }
 
-export function accentTokens(value: string): Record<string, string> {
+export function accentTokens(value: string, theme: 'dark' | 'light' = 'dark'): Record<string, string> {
   const color = normalizeAccent(value) ?? DEFAULT_ACCENT;
   const rgb = [1, 3, 5].map((offset) => parseInt(color.slice(offset, offset + 2), 16));
   const linear = rgb.map((channel) => {
@@ -36,16 +57,40 @@ export function accentTokens(value: string): Record<string, string> {
   });
   const luminance = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
   const onAccent = luminance > 0.179 ? '#000000' : '#ffffff';
-  const tint = (amount: number) => '#' + rgb.map((channel) =>
-    Math.round(channel + (255 - channel) * amount).toString(16).padStart(2, '0'),
-  ).join('');
+  const tint = (amount: number) =>
+    '#' +
+    rgb
+      .map((channel) => Math.round(channel + (255 - channel) * amount).toString(16).padStart(2, '0'))
+      .join('');
+  const shade = (amount: number) =>
+    '#' +
+    rgb
+      .map((channel) => Math.round(channel * (1 - amount)).toString(16).padStart(2, '0'))
+      .join('');
+
+  const accentInk =
+    theme === 'light'
+      ? (PRESET_INK_LIGHT[color] ?? (luminance > 0.35 ? shade(0.35) : color))
+      : (PRESET_INK_DARK[color] ?? (luminance < 0.25 ? tint(0.3) : color));
+
+  const accentSurface =
+    theme === 'light' && color === '#1db954' ? '#169c46' : color;
+  const accentOn =
+    theme === 'light' && color === '#1db954' ? '#ffffff' : onAccent;
+
   return {
     '--color-primary': color,
     '--color-on-primary': onAccent,
     '--color-primary-bg': tint(0.9),
+    '--color-primary-8': `rgba(${rgb.join(', ')}, 0.08)`,
     '--color-primary-10': `rgba(${rgb.join(', ')}, 0.10)`,
     '--color-primary-12': `rgba(${rgb.join(', ')}, 0.12)`,
     '--color-primary-15': `rgba(${rgb.join(', ')}, 0.15)`,
-    '--gradient-fm': `linear-gradient(135deg, ${color}, ${color === DEFAULT_ACCENT ? '#6366f1' : tint(0.2)})`,
+    '--gradient-fm': `linear-gradient(135deg, ${color}, ${color === DEFAULT_ACCENT ? '#14b8a6' : tint(0.2)})`,
+    '--accent': accentSurface,
+    '--accent-ink': accentInk,
+    '--accent-on': accentOn,
+    '--accent-soft': `rgba(${rgb.join(', ')}, 0.14)`,
+    '--accent-border': `rgba(${rgb.join(', ')}, 0.36)`,
   };
 }

@@ -17,7 +17,7 @@ export function resolveTheme(preference: ThemePreference, systemDark = window.ma
 export function applyDocumentTheme(theme: Theme) {
   document.documentElement.dataset.theme = theme;
   document.documentElement.style.colorScheme = theme;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#222222' : '#ffffff');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#0c0e11' : '#fafafa');
 }
 
 export function observeSystemTheme(onChange: (dark: boolean) => void) {

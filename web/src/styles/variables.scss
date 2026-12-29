@@ -1,116 +1,184 @@
-// TSMusicBot Design System — canonical tokens
+// TSMusicBot Studio Deck v2 — Canonical Design Tokens
 
 :root {
   // Typography
-  --font-primary: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, 'Cascadia Code', monospace;
+  --font-sans: 'Plus Jakarta Sans', 'Vazirmatn', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --font-primary: var(--font-sans);
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  --fs-hero:  22px;
-  --fs-h1:    20px;
-  --fs-h2:    17px;
-  --fs-h3:    16px;
-  --fs-body:  14px;
-  --fs-sm:    13px;
-  --fs-xs:    12px;
-  --fs-2xs:   11px;
+  --fs-hero: 22px;
+  --fs-h1: 20px;
+  --fs-h2: 16px;
+  --fs-h3: 15px;
+  --fs-body: 14px;
+  --fs-sm: 13px;
+  --fs-xs: 12px;
+  --fs-2xs: 11px;
   --fs-micro: 10px;
 
   --fw-regular: 400;
-  --fw-medium:  500;
-  --fw-semi:    600;
-  --fw-bold:    700;
-  --fw-black:   800;
+  --fw-medium: 500;
+  --fw-semi: 600;
+  --fw-bold: 700;
+  --fw-black: 800;
 
-  --lh-tight:  1.2;
+  --lh-tight: 1.25;
   --lh-normal: 1.4;
-  --lh-body:   1.5;
+  --lh-body: 1.5;
 
-  // Spacing
-  --space-1:  4px;
-  --space-2:  8px;
-  --space-3:  12px;
-  --space-4:  16px;
-  --space-5:  20px;
-  --space-6:  24px;
-  --space-8:  36px;
-  --space-10: 80px;
+  // Motion
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-cinematic: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --dur-fast: 150ms;
+  --dur-med: 220ms;
+  --transition-fast: 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-normal: 220ms cubic-bezier(0.22, 1, 0.36, 1);
 
-  // Layout
-  --navbar-height: 56px;
-  --player-height: 56px;
-  --page-gutter: 10vw;
+  // Radii
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-full: 9999px;
 
-  // Radius
-  --radius-xs: 3px;
+  --radius-xs: 4px;
   --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 20px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
   --radius-full: 9999px;
 
-  // Transitions
-  --transition-fast: 0.2s ease;
-  --transition-normal: 0.3s ease;
-  --ease-cinematic: cubic-bezier(0.25, 0.1, 0.25, 1);
+  // Layout
+  --rail-w: 240px;
+  --queue-w: 320px;
+  --topbar-h: 56px;
+  --player-h: 72px;
+  --navbar-height: 56px;
+  --player-height: 72px;
 
-  // Shadows
-  --shadow-dropdown: 0 8px 24px rgba(0, 0, 0, 0.2);
-  --shadow-modal: 0 12px 40px rgba(0, 0, 0, 0.35);
+  // Default Accent (overridden inline via accentTokens() on .app)
+  --accent: #1db954;
+  --accent-ink: #34d399;
+  --accent-on: #06140b;
+  --accent-soft: rgba(29, 185, 84, 0.14);
+  --accent-border: rgba(29, 185, 84, 0.36);
 
-  // Accent
-  --color-primary: #335eea;
-  --color-on-primary: #ffffff;
-  --color-primary-bg: #eaeffd;
-  --color-primary-15: rgba(51, 94, 234, 0.15);
-  --color-primary-10: rgba(51, 94, 234, 0.10);
-  --color-primary-12: rgba(51, 94, 234, 0.12);
-  --gradient-fm: linear-gradient(135deg, #335eea, #6366f1);
+  --color-primary: #1db954;
+  --color-on-primary: #06140b;
+  --color-primary-bg: #e7f8ed;
+  --color-primary-8: rgba(29, 185, 84, 0.08);
+  --color-primary-10: rgba(29, 185, 84, 0.10);
+  --color-primary-12: rgba(29, 185, 84, 0.12);
+  --color-primary-15: rgba(29, 185, 84, 0.15);
+  --gradient-fm: linear-gradient(135deg, #1db954, #14b8a6);
 
-  // Semantic (theme-invariant)
-  --color-online: #22c55e;
-  --color-online-15: rgba(34, 197, 94, 0.15);
-  --color-paused: #eab308;
-  --color-paused-15: rgba(234, 179, 8, 0.15);
+  // Semantic
+  --online: #22c55e;
+  --online-soft: rgba(34, 197, 94, 0.12);
+  --warning: #f59e0b;
+  --warning-soft: rgba(245, 158, 11, 0.12);
+  --danger: #e5484d;
+  --danger-soft: rgba(229, 72, 77, 0.12);
 
-  // Platform brand
-  --brand-youtube: #ff0000;
-  --brand-youtube-12: rgba(255, 0, 0, 0.12);
-  --brand-soundcloud: #ff5500;
-  --brand-soundcloud-12: rgba(255, 85, 0, 0.12);
-  --brand-stream: #0ea5e9;
-  --brand-stream-12: rgba(14, 165, 233, 0.12);
-  --brand-local: #64748b;
-  --brand-local-12: rgba(100, 116, 139, 0.12);
-  --brand-jellyfin: #aa5cc3;
-  --brand-jellyfin-12: rgba(170, 92, 195, 0.12);
-  --brand-subsonic: #478c73;
-  --brand-subsonic-12: rgba(71, 140, 115, 0.12);
+  --color-online: var(--online);
+  --color-online-15: var(--online-soft);
+  --color-paused: var(--warning);
+  --color-paused-15: var(--warning-soft);
+
+  // Quiet source dots
+  --brand-youtube: #e5484d;
+  --brand-youtube-12: rgba(229, 72, 77, 0.12);
+  --brand-soundcloud: #f97316;
+  --brand-soundcloud-12: rgba(249, 115, 22, 0.12);
+  --brand-spotify: #1db954;
+  --brand-stream: #38bdf8;
+  --brand-stream-12: rgba(56, 189, 248, 0.12);
+  --brand-local: #94a3b8;
+  --brand-local-12: rgba(148, 163, 184, 0.12);
+  --brand-jellyfin: #a855f7;
+  --brand-jellyfin-12: rgba(168, 85, 247, 0.12);
+  --brand-subsonic: #14b8a6;
+  --brand-subsonic-12: rgba(20, 184, 166, 0.12);
+
+  --stage-tint: 20, 184, 166;
 }
 
-// Dark theme (default)
+// Dark theme (default graphite-slate)
 :root,
 [data-theme='dark'] {
-  --bg-primary: #222222;
-  --bg-secondary: #323232;
-  --bg-card: rgba(255, 255, 255, 0.04);
-  --bg-navbar: rgba(34, 34, 34, 0.86);
-  --bg-modal-scrim: rgba(0, 0, 0, 0.55);
-  --text-primary: #ffffff;
-  --text-secondary: rgba(255, 255, 255, 0.58);
-  --text-tertiary: rgba(255, 255, 255, 0.38);
-  --border-color: rgba(255, 255, 255, 0.06);
-  --hover-bg: rgba(255, 255, 255, 0.08);
+  --bg-rail: #0c0e11;
+  --bg-canvas: #121417;
+  --bg-surface: #181b20;
+  --bg-elevated: #21252c;
+  --bg-hover: rgba(238, 240, 244, 0.055);
+  --bg-active: rgba(238, 240, 244, 0.095);
+
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-default: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.17);
+
+  --text-primary: #eef0f4;
+  --text-secondary: #a1a8b5;
+  --text-muted: #7b8393;
+
+  --play-bg: #eef0f4;
+  --play-fg: #0c0e11;
+  --tint-alpha: 0.19;
+
+  --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.52), 0 0 0 1px var(--border-default);
+  --shadow-art: 0 12px 28px rgba(0, 0, 0, 0.42);
+  --scrim: rgba(7, 8, 11, 0.72);
+
+  // Legacy aliases
+  --bg-primary: var(--bg-canvas);
+  --bg-secondary: var(--bg-surface);
+  --bg-card: var(--bg-surface);
+  --bg-navbar: var(--bg-rail);
+  --bg-modal-scrim: var(--scrim);
+  --text-tertiary: var(--text-muted);
+  --border-color: var(--border-default);
+  --hover-bg: var(--bg-hover);
+  --shadow-dropdown: var(--shadow-pop);
+  --shadow-modal: var(--shadow-pop);
 }
 
 [data-theme='light'] {
-  --bg-primary: #ffffff;
-  --bg-secondary: #f5f5f7;
-  --bg-card: rgba(0, 0, 0, 0.02);
-  --bg-navbar: rgba(255, 255, 255, 0.86);
-  --bg-modal-scrim: rgba(0, 0, 0, 0.35);
-  --text-primary: #000000;
-  --text-secondary: rgba(0, 0, 0, 0.58);
-  --text-tertiary: rgba(0, 0, 0, 0.38);
-  --border-color: rgba(0, 0, 0, 0.06);
-  --hover-bg: rgba(0, 0, 0, 0.04);
+  --bg-rail: #f3f4f6;
+  --bg-canvas: #fafafa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eef0f3;
+  --bg-hover: rgba(17, 19, 23, 0.045);
+  --bg-active: rgba(17, 19, 23, 0.08);
+
+  --border-subtle: rgba(17, 24, 39, 0.08);
+  --border-default: rgba(17, 24, 39, 0.13);
+  --border-strong: rgba(17, 24, 39, 0.22);
+
+  --text-primary: #111317;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
+
+  --play-bg: #111317;
+  --play-fg: #ffffff;
+  --tint-alpha: 0.11;
+
+  --online: #15803d;
+  --warning: #b45309;
+  --danger: #dc2626;
+
+  --shadow-pop: 0 10px 28px rgba(17, 24, 39, 0.12), 0 0 0 1px var(--border-default);
+  --shadow-art: 0 8px 20px rgba(17, 24, 39, 0.12);
+  --scrim: rgba(17, 19, 23, 0.42);
+
+  // Legacy aliases
+  --bg-primary: var(--bg-canvas);
+  --bg-secondary: var(--bg-surface);
+  --bg-card: var(--bg-surface);
+  --bg-navbar: var(--bg-rail);
+  --bg-modal-scrim: var(--scrim);
+  --text-tertiary: var(--text-muted);
+  --border-color: var(--border-default);
+  --hover-bg: var(--bg-hover);
+  --shadow-dropdown: var(--shadow-pop);
+  --shadow-modal: var(--shadow-pop);
 }

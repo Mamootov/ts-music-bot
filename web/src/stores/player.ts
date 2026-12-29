@@ -48,6 +48,33 @@ export interface BotStatus {
   volume: number;
   playMode: string;
   elapsed?: number;
+  effectiveDuration?: number;
+  channelId?: string;
+  channelName?: string;
+  fairQueue?: boolean;
+  loudnessNormalization?: boolean;
+  autoplayEnabled?: boolean;
+  resolvedPlatform?: string;
+}
+
+export interface TsChannel {
+  id: string;
+  name: string;
+  parentId: string;
+  hasPassword: boolean;
+}
+
+export interface FavoriteTrack {
+  id: number;
+  userId: string;
+  platform: Platform;
+  songId: string;
+  name: string;
+  artist: string;
+  album: string;
+  duration: number;
+  coverUrl: string;
+  createdAt: string;
 }
 
 export interface PlaylistItem {
@@ -127,6 +154,18 @@ export const usePlayerStore = defineStore('player', {
     lastFetchTime: 0,
 
     favoritedPlaylists: [] as FavoritePlaylist[],
+    favoriteTracks: [] as FavoriteTrack[],
+    recentHistory: [] as Song[],
+    savedQueuesCount: 0,
+    queueOpen: true,
+    railTab: 'queue' as 'queue' | 'lyrics',
+    mobileSheetOpen: false,
+    pendingResolvedUrl: null as {
+      url: string;
+      songs: Song[];
+      sourceKind?: string;
+      collectionName?: string;
+    } | null,
     notification: null as { id: number; message: string; type: 'error' | 'info' } | null,
   }),
 
@@ -233,6 +272,11 @@ export const usePlayerStore = defineStore('player', {
       this.subsonicLatestAlbums = [];
       this.authStatus = { jellyfin: false, subsonic: false };
       this.favoritedPlaylists = [];
+      this.favoriteTracks = [];
+      this.recentHistory = [];
+      this.savedQueuesCount = 0;
+      this.mobileSheetOpen = false;
+      this.pendingResolvedUrl = null;
       this.savedQueuesEnabled = false;
       this.lastFetchTime = 0;
     },
@@ -415,21 +459,188 @@ export const usePlayerStore = defineStore('player', {
       this._syncAfterAction();
     },
 
-    async playUrl(url: string) {
+    async playUrl(url: string, enqueue = false): Promise<{ ok: boolean; message?: string }> {
       const botId = this.activeBotId;
-      if (!botId) return;
+      if (!botId) return { ok: false, message: 'No active bot selected' };
       try {
-        const res = await axios.post(`/api/player/${botId}/play-url`, { url });
+        const res = await axios.post(`/api/player/${botId}/play-url`, { url, enqueue });
+        const ok = res.data?.ok !== false;
         if (res.data?.message) {
-          this.notify(res.data.message, res.data.ok === false ? 'error' : 'info');
+          this.notify(res.data.message, ok ? 'info' : 'error');
         }
-        if (res.data?.ok === true) {
+        if (ok) {
           void this.syncElapsed(botId);
           void this.fetchQueueForBot(botId);
         }
+        return { ok, message: res.data?.message };
       } catch (e: any) {
         const msg = e?.response?.data?.error || e?.response?.data?.message || 'Failed to play URL';
         this.notify(msg, 'error');
+        return { ok: false, message: msg };
+      }
+    },
+
+    toggleQueueRail() {
+      const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 1180;
+      if (isNarrow) {
+        this.mobileSheetOpen = !this.mobileSheetOpen;
+        if (this.mobileSheetOpen) void this.fetchQueue();
+      } else {
+        this.queueOpen = !this.queueOpen;
+        if (this.queueOpen) void this.fetchQueue();
+      }
+    },
+
+    openRailTab(tab: 'queue' | 'lyrics') {
+      const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 1180;
+      if (isNarrow) {
+        if (this.mobileSheetOpen && this.railTab === tab) {
+          this.mobileSheetOpen = false;
+        } else {
+          this.railTab = tab;
+          this.mobileSheetOpen = true;
+          if (tab === 'queue') void this.fetchQueue();
+        }
+      } else {
+        if (this.queueOpen && this.railTab === tab) {
+          this.queueOpen = false;
+        } else {
+          this.railTab = tab;
+          this.queueOpen = true;
+          if (tab === 'queue') void this.fetchQueue();
+        }
+      }
+    },
+
+    closeRail() {
+      const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 1180;
+      if (isNarrow) {
+        this.mobileSheetOpen = false;
+      } else {
+        this.queueOpen = false;
+      }
+    },
+
+    async reorderQueue(fromIndex: number, toIndex: number): Promise<boolean> {
+      const botId = this.activeBotId;
+      if (!botId) return false;
+      if (fromIndex === toIndex) return true;
+      const list = this.queues[botId];
+      if (!list || fromIndex < 0 || toIndex < 0 || fromIndex >= list.length || toIndex >= list.length) {
+        return false;
+      }
+      const snapshot = [...list];
+      const next = [...list];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      this.queues[botId] = next;
+      try {
+        const res = await axios.post(`/api/player/${encodeURIComponent(botId)}/queue/reorder`, {
+          fromIndex,
+          toIndex,
+        });
+        if (Array.isArray(res.data?.queue)) {
+          this.queues[botId] = res.data.queue;
+        }
+        if (typeof res.data?.currentIndex === 'number') {
+          const bot = this.bots.find((b) => b.id === botId);
+          if (bot) bot.currentIndex = res.data.currentIndex;
+        }
+        return true;
+      } catch (e: any) {
+        this.queues[botId] = snapshot;
+        this.notify(e?.response?.data?.error || 'Failed to reorder queue', 'error');
+        return false;
+      }
+    },
+
+    async removeFromQueue(index: number) {
+      const botId = this.activeBotId;
+      if (!botId) return;
+      try {
+        await axios.delete(`/api/player/${encodeURIComponent(botId)}/queue/${index + 1}`);
+        await this.fetchQueueForBot(botId);
+      } catch (e: any) {
+        this.notify(e?.response?.data?.error || 'Failed to remove track from queue', 'error');
+      }
+    },
+
+    async clearQueue() {
+      const botId = this.activeBotId;
+      if (!botId) return;
+      try {
+        await axios.post(`/api/player/${encodeURIComponent(botId)}/clear`);
+        await this.fetchQueueForBot(botId);
+      } catch (e: any) {
+        this.notify(e?.response?.data?.error || 'Failed to clear queue', 'error');
+      }
+    },
+
+    async fetchBotChannels(botId: string): Promise<{
+      connected: boolean;
+      currentChannelId: string | null;
+      currentChannelName: string | null;
+      channels: TsChannel[];
+    }> {
+      const res = await axios.get(`/api/bot/${encodeURIComponent(botId)}/channels`);
+      return {
+        connected: Boolean(res.data?.connected),
+        currentChannelId: res.data?.currentChannelId ?? null,
+        currentChannelName: res.data?.currentChannelName ?? null,
+        channels: Array.isArray(res.data?.channels) ? res.data.channels : [],
+      };
+    },
+
+    async moveBotChannel(
+      botId: string,
+      payload: { channelId?: string; channelName?: string; password?: string },
+    ): Promise<{ ok: boolean; channelName?: string | null; error?: string }> {
+      try {
+        const res = await axios.post(`/api/bot/${encodeURIComponent(botId)}/channel`, payload);
+        if (res.data?.status && typeof res.data.status.id === 'string') {
+          this.updateBotStatus(botId, res.data.status);
+        } else {
+          const bot = this.bots.find((b) => b.id === botId);
+          if (bot) {
+            if (typeof res.data?.channelId === 'string') bot.channelId = res.data.channelId;
+            if (typeof res.data?.channelName === 'string') bot.channelName = res.data.channelName;
+          }
+        }
+        return { ok: true, channelName: res.data?.channelName ?? null };
+      } catch (e: any) {
+        return {
+          ok: false,
+          error: e?.response?.data?.error || 'Failed to move bot to channel',
+        };
+      }
+    },
+
+    async fetchRecentHistory(botId?: string | null) {
+      const target = botId ?? this.activeBotId;
+      if (!target) {
+        this.recentHistory = [];
+        return;
+      }
+      try {
+        const res = await axios.get(`/api/player/${encodeURIComponent(target)}/history`);
+        if ((botId ?? this.activeBotId) === target) {
+          this.recentHistory = Array.isArray(res.data?.history) ? res.data.history : [];
+        }
+      } catch {
+        // non-critical
+      }
+    },
+
+    async fetchSavedQueuesCount() {
+      if (!this.savedQueuesEnabled || useSession().isGuest.value) {
+        this.savedQueuesCount = 0;
+        return;
+      }
+      try {
+        const res = await axios.get('/api/saved-queues');
+        this.savedQueuesCount = Array.isArray(res.data?.queues) ? res.data.queues.length : 0;
+      } catch {
+        this.savedQueuesCount = 0;
       }
     },
 
@@ -628,9 +839,16 @@ export const usePlayerStore = defineStore('player', {
 
     async seek(position: number) {
       if (!this.activeBotId) return;
-      await axios.post(`/api/player/${this.activeBotId}/seek`, { position });
-      this._setTiming(this.activeBotId, { serverElapsed: position });
-      this._syncAfterAction();
+      const botId = this.activeBotId;
+      await axios.post(`/api/player/${botId}/seek`, { position });
+      const active = this.isPlaying && !this.isPaused;
+      this._setTiming(botId, {
+        serverElapsed: position,
+        serverSyncTime: Date.now(),
+        wasPlaying: active,
+        lastPolledElapsed: undefined,
+      });
+      if (active) setTimeout(() => this.syncElapsed(botId), 500);
     },
 
     async setVolume(volume: number) {
@@ -688,10 +906,75 @@ export const usePlayerStore = defineStore('player', {
       return this.favoritedPlaylists.some((f) => f.playlistId === playlistId && f.platform === platform);
     },
 
+    async fetchFavoriteTracks() {
+      if (useSession().isGuest.value) {
+        this.favoriteTracks = [];
+        return;
+      }
+      try {
+        const res = await axios.get('/api/favorites/tracks');
+        this.favoriteTracks = Array.isArray(res.data?.tracks) ? res.data.tracks : [];
+      } catch {
+        // not critical
+      }
+    },
+
+    isTrackFavorited(songId: string, platform: string): boolean {
+      return this.favoriteTracks.some((t) => t.songId === songId && t.platform === platform);
+    },
+
+    async toggleFavoriteTrack(song: Song): Promise<boolean> {
+      if (useSession().isGuest.value) {
+        this.notify('Sign in to save favorite tracks', 'info');
+        return false;
+      }
+      const existing = this.favoriteTracks.find(
+        (t) => t.songId === song.id && t.platform === song.platform,
+      );
+      if (existing) {
+        try {
+          await axios.delete(`/api/favorites/tracks/${existing.id}`);
+          this.favoriteTracks = this.favoriteTracks.filter((t) => t.id !== existing.id);
+          this.notify('Removed from favorites', 'info');
+          return false;
+        } catch {
+          await this.fetchFavoriteTracks();
+          this.notify('Failed to update favorite', 'error');
+          return true;
+        }
+      }
+      try {
+        const res = await axios.post('/api/favorites/tracks', {
+          platform: song.platform,
+          songId: song.id,
+          name: song.name,
+          artist: song.artist,
+          album: song.album,
+          duration: song.duration,
+          coverUrl: song.coverUrl,
+        });
+        if (res.data?.track) {
+          this.favoriteTracks = [res.data.track as FavoriteTrack, ...this.favoriteTracks];
+        } else {
+          await this.fetchFavoriteTracks();
+        }
+        this.notify('Saved to favorites', 'info');
+        return true;
+      } catch (err: any) {
+        if (err?.response?.status === 409) {
+          await this.fetchFavoriteTracks();
+          return true;
+        }
+        this.notify(err?.response?.data?.error || 'Failed to save favorite', 'error');
+        return false;
+      }
+    },
+
     async fetchBotSettings() {
       try {
         const res = await axios.get('/api/bot/settings');
         this.savedQueuesEnabled = res.data?.savedQueuesEnabled === true;
+        if (this.savedQueuesEnabled) void this.fetchSavedQueuesCount();
       } catch {
         // guests receive 403
       }
@@ -756,6 +1039,7 @@ export const usePlayerStore = defineStore('player', {
       this.authStatus.subsonic = newAuth.subsonic;
 
       this.fetchFavorites();
+      this.fetchFavoriteTracks();
 
       if (
         !authChanged &&
