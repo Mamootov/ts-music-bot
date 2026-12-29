@@ -794,4 +794,53 @@ describe("PlayQueue", () => {
       expect(queue.current()?.id).toBe("a");
     });
   });
+
+  describe("move() queue reordering", () => {
+    it("reorders upcoming tracks forward and backward while keeping currentIndex stable", () => {
+      for (const id of ["a", "b", "c", "d"]) queue.add(makeSong(id));
+      queue.play(); // current = a (0)
+      const mut0 = queue.getMutation();
+
+      expect(queue.move(3, 1)).toBe(true);
+      expect(queue.list().map((s) => s.id)).toEqual(["a", "d", "b", "c"]);
+      expect(queue.current()?.id).toBe("a");
+      expect(queue.getCurrentIndex()).toBe(0);
+      expect(queue.getMutation()).toBe(mut0 + 1);
+
+      expect(queue.move(1, 3)).toBe(true);
+      expect(queue.list().map((s) => s.id)).toEqual(["a", "b", "c", "d"]);
+      expect(queue.current()?.id).toBe("a");
+      expect(queue.next()?.id).toBe("b");
+    });
+
+    it("remaps currentIndex, history, playedIndices, and forwardStack when moving across current", () => {
+      for (const id of ["a", "b", "c", "d"]) queue.add(makeSong(id));
+      queue.play(); // a (0)
+      queue.next(); // b (1), history=[0]
+      queue.next(); // c (2), history=[0, 1]
+      queue.prev(); // b (1), forwardStack=[2], history=[0]
+
+      // Move d (3) before b (1) → [a(0), d(1), b(2), c(3)]
+      expect(queue.move(3, 1)).toBe(true);
+      expect(queue.list().map((s) => s.id)).toEqual(["a", "d", "b", "c"]);
+      expect(queue.getCurrentIndex()).toBe(2);
+      expect(queue.current()?.id).toBe("b");
+      // prev() still walks back to "a" (remapped history)
+      expect(queue.prev()?.id).toBe("a");
+      // Move the active track itself: a (0) -> 2 → [d(0), b(1), a(2), c(3)]
+      expect(queue.move(0, 2)).toBe(true);
+      expect(queue.getCurrentIndex()).toBe(2);
+      expect(queue.current()?.id).toBe("a");
+    });
+
+    it("rejects out-of-range or non-integer indices and treats same-index as no-op", () => {
+      for (const id of ["a", "b"]) queue.add(makeSong(id));
+      const mut0 = queue.getMutation();
+      expect(queue.move(-1, 0)).toBe(false);
+      expect(queue.move(0, 2)).toBe(false);
+      expect(queue.move(0.5, 1)).toBe(false);
+      expect(queue.move(1, 1)).toBe(true);
+      expect(queue.getMutation()).toBe(mut0);
+    });
+  });
 });

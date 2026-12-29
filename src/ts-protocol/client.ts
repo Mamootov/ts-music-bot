@@ -793,6 +793,53 @@ export class TS3Client extends EventEmitter {
     return this.client.channelID;
   }
 
+  /** Best-effort display name of the current TeamSpeak channel (synchronous, from live view). */
+  getChannelName(): string | undefined {
+    const client = this.client;
+    const configured = this.options.defaultChannel?.trim();
+    const fallbackName = configured && !/^\d+$/.test(configured) ? configured : undefined;
+    if (!client || this.disconnecting) {
+      return fallbackName;
+    }
+    const cid = client.channelID;
+    if (cid > 0n) {
+      const fromView = client.view?.channel?.(cid) ?? client.view?.channels?.get(cid);
+      if (fromView?.name) return fromView.name;
+      // Avoid reporting a stale configured defaultChannel once the live view is ready
+      if (client.view?.status === "live") return undefined;
+    }
+    return fallbackName;
+  }
+
+  /** List visible TeamSpeak server channels in tree display order. */
+  async listChannels(): Promise<Array<{ id: string; name: string; parentId: string; hasPassword: boolean }>> {
+    const client = this.client;
+    if (!client || this.disconnecting) return [];
+    const view = client.view;
+    if (view) {
+      await this.waitForViewIfLoading(client);
+      if (view.channels && view.channels.size > 0) {
+        return Array.from(view.channels.values()).map((ch) => ({
+          id: ch.id.toString(),
+          name: ch.name,
+          parentId: ch.parentID.toString(),
+          hasPassword: Boolean(ch.hasPassword),
+        }));
+      }
+    }
+    try {
+      const channels = await listChannels(client);
+      return channels.map((ch) => ({
+        id: ch.id.toString(),
+        name: ch.name,
+        parentId: ch.parentID.toString(),
+        hasPassword: Boolean(ch.hasPassword),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
   private voiceFramesSent = 0;
 
   sendVoiceData(opusFrame: Buffer): TS3VoiceSendResult {

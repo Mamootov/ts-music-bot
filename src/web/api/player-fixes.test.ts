@@ -424,3 +424,69 @@ describe("Bot API live channel move on PUT /api/bot/:id", () => {
     expect(failRes.body.moveError).toContain("invalid channel password");
   });
 });
+
+describe("Player API POST /queue/reorder", () => {
+  it("reorders queue items, emits stateChange, validates bounds, and enforces player.queue RBAC", async () => {
+    const queue = new PlayQueue();
+    queue.add({ id: "s1", name: "One", artist: "Art", album: "", duration: 60, coverUrl: "", platform: "youtube" });
+    queue.add({ id: "s2", name: "Two", artist: "Art", album: "", duration: 60, coverUrl: "", platform: "youtube" });
+    queue.add({ id: "s3", name: "Three", artist: "Art", album: "", duration: 60, coverUrl: "", platform: "youtube" });
+    queue.play();
+
+    const emit = vi.fn();
+    const bot = {
+      id: "bot-1",
+      isConnected: () => true,
+      getQueueManager: () => queue,
+      getQueue: () => queue.list(),
+      runExclusive: async <T>(fn: () => Promise<T>) => fn(),
+      emit,
+    };
+
+    const guestApp = makeAppWithBot(bot, {
+      id: "guest",
+      username: "Guest",
+      role: "guest",
+      bots: "all",
+      capabilities: new Set<string>(),
+      guest: { addToQueue: true, removeClear: true },
+    });
+    await request(guestApp).post("/api/player/bot-1/queue/reorder").send({ fromIndex: 2, toIndex: 1 }).expect(403);
+
+    const noCapMemberApp = makeAppWithBot(bot, {
+      id: "m1",
+      username: "alice",
+      role: "member",
+      bots: new Set(["bot-1"]),
+      capabilities: new Set(["player.control"]),
+    });
+    await request(noCapMemberApp).post("/api/player/bot-1/queue/reorder").send({ fromIndex: 2, toIndex: 1 }).expect(403);
+
+    const queueMemberApp = makeAppWithBot(bot, {
+      id: "m2",
+      username: "bob",
+      role: "member",
+      bots: new Set(["bot-1"]),
+      capabilities: new Set(["player.queue"]),
+    });
+    await request(queueMemberApp).post("/api/player/bot-1/queue/reorder").send({ fromIndex: -1, toIndex: 1 }).expect(400);
+    await request(queueMemberApp).post("/api/player/bot-1/queue/reorder").send({ fromIndex: 0, toIndex: 9 }).expect(400);
+
+    const okRes = await request(queueMemberApp)
+      .post("/api/player/bot-1/queue/reorder")
+      .send({ fromIndex: 2, toIndex: 1 })
+      .expect(200);
+    expect(okRes.body.ok).toBe(true);
+    expect(okRes.body.currentIndex).toBe(0);
+    expect(okRes.body.queue.map((s: any) => s.id)).toEqual(["s1", "s3", "s2"]);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith("stateChange");
+
+    // Same-index no-op returns 200 without spurious stateChange emission
+    await request(queueMemberApp)
+      .post("/api/player/bot-1/queue/reorder")
+      .send({ fromIndex: 1, toIndex: 1 })
+      .expect(200);
+    expect(emit).toHaveBeenCalledTimes(1);
+  });
+});

@@ -204,6 +204,16 @@ export interface BotStatus {
   elapsed: number; // ground truth elapsed seconds from frame count
   /** Effective playback duration (seconds). Falls back to currentSong.duration when absent. */
   effectiveDuration?: number;
+  /** Current TeamSpeak channel ID when connected (or configured target). */
+  channelId?: string;
+  /** Current TeamSpeak channel display name when available. */
+  channelName?: string;
+  /** Room playback feature indicators (non-sensitive booleans for live UI status). */
+  fairQueue?: boolean;
+  loudnessNormalization?: boolean;
+  autoplayEnabled?: boolean;
+  /** Actual resolved playback source when bridged (e.g. Spotify or SoundCloud DRM fallback). */
+  resolvedPlatform?: Platform;
 }
 
 async function sendTextReply(
@@ -252,11 +262,18 @@ export class BotInstance extends EventEmitter {
   readonly listening = new ListeningSession();
 
   updateRoomSettings(settings: RoomSettings): void {
-    const reorder = settings.fairQueue !== this.roomSettings.fairQueue;
+    const changed =
+      settings.fairQueue !== this.roomSettings.fairQueue ||
+      settings.loudnessNormalization !== this.roomSettings.loudnessNormalization ||
+      settings.autoplayQueueId !== this.roomSettings.autoplayQueueId;
     this.roomSettings = { ...settings };
     this.player.setLoudnessNormalization(settings.loudnessNormalization);
     this.applyQueuePolicy();
-    if (reorder && this.connected) this.emit("stateChange");
+    if (changed) this.emit("stateChange");
+  }
+
+  onCommandPrefixChanged(): void {
+    this.openProtocol?.scheduleAnnounce();
   }
 
   testTone() {
@@ -673,6 +690,7 @@ export class BotInstance extends EventEmitter {
           this.logger.warn({ err }, "Channel description move update failed");
         });
         this.openProtocol?.scheduleAnnounce();
+        this.emit?.("stateChange");
       } else {
         if (this.autoplayRequest && event.targetChannelID !== this.tsClient.getChannelId()) {
           this.noteAutoplayDeparture(event.id, event.fromChannelID);
@@ -3281,24 +3299,48 @@ export class BotInstance extends EventEmitter {
     const recoveryPaused = playerState === "idle" && recovery?.pauseRequested &&
       recovery.song === this.queue.current() && recovery.generation === this.lifecycleGeneration &&
       recovery.session === this.player.getPlaybackSessionId();
+    const currentSong = this.queue.current();
+    const rawCid = this.connected && typeof this.tsClient?.getChannelId === "function" ? this.tsClient.getChannelId() : 0n;
+    const channelId = rawCid > 0n ? rawCid.toString() : undefined;
+    const channelName = this.connected && typeof this.tsClient?.getChannelName === "function" ? this.tsClient.getChannelName() : undefined;
+    const resolvedPlatform =
+      currentSong && this.currentStream?.song === currentSong
+        ? this.currentStream.resolvedSource?.platform
+        : undefined;
     return {
       id: this.id,
       name: this.name,
       connected: this.connected,
       playing: playerState === "playing",
       paused: (playerState === "paused" && !isStoppingFade) || !!recoveryPaused,
-      currentSong: this.queue.current(),
+      currentSong,
       currentIndex: this.queue.getCurrentIndex(),
       queueSize: this.queue.size(),
       volume: this.player.getVolume(),
       playMode: this.queue.getMode(),
       elapsed: this.player.getElapsed(),
       effectiveDuration: this.effectiveDuration,
+      ...(channelId ? { channelId } : {}),
+      ...(channelName ? { channelName } : {}),
+      ...(this.roomSettings
+        ? {
+            fairQueue: this.roomSettings.fairQueue,
+            loudnessNormalization: this.roomSettings.loudnessNormalization,
+            autoplayEnabled: this.roomAutoplayQueueId() !== null,
+          }
+        : {}),
+      ...(resolvedPlatform ? { resolvedPlatform } : {}),
     };
+  }
+
+  async listChannels(): Promise<Array<{ id: string; name: string; parentId: string; hasPassword: boolean }>> {
+    if (!this.connected || typeof this.tsClient?.listChannels !== "function") return [];
+    return this.tsClient.listChannels();
   }
 
   async joinChannel(channelName: string, password?: string): Promise<void> {
     await this.tsClient.joinChannel(channelName, password);
+    this.emit("stateChange");
   }
 
   getQueue(): QueuedSong[] {

@@ -248,6 +248,8 @@ export function createMusicRouter(options: MusicRouterOptions): Router {
         res.json({
           platform: playbackPlatform,
           isPlaylist: resolved.kind !== "track",
+          sourceKind: resolved.kind,
+          collectionName: resolved.name,
           song: songs[0],
           songs,
         });

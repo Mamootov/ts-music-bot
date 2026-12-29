@@ -1005,4 +1005,105 @@ describe("bot router CRUD & allow-list validation (T034)", () => {
     expect(config.proxy.port).toBe(1080);
     expect(config.proxy.password).toBe("saved-password");
   });
+
+  it("exposes and updates commandPrefix via GET/POST /api/bot/settings and notifies bots", async () => {
+    const onCommandPrefixChanged = vi.fn();
+    const fakeManager = {
+      getAllBots: () => [{ onCommandPrefixChanged }],
+      getBot: () => undefined,
+    } as unknown as BotManager;
+    const prefixApp = express();
+    prefixApp.use(express.json());
+    prefixApp.use((req, _res, next) => {
+      (req as { user?: unknown }).user = { id: "a", username: "admin", role: "admin", bots: "all", capabilities: new Set() };
+      next();
+    });
+    prefixApp.use(
+      "/api/bot",
+      createBotRouter(fakeManager, config, configPath, pino({ level: "silent" }), botDb, createAvatarStore(tmpDir)),
+    );
+
+    const initial = await request(prefixApp).get("/api/bot/settings").expect(200);
+    expect(initial.body.commandPrefix).toBe("!");
+
+    await request(prefixApp).post("/api/bot/settings").send({ commandPrefix: "   " }).expect(400);
+    await request(prefixApp).post("/api/bot/settings").send({ commandPrefix: "! play" }).expect(400);
+    await request(prefixApp).post("/api/bot/settings").send({ commandPrefix: "123456789" }).expect(400);
+
+    const updated = await request(prefixApp).post("/api/bot/settings").send({ commandPrefix: "." }).expect(200);
+    expect(updated.body.commandPrefix).toBe(".");
+    expect(config.commandPrefix).toBe(".");
+    expect(onCommandPrefixChanged).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(readFileSync(configPath, "utf-8")).commandPrefix).toBe(".");
+  });
+
+  it("lists TeamSpeak channels via GET /:id/channels and moves bot via POST /:id/channel with RBAC", async () => {
+    let currentChannelId = "10";
+    let currentChannelName = "Lobby";
+    const joinChannel = vi.fn(async (target: string) => {
+      if (target === "bad") throw new Error("Channel not found");
+      currentChannelId = target === "22" ? "22" : "30";
+      currentChannelName = target === "22" ? "Music Room" : target;
+    });
+    const bot = {
+      id: "bot-1",
+      isConnected: () => true,
+      listChannels: vi.fn(async () => [
+        { id: "10", name: "Lobby", parentId: "0", hasPassword: false },
+        { id: "22", name: "Music Room", parentId: "0", hasPassword: true },
+      ]),
+      joinChannel,
+      getStatus: () => ({
+        id: "bot-1",
+        name: "Main",
+        connected: true,
+        channelId: currentChannelId,
+        channelName: currentChannelName,
+      }),
+    };
+    const fakeManager = {
+      getAllBots: () => [bot],
+      getBot: (id: string) => (id === "bot-1" ? bot : undefined),
+    } as unknown as BotManager;
+
+    const mountWithUser = (user: unknown) => {
+      const chApp = express();
+      chApp.use(express.json());
+      chApp.use((req, _res, next) => { (req as { user?: unknown }).user = user; next(); });
+      chApp.use(
+        "/api/bot",
+        createBotRouter(fakeManager, config, configPath, pino({ level: "silent" }), botDb, createAvatarStore(tmpDir)),
+      );
+      return chApp;
+    };
+
+    // Member without bot.manage gets 403
+    const memberApp = mountWithUser({ id: "m", username: "m", role: "member", bots: "all", capabilities: new Set(["player.control"]) });
+    await request(memberApp).get("/api/bot/bot-1/channels").expect(403);
+    await request(memberApp).post("/api/bot/bot-1/channel").send({ channelId: "22" }).expect(403);
+
+    // Admin lists channels & moves live
+    const adminApp = mountWithUser({ id: "a", username: "admin", role: "admin", bots: "all", capabilities: new Set() });
+    const listRes = await request(adminApp).get("/api/bot/bot-1/channels").expect(200);
+    expect(listRes.body).toEqual({
+      connected: true,
+      currentChannelId: "10",
+      currentChannelName: "Lobby",
+      channels: [
+        { id: "10", name: "Lobby", parentId: "0", hasPassword: false },
+        { id: "22", name: "Music Room", parentId: "0", hasPassword: true },
+      ],
+    });
+
+    await request(adminApp).post("/api/bot/bot-1/channel").send({}).expect(400);
+    const moveRes = await request(adminApp)
+      .post("/api/bot/bot-1/channel")
+      .send({ channelId: "22", password: "secret" })
+      .expect(200);
+    expect(joinChannel).toHaveBeenCalledWith("22", "secret");
+    expect(moveRes.body).toEqual({ ok: true, channelId: "22", channelName: "Music Room" });
+
+    const errRes = await request(adminApp).post("/api/bot/bot-1/channel").send({ channelName: "bad" }).expect(400);
+    expect(errRes.body.error).toContain("Channel not found");
+  });
 });

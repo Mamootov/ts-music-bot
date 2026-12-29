@@ -204,6 +204,7 @@ export function createBotRouter(
     res.json({
       webHost: config.webHost,
       webPort: config.webPort,
+      commandPrefix: config.commandPrefix,
       idleTimeoutMinutes: config.idleTimeoutMinutes ?? 0,
       autoPauseOnEmpty: config.autoPauseOnEmpty,
       voiceDucking: config.voiceDucking,
@@ -253,6 +254,7 @@ export function createBotRouter(
     const {
       webHost,
       webPort,
+      commandPrefix,
       proxy,
       idleTimeoutMinutes,
       autoPauseOnEmpty,
@@ -262,6 +264,22 @@ export function createBotRouter(
       adminGroups,
       playUrlRetries,
     } = req.body;
+
+    let commandPrefixChanged = false;
+    let nextCommandPrefix = config.commandPrefix;
+    if (commandPrefix !== undefined) {
+      if (
+        typeof commandPrefix !== "string" ||
+        commandPrefix.trim().length < 1 ||
+        commandPrefix.trim().length > 8 ||
+        /\s/.test(commandPrefix.trim())
+      ) {
+        res.status(400).json({ error: "commandPrefix must be 1-8 non-whitespace characters" });
+        return;
+      }
+      nextCommandPrefix = commandPrefix.trim();
+      if (nextCommandPrefix !== config.commandPrefix) commandPrefixChanged = true;
+    }
 
     let webBindChanged = false;
     let nextWebHost = config.webHost;
@@ -316,6 +334,7 @@ export function createBotRouter(
     const changes: Partial<BotConfig> = {};
     if (webHost !== undefined) changes.webHost = nextWebHost;
     if (webPort !== undefined) changes.webPort = nextWebPort;
+    if (commandPrefix !== undefined) changes.commandPrefix = nextCommandPrefix;
     if (proxy !== undefined) changes.proxy = nextProxy;
     if (hasIdle) changes.idleTimeoutMinutes = idleTimeoutMinutes;
     if (hasAutoPause) changes.autoPauseOnEmpty = autoPauseOnEmpty;
@@ -447,6 +466,7 @@ export function createBotRouter(
       if (hasIdle) bot.updateIdleTimeout(config.idleTimeoutMinutes);
       if (hasAutoPause) bot.updateAutoPause(config.autoPauseOnEmpty);
       if (hasVoiceDucking) bot.updateVoiceDucking(config.voiceDucking);
+      if (commandPrefixChanged) bot.onCommandPrefixChanged?.();
       if (typeof req.body.savedQueuesEnabled === "boolean" || Array.isArray(req.body.enabledProviders) || hasLocalAudioEnabled) {
         bot.updateRoomSettings?.(readRoomSettings(botDb, bot.id));
       }
@@ -455,6 +475,7 @@ export function createBotRouter(
     res.json({
       webHost: config.webHost,
       webPort: config.webPort,
+      commandPrefix: config.commandPrefix,
       ...(webBindChanged ? { restartRequired: true } : {}),
       idleTimeoutMinutes: config.idleTimeoutMinutes ?? 0,
       autoPauseOnEmpty: config.autoPauseOnEmpty,
@@ -508,6 +529,68 @@ export function createBotRouter(
       return;
     }
     res.json(bot.getStatus());
+  });
+
+  router.get("/:id/channels", requirePermission("bot.manage"), requireBotAccess("id"), async (req, res) => {
+    const bot = botManager.getBot(req.params.id);
+    if (!bot) {
+      res.status(404).json({ error: "Bot not found" });
+      return;
+    }
+    const status = bot.getStatus();
+    if (!status.connected) {
+      res.json({
+        connected: false,
+        currentChannelId: status.channelId ?? null,
+        currentChannelName: status.channelName ?? null,
+        channels: [],
+      });
+      return;
+    }
+    try {
+      const channels = typeof bot.listChannels === "function" ? await bot.listChannels() : [];
+      res.json({
+        connected: true,
+        currentChannelId: status.channelId ?? null,
+        currentChannelName: status.channelName ?? null,
+        channels,
+      });
+    } catch (err) {
+      logger.warn({ err, botId: req.params.id }, "Failed to list channels");
+      res.status(502).json({ error: "Failed to list TeamSpeak channels" });
+    }
+  });
+
+  router.post("/:id/channel", requirePermission("bot.manage"), requireBotAccess("id"), async (req, res) => {
+    const bot = botManager.getBot(req.params.id);
+    if (!bot) {
+      res.status(404).json({ error: "Bot not found" });
+      return;
+    }
+    const rawId = typeof req.body?.channelId === "string" ? req.body.channelId.trim() : "";
+    const rawName = typeof req.body?.channelName === "string" ? req.body.channelName.trim() : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : undefined;
+    const target = rawId || rawName;
+    if (!target) {
+      res.status(400).json({ error: "channelId or channelName is required" });
+      return;
+    }
+    if (typeof bot.isConnected === "function" && !bot.isConnected()) {
+      res.status(409).json({ error: "Bot is not connected to TeamSpeak" });
+      return;
+    }
+    try {
+      await bot.joinChannel(target, password || undefined);
+      const status = bot.getStatus();
+      res.json({
+        ok: true,
+        channelId: status.channelId ?? null,
+        channelName: status.channelName ?? null,
+      });
+    } catch (err) {
+      logger.warn({ err, botId: req.params.id, target }, "Failed to move bot channel");
+      res.status(400).json({ error: (err as Error).message || "Failed to join channel" });
+    }
   });
 
   router.get("/:id/config", requirePermission("bot.manage"), requireBotAccess("id"), (req, res) => {

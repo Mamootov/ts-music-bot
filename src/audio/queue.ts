@@ -244,6 +244,45 @@ export class PlayQueue {
     return removed;
   }
 
+  /**
+   * Move a song from `fromIndex` to `toIndex`, remapping currentIndex,
+   * playedIndices, history, and forwardStack so active playback and shuffle/back
+   * state stay consistent.
+   */
+  move(fromIndex: number, toIndex: number): boolean {
+    if (
+      !Number.isSafeInteger(fromIndex) ||
+      !Number.isSafeInteger(toIndex) ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= this.songs.length ||
+      toIndex >= this.songs.length
+    ) {
+      return false;
+    }
+    if (fromIndex === toIndex) return true;
+
+    this.mutation++;
+    const [moved] = this.songs.splice(fromIndex, 1);
+    this.songs.splice(toIndex, 0, moved);
+
+    const remap = (idx: number): number => {
+      if (idx === fromIndex) return toIndex;
+      if (fromIndex < toIndex) {
+        return idx > fromIndex && idx <= toIndex ? idx - 1 : idx;
+      }
+      return idx >= toIndex && idx < fromIndex ? idx + 1 : idx;
+    };
+
+    if (this.currentIndex >= 0) {
+      this.currentIndex = remap(this.currentIndex);
+    }
+    this.playedIndices = new Set([...this.playedIndices].map(remap));
+    this.history = this.history.map(remap);
+    this.forwardStack = this.forwardStack.map(remap);
+    return true;
+  }
+
   clear(): void {
     this.mutation++;
     this.songs = [];

@@ -426,6 +426,49 @@ export function createPlayerRouter(
     res.json({ queue: bot.getQueue(), status: bot.getStatus() });
   });
 
+  router.post("/:botId/queue/reorder", authorize({ roomPlayback: true, capability: "player.queue" }), async (req, res) => {
+    try {
+      const bot: BotInstance = (req as any).bot;
+      const { fromIndex, toIndex } = req.body ?? {};
+      if (
+        !Number.isSafeInteger(fromIndex) ||
+        !Number.isSafeInteger(toIndex) ||
+        fromIndex < 0 ||
+        toIndex < 0
+      ) {
+        res.status(400).json({ error: "fromIndex and toIndex must be non-negative integers" });
+        return;
+      }
+      const run = typeof bot.runExclusive === "function"
+        ? bot.runExclusive.bind(bot)
+        : <T>(fn: () => Promise<T>) => fn();
+      const result = await run(async () => {
+        const queue = bot.getQueueManager();
+        if (fromIndex >= queue.size() || toIndex >= queue.size()) {
+          return { status: 400 as const, body: { error: "Queue index out of range" } };
+        }
+        if (fromIndex !== toIndex) {
+          queue.move(fromIndex, toIndex);
+          bot.emit?.("stateChange");
+        }
+        return {
+          body: {
+            ok: true,
+            queue: queue.list(),
+            currentIndex: queue.getCurrentIndex(),
+          },
+        };
+      });
+      if (result.status) {
+        res.status(result.status).json(result.body);
+        return;
+      }
+      res.json(result.body);
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
   router.delete("/:botId/queue/:index", authorize({ roomPlayback: true, capability: "player.queue", guestFlag: "removeClear" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
