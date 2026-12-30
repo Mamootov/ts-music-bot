@@ -39,7 +39,7 @@ export function createRoomRouter(
   router.put("/:id/room", requirePermission("bot.manage"), (req, res) => {
     const settings = saveRoomSettings(database, req.params.id, req.body, config.savedQueuesEnabled);
     if (!settings) {
-      res.status(400).json({ error: "Invalid room settings. Enable saved queues and choose a valid shared queue." });
+      res.status(400).json({ error: "Invalid room settings. Choose a valid autoplay mode (and a shared saved queue when using saved-queue autoplay)." });
       return;
     }
     const bot = manager.getBot(req.params.id)!;

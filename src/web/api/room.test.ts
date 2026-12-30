@@ -78,11 +78,16 @@ describe("room playback options", () => {
   it("keeps existing and new rooms opt-in, isolates settings, handles deleted playlists", async () => {
     const shared = db.saveQueue(SHARED_QUEUE_OWNER, "mix", [song]);
     const privateQ = db.saveQueue("r", "private", [song]);
-    const room = { fairQueue: true, loudnessNormalization: true, autoplayQueueId: shared.id };
+    const room = { fairQueue: true, loudnessNormalization: true, autoplayQueueId: shared.id, autoplayMode: "saved" as const };
     expect((await request(app).get("/r/room")).body.settings).toEqual(DEFAULT_ROOM_SETTINGS);
     await request(app).put("/r/room").send(room).expect(400);
+    // Related autoplay works even when savedQueuesEnabled is false
+    const related = { fairQueue: false, loudnessNormalization: false, autoplayQueueId: null, autoplayMode: "related" as const };
+    await request(app).put("/r/room").send(related).expect(200);
+    expect(readRoomSettings(db, "r")).toEqual(related);
     config.savedQueuesEnabled = true;
     await request(app).put("/r/room").send({ ...room, autoplayQueueId: privateQ.id }).expect(400);
+    await request(app).put("/r/room").send({ ...room, autoplayMode: "bogus" }).expect(400);
     await request(app).put("/r/room").send({ ...room, fairQueue: "true" }).expect(400);
     await request(app).put("/r/room").set("member", "r").send(room).expect(403);
     await request(app).put("/r/room").send(room).expect(200);
@@ -90,10 +95,50 @@ describe("room playback options", () => {
     expect(readRoomSettings(db, "r")).toEqual(room);
     expect(readRoomSettings(db, "s")).toEqual(DEFAULT_ROOM_SETTINGS);
     await request(app).delete("/saved/" + shared.id).expect(200);
-    expect(bot.updateRoomSettings).toHaveBeenLastCalledWith({ ...room, autoplayQueueId: null });
-    expect(readRoomSettings(db, "r").autoplayQueueId).toBeNull();
+    expect(bot.updateRoomSettings).toHaveBeenLastCalledWith({ ...room, autoplayQueueId: null, autoplayMode: "off" });
+    expect(readRoomSettings(db, "r")).toMatchObject({ autoplayQueueId: null, autoplayMode: "off" });
     await request(app).put("/r/room").send(DEFAULT_ROOM_SETTINGS).expect(200);
     expect(readRoomSettings(db, "r")).toEqual(DEFAULT_ROOM_SETTINGS);
+  });
+
+  it("migrates legacy room_settings without autoplayMode by backfilling saved where autoplayQueueId is set", () => {
+    const dir = mkdtempSync(join(tmpdir(), "room-autoplay-mig-"));
+    const path = join(dir, "legacy.db");
+    let disk = createDatabase(path);
+    try {
+      for (const id of ["r", "s"]) {
+        disk.saveBotInstance(db.getBotInstances().find(b => b.id === id)!);
+      }
+      const shared = disk.saveQueue(SHARED_QUEUE_OWNER, "station", [song]);
+      disk.db.exec(`
+        DROP TABLE room_settings;
+        CREATE TABLE room_settings (
+          botId TEXT PRIMARY KEY REFERENCES bot_instances(id) ON DELETE CASCADE,
+          fairQueue INTEGER NOT NULL DEFAULT 0,
+          loudnessNormalization INTEGER NOT NULL DEFAULT 0,
+          autoplayQueueId INTEGER REFERENCES saved_queues(id) ON DELETE SET NULL
+        );
+      `);
+      disk.db.prepare("INSERT INTO room_settings (botId, fairQueue, loudnessNormalization, autoplayQueueId) VALUES ('r', 1, 0, ?)").run(shared.id);
+      disk.db.prepare("INSERT INTO room_settings (botId, fairQueue, loudnessNormalization, autoplayQueueId) VALUES ('s', 0, 1, NULL)").run();
+      disk.close();
+      disk = createDatabase(path);
+      expect(readRoomSettings(disk, "r")).toEqual({
+        fairQueue: true,
+        loudnessNormalization: false,
+        autoplayQueueId: shared.id,
+        autoplayMode: "saved",
+      });
+      expect(readRoomSettings(disk, "s")).toEqual({
+        fairQueue: false,
+        loudnessNormalization: true,
+        autoplayQueueId: null,
+        autoplayMode: "off",
+      });
+    } finally {
+      if (disk.db.open) disk.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("permits explicit administrator tests only, never returns raw status or track metadata", async () => {

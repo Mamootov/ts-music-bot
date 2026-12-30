@@ -139,7 +139,9 @@ export function createSavedQueuesRouter(
     const rooms = database.db.prepare("SELECT botId FROM room_settings WHERE autoplayQueueId = ?")
       .all(id) as { botId: string }[];
     database.deleteSavedQueue(id);
-    // ON DELETE SET NULL handles persistence. Cancel pending playback for the same rooms too.
+    // ON DELETE SET NULL clears autoplayQueueId; keep autoplayMode consistent too.
+    database.db.prepare("UPDATE room_settings SET autoplayMode = 'off' WHERE autoplayQueueId IS NULL AND autoplayMode = 'saved'").run();
+    // Cancel pending playback for the same rooms too.
     for (const { botId } of rooms) {
       botManager.getBot(botId)?.updateRoomSettings(readRoomSettings(database, botId));
     }

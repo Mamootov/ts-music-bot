@@ -259,6 +259,12 @@ function migrateSchema(db: Database.Database): void {
     db.exec("ALTER TABLE users ADD COLUMN accentColor TEXT NOT NULL DEFAULT '#335eea'");
   }
 
+  const roomColNames = (db.prepare("PRAGMA table_info(room_settings)").all() as Array<{ name: string }>).map((c) => c.name);
+  if (roomColNames.length > 0 && !roomColNames.includes("autoplayMode")) {
+    db.exec("ALTER TABLE room_settings ADD COLUMN autoplayMode TEXT NOT NULL DEFAULT 'off'");
+    db.exec("UPDATE room_settings SET autoplayMode = 'saved' WHERE autoplayQueueId IS NOT NULL");
+  }
+
   const historyColumns = db.prepare("PRAGMA table_info(play_history)").all() as Array<{ name: string }>;
   const historyColNames = historyColumns.map((c) => c.name);
   if (!historyColNames.includes("duration")) {
@@ -424,7 +430,8 @@ function initTables(db: Database.Database): void {
       botId TEXT PRIMARY KEY REFERENCES bot_instances(id) ON DELETE CASCADE,
       fairQueue INTEGER NOT NULL DEFAULT 0,
       loudnessNormalization INTEGER NOT NULL DEFAULT 0,
-      autoplayQueueId INTEGER REFERENCES saved_queues(id) ON DELETE SET NULL
+      autoplayQueueId INTEGER REFERENCES saved_queues(id) ON DELETE SET NULL,
+      autoplayMode TEXT NOT NULL DEFAULT 'off'
     );
 
     CREATE TABLE IF NOT EXISTS queue_state (
