@@ -38,16 +38,37 @@
         </div>
 
         <div class="field-row">
-          <label class="field-label">Autoplay when queue ends</label>
-          <select v-model="room.settings.autoplayQueueId" class="select-input" :disabled="!room.savedQueuesEnabled">
-            <option :value="null">Off</option>
+          <label class="field-label">Autoplay mode</label>
+          <select v-model="room.settings.autoplayMode" class="select-input" @change="onAutoplayModeChange">
+            <option value="off">Off</option>
+            <option value="related">Related tracks (YouTube &amp; SoundCloud)</option>
+            <option value="saved">Saved queue</option>
+          </select>
+          <p class="field-hint">
+            <template v-if="room.settings.autoplayMode === 'related'">
+              Automatically queues up to 2 related tracks ahead with an Autoplay badge.
+            </template>
+            <template v-else-if="room.settings.autoplayMode === 'saved'">
+              {{ room.savedQueuesEnabled ? 'Select a shared saved queue to play when the queue finishes.' : 'Enable Saved Queues in Music & audio first.' }}
+            </template>
+            <template v-else>
+              Playback stops when the queue ends.
+            </template>
+          </p>
+        </div>
+
+        <div v-if="room.settings.autoplayMode === 'saved'" class="field-row">
+          <label class="field-label">Saved queue for autoplay</label>
+          <select
+            v-model="room.settings.autoplayQueueId"
+            class="select-input"
+            :disabled="!room.savedQueuesEnabled || room.queues.length === 0"
+          >
+            <option :value="null">Select a shared queue...</option>
             <option v-for="q in room.queues" :key="q.id" :value="q.id">
               {{ q.name }} · {{ q.songCount }} tracks
             </option>
           </select>
-          <p class="field-hint">
-            {{ room.savedQueuesEnabled ? 'Select a shared saved queue to play when the queue finishes.' : 'Enable Saved Queues in Music & audio first.' }}
-          </p>
         </div>
 
         <div class="room-actions">
@@ -105,11 +126,18 @@ import axios from 'axios';
 import { useSession } from '../composables/useSession.js';
 import { diagnose, type Report } from './roomDiagnostics.js';
 
+import type { AutoplayMode } from '../stores/player.js';
+
 const props = defineProps<{ botId: string; name: string }>();
 const { isAdmin } = useSession();
 
 type Room = {
-  settings: { fairQueue: boolean; loudnessNormalization: boolean; autoplayQueueId: number | null };
+  settings: {
+    fairQueue: boolean;
+    loudnessNormalization: boolean;
+    autoplayQueueId: number | null;
+    autoplayMode: AutoplayMode;
+  };
   savedQueuesEnabled: boolean;
   queues: { id: number; name: string; songCount: number }[];
 };
@@ -131,7 +159,13 @@ async function load() {
   report.value = undefined;
   try {
     const { data } = await axios.get<Room>(url);
-    if (!data.savedQueuesEnabled) data.settings.autoplayQueueId = null;
+    if (!data.settings.autoplayMode) {
+      data.settings.autoplayMode = data.settings.autoplayQueueId ? 'saved' : 'off';
+    }
+    if (!data.savedQueuesEnabled && data.settings.autoplayMode === 'saved') {
+      data.settings.autoplayQueueId = null;
+      data.settings.autoplayMode = 'off';
+    }
     room.value = data;
   } catch {
     room.value = undefined;
@@ -141,8 +175,23 @@ async function load() {
   }
 }
 
+function onAutoplayModeChange() {
+  if (!room.value) return;
+  if (room.value.settings.autoplayMode === 'saved') {
+    if (!room.value.settings.autoplayQueueId && room.value.savedQueuesEnabled && room.value.queues.length > 0) {
+      room.value.settings.autoplayQueueId = room.value.queues[0].id;
+    }
+  } else {
+    room.value.settings.autoplayQueueId = null;
+  }
+}
+
 async function save() {
   if (!room.value) return;
+  if (room.value.settings.autoplayMode === 'saved' && (!room.value.savedQueuesEnabled || !room.value.settings.autoplayQueueId)) {
+    notice.value = 'Select a shared saved queue before saving saved-queue autoplay.';
+    return;
+  }
   busy.value = true;
   try {
     room.value = (await axios.put<Room>(url, room.value.settings)).data;

@@ -113,6 +113,7 @@
           </template>
           <span v-if="activeBot?.loudnessNormalization" class="room-pill-tag">R128</span>
           <span v-if="activeBot?.fairQueue" class="room-pill-tag">Fair</span>
+          <span v-if="autoplayActive" class="room-pill-tag">Auto</span>
           <Icon icon="mdi:chevron-down" class="room-pill-chev" :class="{ open: roomOpen }" />
         </button>
 
@@ -159,6 +160,10 @@
               <div class="diag-item">
                 <span class="diag-k">Fair queue</span>
                 <span class="diag-v">{{ activeBot.fairQueue ? 'On' : 'Off' }}</span>
+              </div>
+              <div class="diag-item">
+                <span class="diag-k">Autoplay</span>
+                <span class="diag-v">{{ autoplayStatusLabel }}</span>
               </div>
             </div>
           </template>
@@ -269,21 +274,39 @@
                 </div>
 
                 <div class="field-row">
-                  <label class="field-label" for="room-autoplay-select">Autoplay when queue ends</label>
+                  <label class="field-label" for="room-autoplay-mode">Autoplay mode</label>
+                  <select
+                    id="room-autoplay-mode"
+                    class="select-input"
+                    :value="roomData.settings.autoplayMode"
+                    :disabled="roomSaving"
+                    @change="onAutoplayModeChange"
+                  >
+                    <option value="off">Off</option>
+                    <option value="related">Related tracks (YouTube &amp; SoundCloud)</option>
+                    <option value="saved">Saved queue</option>
+                  </select>
+                </div>
+
+                <div v-if="roomData.settings.autoplayMode === 'saved'" class="field-row">
+                  <label class="field-label" for="room-autoplay-select">Saved queue</label>
                   <select
                     id="room-autoplay-select"
                     class="select-input"
                     :value="roomData.settings.autoplayQueueId ?? ''"
-                    :disabled="roomSaving || !roomData.savedQueuesEnabled"
-                    @change="onAutoplayChange"
+                    :disabled="roomSaving || !roomData.savedQueuesEnabled || roomData.queues.length === 0"
+                    @change="onAutoplayQueueChange"
                   >
-                    <option value="">Off</option>
+                    <option value="">Select a shared queue...</option>
                     <option v-for="q in roomData.queues" :key="q.id" :value="String(q.id)">
                       {{ q.name }} · {{ q.songCount }} tracks
                     </option>
                   </select>
                   <p v-if="!roomData.savedQueuesEnabled" class="field-hint">
-                    Enable Saved Queues in Settings to use autoplay.
+                    Enable Saved Queues in Settings to use saved-queue autoplay.
+                  </p>
+                  <p v-else-if="roomData.queues.length === 0" class="field-hint">
+                    Save a shared queue first to play it on autoplay.
                   </p>
                 </div>
               </template>
@@ -356,7 +379,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
-import { usePlayerStore, type Song, type TsChannel } from '../stores/player.js';
+import { usePlayerStore, type AutoplayMode, type Song, type TsChannel } from '../stores/player.js';
 import { useSession } from '../composables/useSession.js';
 import { diagnose, type Report } from './roomDiagnostics.js';
 import { detectOmnibarUrl, formatChannelOptions, isCollectionUrl } from '../utils/trackDisplay.js';
@@ -366,6 +389,7 @@ interface RoomPayload {
     fairQueue: boolean;
     loudnessNormalization: boolean;
     autoplayQueueId: number | null;
+    autoplayMode: AutoplayMode;
   };
   savedQueuesEnabled: boolean;
   queues: { id: number; name: string; songCount: number }[];
@@ -434,6 +458,20 @@ const botStateLabel = computed(() => {
   if (bot.playing && !bot.paused) return 'On air';
   if (bot.paused) return 'Paused';
   return 'Idle';
+});
+
+const autoplayMode = computed<AutoplayMode>(() => {
+  const m = activeBot.value?.autoplayMode;
+  if (m === 'off' || m === 'related' || m === 'saved') return m;
+  return activeBot.value?.autoplayEnabled ? 'saved' : 'off';
+});
+
+const autoplayActive = computed(() => autoplayMode.value !== 'off');
+
+const autoplayStatusLabel = computed(() => {
+  if (autoplayMode.value === 'related') return 'Related tracks';
+  if (autoplayMode.value === 'saved') return 'Saved queue';
+  return 'Off';
 });
 
 const selectedChannelNeedsPassword = computed(() => {
@@ -591,7 +629,13 @@ async function loadRoomControls() {
   ]);
   if (roomRes.status === 'fulfilled') {
     const data = roomRes.value.data;
-    if (!data.savedQueuesEnabled) data.settings.autoplayQueueId = null;
+    if (!data.settings.autoplayMode) {
+      data.settings.autoplayMode = data.settings.autoplayQueueId ? 'saved' : 'off';
+    }
+    if (!data.savedQueuesEnabled && data.settings.autoplayMode === 'saved') {
+      data.settings.autoplayQueueId = null;
+      data.settings.autoplayMode = 'off';
+    }
     roomData.value = data;
   } else {
     roomData.value = null;
@@ -653,11 +697,31 @@ function toggleRoomSetting(key: 'fairQueue' | 'loudnessNormalization') {
   void saveRoomSettings();
 }
 
-function onAutoplayChange(e: Event) {
+function onAutoplayModeChange(e: Event) {
+  if (!roomData.value) return;
+  const mode = (e.target as HTMLSelectElement).value as AutoplayMode;
+  roomData.value.settings.autoplayMode = mode;
+  if (mode === 'saved') {
+    if (!roomData.value.settings.autoplayQueueId && roomData.value.queues.length > 0 && roomData.value.savedQueuesEnabled) {
+      roomData.value.settings.autoplayQueueId = roomData.value.queues[0].id;
+    }
+    if (!roomData.value.savedQueuesEnabled || !roomData.value.settings.autoplayQueueId) {
+      return;
+    }
+  } else {
+    roomData.value.settings.autoplayQueueId = null;
+  }
+  void saveRoomSettings();
+}
+
+function onAutoplayQueueChange(e: Event) {
   if (!roomData.value) return;
   const val = (e.target as HTMLSelectElement).value;
   roomData.value.settings.autoplayQueueId = val ? Number(val) : null;
-  void saveRoomSettings();
+  if (val) {
+    roomData.value.settings.autoplayMode = 'saved';
+    void saveRoomSettings();
+  }
 }
 
 function openDiagnosticsTab() {

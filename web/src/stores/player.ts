@@ -7,6 +7,7 @@ import { applyDocumentTheme, observeSystemTheme, readThemePreference, resolveThe
 
 export type Platform = 'youtube' | 'soundcloud' | 'stream' | 'local' | 'jellyfin' | 'subsonic';
 export type Source = Platform;
+export type AutoplayMode = 'off' | 'related' | 'saved';
 
 export interface Song {
   id: string;
@@ -17,6 +18,7 @@ export interface Song {
   coverUrl: string;
   platform: Platform;
   requestedBy?: string;
+  isAutoplay?: boolean;
   playedAt?: string;
 }
 
@@ -54,6 +56,7 @@ export interface BotStatus {
   fairQueue?: boolean;
   loudnessNormalization?: boolean;
   autoplayEnabled?: boolean;
+  autoplayMode?: AutoplayMode;
   resolvedPlatform?: string;
 }
 
@@ -863,6 +866,31 @@ export const usePlayerStore = defineStore('player', {
       await axios.post(`/api/player/${this.activeBotId}/mode`, { mode });
       const bot = this.bots.find((b) => b.id === this.activeBotId);
       if (bot) bot.playMode = mode;
+    },
+
+    async setAutoplayMode(mode: AutoplayMode, autoplayQueueId?: number | null): Promise<boolean> {
+      const botId = this.activeBotId;
+      if (!botId) return false;
+      try {
+        const res = await axios.post(`/api/player/${encodeURIComponent(botId)}/autoplay`, {
+          mode,
+          ...(autoplayQueueId !== undefined ? { autoplayQueueId } : {}),
+        });
+        if (res.data?.status && typeof res.data.status.id === 'string') {
+          this.updateBotStatus(botId, res.data.status);
+        } else {
+          const bot = this.bots.find((b) => b.id === botId);
+          if (bot) {
+            bot.autoplayMode = mode;
+            bot.autoplayEnabled = mode !== 'off';
+          }
+        }
+        void this.fetchQueueForBot(botId);
+        return true;
+      } catch (e: any) {
+        this.notify(e?.response?.data?.error || 'Failed to update autoplay mode', 'error');
+        return false;
+      }
     },
 
     async fetchFavorites() {

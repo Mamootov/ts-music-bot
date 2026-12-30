@@ -114,6 +114,19 @@
         >
           <Icon icon="mdi:repeat" />
         </button>
+
+        <button
+          v-if="canModeCtl"
+          type="button"
+          class="icon-btn p-ctrl-extra"
+          :class="{ active: autoplayOn }"
+          :title="autoplayTitle"
+          :aria-pressed="autoplayOn"
+          aria-label="Toggle autoplay"
+          @click="toggleAutoplay"
+        >
+          <Icon icon="mdi:all-inclusive" />
+        </button>
       </div>
 
       <div v-else class="p-guest-label">
@@ -253,6 +266,17 @@ const trackSource = computed(() =>
 
 const shuffleOn = computed(() => isShuffleMode(activeBot.value?.playMode));
 const repeatOn = computed(() => isRepeatMode(activeBot.value?.playMode));
+const autoplayMode = computed(() => {
+  const m = activeBot.value?.autoplayMode;
+  if (m === 'off' || m === 'related' || m === 'saved') return m;
+  return activeBot.value?.autoplayEnabled ? 'saved' : 'off';
+});
+const autoplayOn = computed(() => autoplayMode.value !== 'off');
+const autoplayTitle = computed(() => {
+  if (autoplayMode.value === 'related') return 'Autoplay: Related tracks (click to turn off)';
+  if (autoplayMode.value === 'saved') return 'Autoplay: Saved queue (click to turn off)';
+  return 'Autoplay off (click for related tracks)';
+});
 
 const isNarrowViewport = ref(
   typeof window !== 'undefined' ? window.matchMedia('(max-width: 1180px)').matches : false,
@@ -368,6 +392,10 @@ function toggleShuffle() {
 
 function toggleRepeat() {
   void store.setMode(toggleRepeatMode(activeBot.value?.playMode));
+}
+
+function toggleAutoplay() {
+  void store.setAutoplayMode(autoplayOn.value ? 'off' : 'related');
 }
 
 // Decoupled volume slider

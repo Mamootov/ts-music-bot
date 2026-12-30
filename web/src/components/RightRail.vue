@@ -86,6 +86,7 @@
               <div class="q-title"><bdi>{{ nowPlayingItem.song.name }}</bdi></div>
               <div class="q-sub">
                 <span class="meta-trunc"><bdi>{{ nowPlayingItem.song.artist || 'Unknown artist' }}</bdi></span>
+                <span v-if="isAutoplayItem(nowPlayingItem.song)" class="q-auto-badge">Autoplay</span>
               </div>
             </div>
             <div class="q-end">
@@ -153,7 +154,8 @@
                 <div class="q-title"><bdi>{{ item.song.name }}</bdi></div>
                 <div class="q-sub">
                   <span class="meta-trunc"><bdi>{{ item.song.artist || 'Unknown artist' }}</bdi></span>
-                  <template v-if="item.song.requestedBy">
+                  <span v-if="isAutoplayItem(item.song)" class="q-auto-badge">Autoplay</span>
+                  <template v-else-if="item.song.requestedBy">
                     <span class="meta-sep">·</span>
                     <span class="meta-keep"><bdi>{{ item.song.requestedBy }}</bdi></span>
                   </template>
@@ -236,11 +238,28 @@
       </div>
 
       <div class="queue-foot">
-        <span>
-          <template v-if="store.activeBot?.fairQueue">Fair queue active</template>
-          <template v-else-if="canReorder">Drag rows to reorder</template>
-          <template v-else>{{ queueEntries.length }} queued</template>
-        </span>
+        <div class="q-foot-start">
+          <button
+            v-if="canModeCtl"
+            type="button"
+            class="q-auto-toggle"
+            :class="{ active: autoplayMode !== 'off' }"
+            :aria-pressed="autoplayMode !== 'off'"
+            :title="autoplayMode === 'off' ? 'Enable related autoplay' : 'Turn off autoplay'"
+            @click="toggleAutoplay"
+          >
+            <Icon icon="mdi:all-inclusive" />
+            <span>{{ autoplayMode === 'saved' ? 'Saved auto' : 'Autoplay' }}</span>
+          </button>
+          <span v-else-if="autoplayMode !== 'off'" class="q-auto-badge">
+            {{ autoplayMode === 'saved' ? 'Saved auto' : 'Autoplay' }}
+          </span>
+          <span class="q-foot-note">
+            <template v-if="store.activeBot?.fairQueue">Fair queue</template>
+            <template v-else-if="canReorder">Drag to reorder</template>
+            <template v-else>{{ queueEntries.length }} queued</template>
+          </span>
+        </div>
         <span class="mono">{{ remainingSummary }}</span>
       </div>
     </template>
@@ -313,6 +332,7 @@ const store = usePlayerStore();
 const session = useSession();
 
 const canControl = computed(() => store.canUsePlayback('player.control'));
+const canModeCtl = computed(() => store.canUsePlayback('player.control') || session.guestCan('playMode'));
 const canReorder = computed(() => store.canUsePlayback('player.queue'));
 const canClearOrRemove = computed(
   () => store.canUsePlayback('player.queue') || session.guestCan('removeClear'),
@@ -363,6 +383,20 @@ const earlierItems = computed<QueueEntry[]>(() => {
   if (currentIdx.value > 0) return queueEntries.value.slice(0, currentIdx.value);
   return [];
 });
+
+const autoplayMode = computed(() => {
+  const m = store.activeBot?.autoplayMode;
+  if (m === 'off' || m === 'related' || m === 'saved') return m;
+  return store.activeBot?.autoplayEnabled ? 'saved' : 'off';
+});
+
+function isAutoplayItem(song: Song): boolean {
+  return Boolean(song.isAutoplay || song.requestedBy === 'Autoplay');
+}
+
+function toggleAutoplay() {
+  void store.setAutoplayMode(autoplayMode.value === 'off' ? 'related' : 'off');
+}
 
 const remainingSummary = computed(() => {
   const totalSeconds = upNextItems.value.reduce(
@@ -938,12 +972,71 @@ onUnmounted(() => {
   opacity: 0.78;
 }
 
+.q-auto-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--r-full);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent-border);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+}
+
+.q-foot-start {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.q-foot-note {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.q-auto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-full);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+
+  &:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  &.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent-ink);
+  }
+}
+
 .queue-foot {
   padding: 10px 14px;
   border-top: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-size: 12px;
   color: var(--text-muted);
   flex-shrink: 0;
