@@ -490,3 +490,66 @@ describe("Player API POST /queue/reorder", () => {
     expect(emit).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Player API POST /autoplay", () => {
+  it("enforces RBAC, validates mode/autoplayQueueId, and delegates to bot.setAutoplayMode", async () => {
+    const setAutoplayMode = vi.fn((mode: string, autoplayQueueId?: number | null) => {
+      if (mode === "saved" && !autoplayQueueId) {
+        throw new Error("Saved-queue autoplay requires saved queues to be enabled and a valid shared saved queue.");
+      }
+      return {
+        fairQueue: false,
+        loudnessNormalization: false,
+        autoplayMode: mode,
+        autoplayQueueId: autoplayQueueId ?? null,
+      };
+    });
+    const bot = {
+      id: "bot-1",
+      isConnected: () => true,
+      setAutoplayMode,
+      getStatus: () => ({ id: "bot-1", autoplayMode: "related", autoplayEnabled: true }),
+    };
+
+    const guestBlocked = makeAppWithBot(bot, {
+      id: "guest",
+      username: "Guest",
+      role: "guest",
+      bots: "all",
+      capabilities: new Set<string>(),
+      guest: { playMode: false },
+    });
+    await request(guestBlocked).post("/api/player/bot-1/autoplay").send({ mode: "related" }).expect(403);
+
+    const guestAllowed = makeAppWithBot(bot, {
+      id: "guest",
+      username: "Guest",
+      role: "guest",
+      bots: "all",
+      capabilities: new Set<string>(),
+      guest: { playMode: true },
+    });
+    const okRes = await request(guestAllowed)
+      .post("/api/player/bot-1/autoplay")
+      .send({ mode: "related" })
+      .expect(200);
+    expect(okRes.body).toMatchObject({ ok: true, mode: "related", autoplayQueueId: null });
+    expect(setAutoplayMode).toHaveBeenCalledWith("related", undefined);
+
+    const memberNoCap = makeAppWithBot(bot, {
+      id: "m1",
+      username: "alice",
+      role: "member",
+      bots: new Set(["bot-1"]),
+      capabilities: new Set(["player.queue"]),
+    });
+    await request(memberNoCap).post("/api/player/bot-1/autoplay").send({ mode: "off" }).expect(403);
+
+    const adminApp = makeAppWithBot(bot, adminUser);
+    await request(adminApp).post("/api/player/bot-1/autoplay").send({ mode: "invalid" }).expect(400);
+    await request(adminApp).post("/api/player/bot-1/autoplay").send({ mode: "saved", autoplayQueueId: -5 }).expect(400);
+    await request(adminApp).post("/api/player/bot-1/autoplay").send({ mode: "saved" }).expect(400);
+    await request(adminApp).post("/api/player/bot-1/autoplay").send({ mode: "off" }).expect(200);
+    expect(setAutoplayMode).toHaveBeenLastCalledWith("off", undefined);
+  });
+});

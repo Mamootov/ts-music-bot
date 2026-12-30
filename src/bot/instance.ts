@@ -11,7 +11,13 @@ import {
 } from "../ts-protocol/client.js";
 import { OpenProtocolManager } from "../ts-protocol/open-protocol.js";
 import { AudioPlayer } from "../audio/player.js";
-import { DEFAULT_ROOM_SETTINGS, readRoomSettings, type RoomSettings } from "../data/room-settings.js";
+import {
+  DEFAULT_ROOM_SETTINGS,
+  readRoomSettings,
+  saveAutoplayMode,
+  type AutoplayMode,
+  type RoomSettings,
+} from "../data/room-settings.js";
 import { ListeningSession } from "./listening.js";
 import { blocksProviderForAdvance, resolveUrlWithRetry } from "./url-retry.js";
 import { SongUrlUnavailable, toPlayFailure } from "../music/provider.js";
@@ -51,6 +57,7 @@ import type { JellyfinPlaybackReporter } from "../music/jellyfin.js";
 import type { SubsonicProvider } from "../music/subsonic.js";
 import { resolveSoundCloudPublicMetadata, type SoundCloudPublicMetadata } from "../music/soundcloud.js";
 import { buildTrackSearchQuery, pickBestTrackMatch } from "../music/track-match.js";
+import { filterRelatedCandidates, normalizeTrackFingerprint, relatedTrackKey } from "../music/related.js";
 import {
   SpotifyBridge,
   isSpotifyBridgedSongId,
@@ -146,6 +153,10 @@ const PLAY_MODE_BY_VALUE: Record<string, PlayMode> = {
 const MANAGED_VOICE_CLIENT_RELEASE_GRACE_MS = 1_000;
 const SUBSONIC_SCROBBLE_MIN_MS = 30_000;
 const SUBSONIC_SCROBBLE_MAX_MS = 4 * 60_000;
+const AUTOPLAY_LOOKAHEAD_COUNT = 2;
+const RELATED_AUTOPLAY_CACHE_TTL_MS = 5 * 60_000;
+const RELATED_AUTOPLAY_CACHE_MAX = 30;
+const AUTOPLAY_SEEN_LIMIT = 60;
 
 interface ResolvedPlayback {
   song: QueuedSong;
@@ -212,6 +223,7 @@ export interface BotStatus {
   fairQueue?: boolean;
   loudnessNormalization?: boolean;
   autoplayEnabled?: boolean;
+  autoplayMode?: AutoplayMode;
   /** Actual resolved playback source when bridged (e.g. Spotify or SoundCloud DRM fallback). */
   resolvedPlatform?: Platform;
 }
@@ -262,14 +274,45 @@ export class BotInstance extends EventEmitter {
   readonly listening = new ListeningSession();
 
   updateRoomSettings(settings: RoomSettings): void {
+    const prevMode = this.effectiveAutoplayMode();
     const changed =
       settings.fairQueue !== this.roomSettings.fairQueue ||
       settings.loudnessNormalization !== this.roomSettings.loudnessNormalization ||
-      settings.autoplayQueueId !== this.roomSettings.autoplayQueueId;
+      settings.autoplayQueueId !== this.roomSettings.autoplayQueueId ||
+      settings.autoplayMode !== this.roomSettings.autoplayMode;
     this.roomSettings = { ...settings };
     this.player.setLoudnessNormalization(settings.loudnessNormalization);
     this.applyQueuePolicy();
+    const nextMode = this.effectiveAutoplayMode();
+    if (nextMode !== "related") {
+      this.relatedAutoplayToken = undefined;
+      if (prevMode === "related" || (this.queue?.pendingAutoplayCount?.() ?? 0) > 0) {
+        this.queue?.clearPendingAutoplay?.();
+      }
+    } else if (this.connected && this.queue?.current?.()) {
+      this.scheduleRelatedAutoplayRefill();
+    }
     if (changed) this.emit("stateChange");
+  }
+
+  /** Persist and immediately apply a room autoplay mode change. */
+  setAutoplayMode(mode: AutoplayMode, autoplayQueueId?: number | null): RoomSettings {
+    const updated = saveAutoplayMode(
+      this.database,
+      this.id,
+      mode,
+      Boolean(this.config?.savedQueuesEnabled),
+      autoplayQueueId,
+    );
+    if (!updated) {
+      throw new Error(
+        mode === "saved"
+          ? "Saved-queue autoplay requires saved queues to be enabled and a valid shared saved queue."
+          : "Invalid autoplay mode.",
+      );
+    }
+    this.updateRoomSettings(updated);
+    return updated;
   }
 
   onCommandPrefixChanged(): void {
@@ -304,6 +347,10 @@ export class BotInstance extends EventEmitter {
   private profileManager: BotProfileManager;
   private autoplayRequest?: { listeners?: Set<number> };
   private autoplayCursor?: { queueId: number; updatedAt: string; index: number };
+  private relatedAutoplayToken?: symbol;
+  private relatedAutoplayCache = new Map<string, { fetchedAt: number; songs: Song[] }>();
+  private autoplaySeenIds = new Set<string>();
+  private autoplaySeenFingerprints = new Set<string>();
   /** Results of the most recent !search, for "#N" selection (issue #90). */
   private lastSearchResults: Song[] = [];
   private playbackRequest?: symbol;
@@ -470,7 +517,10 @@ export class BotInstance extends EventEmitter {
         this.emit("stateChange");
         return;
       }
-      const checkAutoplay = reason === "clean-eof" && this.roomAutoplayQueueId() !== null;
+      const checkAutoplay =
+        reason === "clean-eof" &&
+        (this.roomAutoplayQueueId() !== null ||
+          (typeof this.effectiveAutoplayMode === "function" && this.effectiveAutoplayMode() === "related"));
       const elapsed = checkAutoplay ? this.player.getElapsed() : 0;
       const duration = this.effectiveDuration ?? endedSong?.duration ?? 0;
       const naturalEnd = elapsed > 0 &&
@@ -616,6 +666,7 @@ export class BotInstance extends EventEmitter {
       this.connected = false;
       this.pendingPlaybackResolves = 0;
       this.autoplayRequest = undefined;
+      this.relatedAutoplayToken = undefined;
       this.listening?.finish("stopped");
       this.openProtocol?.reset();
       this._cancelIdleTimer();
@@ -817,6 +868,7 @@ export class BotInstance extends EventEmitter {
     this.listening?.finish("stopped");
     this.lifecycleGeneration++;
     this.pendingPlaybackResolves = 0;
+    this.relatedAutoplayToken = undefined;
     this._cancelIdleTimer();
     this.voiceDucking.reset(true);
     // Cancel any pending live-queue snapshot before clearing so it can't fire
@@ -1305,6 +1357,8 @@ export class BotInstance extends EventEmitter {
           return this.cmdRemove(cmd);
         case "mode":
           return this.cmdMode(cmd);
+        case "autoplay":
+          return this.cmdAutoplay(cmd);
         case "playlist":
           return this.cmdPlaylist(cmd, requesterName, requesterKey);
         case "album":
@@ -1916,6 +1970,19 @@ export class BotInstance extends EventEmitter {
       this.logger.warn({ err, songId: song.id }, "Failed to save play history");
     }
     this.emit("stateChange");
+    if (typeof this.recordAutoplaySeen === "function") {
+      this.recordAutoplaySeen(song);
+      if (this.currentStream?.song === song && this.currentStream.resolvedSource) {
+        this.recordAutoplaySeen({
+          ...song,
+          platform: this.currentStream.resolvedSource.platform,
+          id: this.currentStream.resolvedSource.id,
+        });
+      }
+    }
+    if (typeof this.scheduleRelatedAutoplayRefill === "function") {
+      this.scheduleRelatedAutoplayRefill();
+    }
     // Profile uploads can outlive a short track. Let the queue advance while
     // the profile manager's generation checks discard superseded updates.
     void this.syncProfileToSong(song);
@@ -2552,6 +2619,7 @@ export class BotInstance extends EventEmitter {
     this.playbackRequest = undefined;
     this.autoplayRequest = undefined;
     this.autoplayCursor = undefined;
+    this.relatedAutoplayToken = undefined;
     this.listening?.finish("stopped");
     this.player.stopWithFade();
     this.jellyfinReporter?.onStop();
@@ -2651,6 +2719,7 @@ export class BotInstance extends EventEmitter {
 
   private cmdClear(): string {
     this.playbackRequest = undefined;
+    this.relatedAutoplayToken = undefined;
     this.listening?.finish("stopped");
     this.player.stop();
     this.jellyfinReporter?.onStop();
@@ -2671,6 +2740,7 @@ export class BotInstance extends EventEmitter {
       this.player.getState() !== "idle" || (this.pendingPlaybackResolves ?? 0) > 0;
     const removed = this.queue.remove(index);
     if (!removed) return "Invalid queue position.";
+    if (typeof this.recordAutoplaySeen === "function") this.recordAutoplaySeen(removed);
 
     if (wasCurrent) {
       this.playbackRequest = undefined;
@@ -2708,6 +2778,9 @@ export class BotInstance extends EventEmitter {
     // Sweep after the entry is gone — the file is deleted only if no other
     // queue position (or bot) still references this upload.
     this.sweepLocalAudio("removed_from_queue");
+    if (typeof this.scheduleRelatedAutoplayRefill === "function") {
+      this.scheduleRelatedAutoplayRefill();
+    }
     this.emit("stateChange");
     return `Removed: ${removed.name}`;
   }
@@ -2719,8 +2792,47 @@ export class BotInstance extends EventEmitter {
     // Persist so the play mode survives a restart (#125). The chat !mode command
     // and the WebUI/REST mode endpoint both funnel through here.
     this.persistPlayMode();
+    if (mode === PlayMode.Loop || mode === PlayMode.RandomLoop) {
+      this.relatedAutoplayToken = undefined;
+      this.queue.clearPendingAutoplay?.();
+    } else if (typeof this.scheduleRelatedAutoplayRefill === "function") {
+      this.scheduleRelatedAutoplayRefill();
+    }
     this.emit("stateChange");
     return `Play mode set to: ${cmd.args}`;
+  }
+
+  private cmdAutoplay(cmd: ParsedCommand): string {
+    const arg = cmd.args.trim().toLowerCase();
+    const current = this.effectiveAutoplayMode();
+    if (!arg || arg === "status") {
+      if (current === "related") return "Autoplay mode: related (YouTube & SoundCloud).";
+      if (current === "saved") return "Autoplay mode: saved queue.";
+      return "Autoplay mode: off.";
+    }
+    if (arg === "on" || arg === "related") {
+      this.setAutoplayMode("related");
+      return "Autoplay enabled: related tracks (YouTube & SoundCloud).";
+    }
+    if (arg === "off") {
+      this.setAutoplayMode("off");
+      return "Autoplay disabled.";
+    }
+    if (arg === "toggle") {
+      const next: AutoplayMode = current === "off" ? "related" : "off";
+      this.setAutoplayMode(next);
+      return next === "related"
+        ? "Autoplay enabled: related tracks (YouTube & SoundCloud)."
+        : "Autoplay disabled.";
+    }
+    if (arg === "saved") {
+      if (this.roomSettings?.autoplayQueueId && this.config?.savedQueuesEnabled) {
+        this.setAutoplayMode("saved", this.roomSettings.autoplayQueueId);
+        return "Autoplay mode set to saved queue.";
+      }
+      return "Select a shared saved queue in Room controls in the WebUI to use saved-queue autoplay.";
+    }
+    return `Usage: ${this.config.commandPrefix}autoplay <on|off|toggle|related|saved|status>`;
   }
 
   private async cmdPlaylist(cmd: ParsedCommand, requesterName?: string, requesterKey?: string): Promise<string> {
@@ -3102,6 +3214,7 @@ export class BotInstance extends EventEmitter {
       `${p}clear             — Clear queue`,
       `${p}remove <pos>      — Remove track at 1-based queue position`,
       `${p}mode <seq|loop|random|rloop> — Set queue playback mode`,
+      `${p}autoplay <on|off|toggle|related|saved|status> — Configure autoplay`,
       `${p}playlist <URL|ID> — Load a playlist into the queue`,
       `${p}move <channel>    — Move bot to a channel`,
       ...(this.config.savedQueuesEnabled
@@ -3182,7 +3295,18 @@ export class BotInstance extends EventEmitter {
           this.profileManager.onSongChange(null).catch(() => {});
         }
       } else {
-        if (naturalEnd && this.roomAutoplayQueueId() !== null) {
+        const autoplayMode =
+          typeof this.effectiveAutoplayMode === "function"
+            ? this.effectiveAutoplayMode()
+            : (this.roomAutoplayQueueId() !== null ? "saved" : "off");
+        if (autoplayMode === "related") {
+          const fallback = await this.startRelatedAutoplay(maxRetries, captureFailure);
+          if (fallback === "cancelled") return false;
+          if (fallback === "started") {
+            this.emit("stateChange");
+            return true;
+          }
+        } else if (naturalEnd && this.roomAutoplayQueueId() !== null) {
           const fallback = await this.startRoomAutoplay();
           if (fallback === "cancelled") return false;
           if (fallback === "started") {
@@ -3205,7 +3329,299 @@ export class BotInstance extends EventEmitter {
   }
 
   private roomAutoplayQueueId(): number | null {
+    if (this.roomSettings?.autoplayMode && this.roomSettings.autoplayMode !== "saved") return null;
     return this.config?.savedQueuesEnabled ? this.roomSettings?.autoplayQueueId ?? null : null;
+  }
+
+  private effectiveAutoplayMode(): AutoplayMode {
+    const mode = this.roomSettings?.autoplayMode;
+    if (mode === "related") return "related";
+    if (mode === "saved") return this.roomAutoplayQueueId() !== null ? "saved" : "off";
+    if (mode === "off") return "off";
+    return this.roomAutoplayQueueId() !== null ? "saved" : "off";
+  }
+
+  private recordAutoplaySeen(song: Song | QueuedSong | null | undefined): void {
+    if (!song?.id) return;
+    this.autoplaySeenIds ??= new Set();
+    this.autoplaySeenFingerprints ??= new Set();
+
+    const key = relatedTrackKey(song);
+    if (this.autoplaySeenIds.has(key)) this.autoplaySeenIds.delete(key);
+    this.autoplaySeenIds.add(key);
+    while (this.autoplaySeenIds.size > AUTOPLAY_SEEN_LIMIT) {
+      const oldest = this.autoplaySeenIds.values().next().value;
+      if (oldest === undefined) break;
+      this.autoplaySeenIds.delete(oldest);
+    }
+
+    const fp = normalizeTrackFingerprint(song.artist ?? "", song.name ?? "");
+    if (fp) {
+      if (this.autoplaySeenFingerprints.has(fp)) this.autoplaySeenFingerprints.delete(fp);
+      this.autoplaySeenFingerprints.add(fp);
+      while (this.autoplaySeenFingerprints.size > AUTOPLAY_SEEN_LIMIT) {
+        const oldest = this.autoplaySeenFingerprints.values().next().value;
+        if (oldest === undefined) break;
+        this.autoplaySeenFingerprints.delete(oldest);
+      }
+    }
+  }
+
+  private buildAutoplayExclusionSets(seed?: Song): { ids: Set<string>; fingerprints: Set<string> } {
+    const ids = new Set<string>(this.autoplaySeenIds ?? []);
+    const fingerprints = new Set<string>(this.autoplaySeenFingerprints ?? []);
+    for (const queued of this.queue?.list?.() ?? []) {
+      if (queued?.id) ids.add(relatedTrackKey(queued));
+      const fp = normalizeTrackFingerprint(queued?.artist ?? "", queued?.name ?? "");
+      if (fp) fingerprints.add(fp);
+    }
+    if (seed?.id) {
+      ids.add(relatedTrackKey(seed));
+      const seedFp = normalizeTrackFingerprint(seed.artist ?? "", seed.name ?? "");
+      if (seedFp) fingerprints.add(seedFp);
+      if (this.currentStream?.song === seed && this.currentStream.resolvedSource) {
+        ids.add(relatedTrackKey(this.currentStream.resolvedSource));
+      }
+    }
+    return { ids, fingerprints };
+  }
+
+  private pickRelatedAutoplayCandidates(seed: Song): Array<{ provider: MusicProvider; effectiveSeed: Song }> {
+    const resolved =
+      this.currentStream?.song === seed && this.currentStream.resolvedSource
+        ? this.currentStream.resolvedSource
+        : undefined;
+    const preferredPlatform =
+      resolved?.platform === "youtube" || resolved?.platform === "soundcloud"
+        ? resolved.platform
+        : seed.platform === "youtube" || seed.platform === "soundcloud"
+          ? seed.platform
+          : undefined;
+
+    const getRelatedProvider = (platform: "youtube" | "soundcloud"): MusicProvider | undefined => {
+      if (!isProviderEnabled(this.config, platform)) return undefined;
+      const provider = platform === "youtube" ? this.youtubeProvider : this.soundcloudProvider;
+      return provider && typeof provider.getRelatedSongs === "function" ? provider : undefined;
+    };
+
+    const order: Array<"youtube" | "soundcloud"> =
+      preferredPlatform === "soundcloud"
+        ? ["soundcloud", "youtube"]
+        : ["youtube", "soundcloud"];
+
+    const picks: Array<{ provider: MusicProvider; effectiveSeed: Song }> = [];
+    for (const platform of order) {
+      const provider = getRelatedProvider(platform);
+      if (!provider) continue;
+      const effectiveSeed: Song =
+        resolved && resolved.platform === platform
+          ? { ...seed, platform, id: resolved.id }
+          : seed.platform === platform
+            ? seed
+            : seed;
+      picks.push({ provider, effectiveSeed });
+    }
+    return picks;
+  }
+
+  private async hasHumanVoiceListeners(): Promise<boolean> {
+    if (typeof this.tsClient?.getClientsInChannel !== "function") return true;
+    try {
+      const clients = await this.tsClient.getClientsInChannel();
+      const selfId = this.tsClient.getClientId();
+      if (!clients.some((client) => Number(client.id) === selfId)) return false;
+      return clients.some(
+        (client) =>
+          client.type === ClientType.Voice &&
+          Number(client.id) !== selfId &&
+          !this.managedVoiceClients?.hasClientUid?.(client.uid) &&
+          !this.managedVoiceClients?.has?.(this.voiceServerScope, Number(client.id)),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private getCachedRelated(cacheKey: string): Song[] | null {
+    this.relatedAutoplayCache ??= new Map();
+    const entry = this.relatedAutoplayCache.get(cacheKey);
+    if (!entry) return null;
+    if (Date.now() - entry.fetchedAt > RELATED_AUTOPLAY_CACHE_TTL_MS) {
+      this.relatedAutoplayCache.delete(cacheKey);
+      return null;
+    }
+    return entry.songs;
+  }
+
+  private setCachedRelated(cacheKey: string, songs: Song[]): void {
+    this.relatedAutoplayCache ??= new Map();
+    if (this.relatedAutoplayCache.has(cacheKey)) {
+      this.relatedAutoplayCache.delete(cacheKey);
+    }
+    this.relatedAutoplayCache.set(cacheKey, { fetchedAt: Date.now(), songs });
+    while (this.relatedAutoplayCache.size > RELATED_AUTOPLAY_CACHE_MAX) {
+      const oldest = this.relatedAutoplayCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.relatedAutoplayCache.delete(oldest);
+    }
+  }
+
+  private async fetchRelatedCandidates(seed: Song, needed: number): Promise<Song[]> {
+    const picks = this.pickRelatedAutoplayCandidates(seed);
+    if (picks.length === 0 || needed <= 0) return [];
+
+    const { ids, fingerprints } = this.buildAutoplayExclusionSets(seed);
+    const collected: Song[] = [];
+
+    for (const { provider, effectiveSeed } of picks) {
+      const remaining = needed - collected.length;
+      if (remaining <= 0) break;
+
+      const cacheKey = `${provider.platform}:${effectiveSeed.platform}:${effectiveSeed.id}`;
+      let rawSongs = this.getCachedRelated(cacheKey);
+      if (!rawSongs) {
+        try {
+          rawSongs = await provider.getRelatedSongs!(effectiveSeed, {
+            limit: 12,
+            excludeIds: new Set([relatedTrackKey(effectiveSeed)]),
+          });
+          if (rawSongs.length > 0) this.setCachedRelated(cacheKey, rawSongs);
+        } catch (err) {
+          this.logger.debug(
+            { err, platform: provider.platform, songId: effectiveSeed.id },
+            "Related autoplay lookup failed",
+          );
+          rawSongs = [];
+        }
+      }
+
+      const filtered = filterRelatedCandidates(rawSongs, {
+        seed: effectiveSeed,
+        seenIds: ids,
+        seenFingerprints: fingerprints,
+        limit: remaining,
+      });
+      for (const song of filtered) {
+        ids.add(relatedTrackKey(song));
+        const fp = normalizeTrackFingerprint(song.artist, song.name);
+        if (fp) fingerprints.add(fp);
+        collected.push(song);
+      }
+    }
+
+    return collected;
+  }
+
+  private scheduleRelatedAutoplayRefill(): void {
+    if (!this.connected || this.autoPaused) return;
+    if (this.effectiveAutoplayMode() !== "related") return;
+    if (
+      typeof this.queue?.getMode !== "function" ||
+      typeof this.queue?.pendingCount !== "function" ||
+      typeof this.queue?.addAutoplay !== "function"
+    ) {
+      return;
+    }
+    if (!this.youtubeProvider && !this.soundcloudProvider) return;
+    const mode = this.queue.getMode();
+    if (mode === PlayMode.Loop || mode === PlayMode.RandomLoop) return;
+    const seed = this.queue.current();
+    if (!seed) return;
+    if (this.queue.pendingCount() >= AUTOPLAY_LOOKAHEAD_COUNT) return;
+
+    const token = Symbol("relatedAutoplay");
+    this.relatedAutoplayToken = token;
+    const generation = this.lifecycleGeneration;
+    const isStillValid = () =>
+      this.relatedAutoplayToken === token &&
+      this.connected &&
+      this.lifecycleGeneration === generation &&
+      !this.autoPaused &&
+      this.effectiveAutoplayMode() === "related" &&
+      this.queue.getMode() !== PlayMode.Loop &&
+      this.queue.getMode() !== PlayMode.RandomLoop &&
+      this.queue.current() === seed;
+
+    void (async () => {
+      try {
+        const hasListeners = await this.hasHumanVoiceListeners();
+        if (!hasListeners || !isStillValid()) return;
+        const needed = AUTOPLAY_LOOKAHEAD_COUNT - this.queue.pendingCount();
+        if (needed <= 0) return;
+
+        const candidates = await this.fetchRelatedCandidates(seed, needed);
+        if (!isStillValid() || candidates.length === 0) return;
+        const stillNeeded = AUTOPLAY_LOOKAHEAD_COUNT - this.queue.pendingCount();
+        if (stillNeeded <= 0) return;
+
+        const { ids, fingerprints } = this.buildAutoplayExclusionSets(seed);
+        const fresh = filterRelatedCandidates(candidates, {
+          seed,
+          seenIds: ids,
+          seenFingerprints: fingerprints,
+          limit: stillNeeded,
+        });
+        if (fresh.length === 0) return;
+
+        for (const candidate of fresh) {
+          this.queue.addAutoplay(this.withRequester(candidate, "Autoplay"));
+        }
+        this.emit("stateChange");
+      } catch (err) {
+        this.logger.debug({ err }, "Related autoplay lookahead refill failed");
+      } finally {
+        if (this.relatedAutoplayToken === token) {
+          this.relatedAutoplayToken = undefined;
+        }
+      }
+    })();
+  }
+
+  private async startRelatedAutoplay(
+    maxRetries: number,
+    onFailure?: (failure: PlayFailure) => void,
+  ): Promise<"started" | "unavailable" | "cancelled"> {
+    if (this.autoPaused) return "unavailable";
+    const mode = this.queue.getMode();
+    if (mode === PlayMode.Loop || mode === PlayMode.RandomLoop) return "unavailable";
+    const seed = this.queue.current();
+    if (!seed) return "unavailable";
+
+    const generation = this.lifecycleGeneration;
+    const mutation = this.queue.getMutation();
+    const isCurrent = () =>
+      this.connected &&
+      this.lifecycleGeneration === generation &&
+      !this.autoPaused &&
+      this.effectiveAutoplayMode() === "related" &&
+      this.queue.getMutation() === mutation;
+
+    if (!(await this.hasHumanVoiceListeners())) {
+      return this.connected && this.lifecycleGeneration === generation ? "unavailable" : "cancelled";
+    }
+    if (!isCurrent()) return "cancelled";
+
+    const candidates = await this.fetchRelatedCandidates(seed, AUTOPLAY_LOOKAHEAD_COUNT);
+    if (!isCurrent()) return "cancelled";
+    if (candidates.length === 0) return "unavailable";
+
+    const addedCount = candidates.length;
+    for (const candidate of candidates) {
+      this.queue.addAutoplay(this.withRequester(candidate, "Autoplay"));
+    }
+
+    const attempts = Math.min(Math.max(1, maxRetries), addedCount);
+    for (let i = 0; i < attempts && this.connected && this.lifecycleGeneration === generation; i++) {
+      const next = this.queue.next();
+      if (!next) break;
+      const playback = this.resolveAndPlay(next, onFailure);
+      const request = this.playbackRequest;
+      if (await playback) return "started";
+      if (!this.connected || this.lifecycleGeneration !== generation || this.playbackRequest !== request) {
+        return "cancelled";
+      }
+    }
+    return "unavailable";
   }
 
   private async startRoomAutoplay(): Promise<"started" | "unavailable" | "cancelled"> {
@@ -3326,7 +3742,14 @@ export class BotInstance extends EventEmitter {
         ? {
             fairQueue: this.roomSettings.fairQueue,
             loudnessNormalization: this.roomSettings.loudnessNormalization,
-            autoplayEnabled: this.roomAutoplayQueueId() !== null,
+            autoplayEnabled:
+              (typeof this.effectiveAutoplayMode === "function"
+                ? this.effectiveAutoplayMode()
+                : (this.roomAutoplayQueueId() !== null ? "saved" : "off")) !== "off",
+            autoplayMode:
+              typeof this.effectiveAutoplayMode === "function"
+                ? this.effectiveAutoplayMode()
+                : (this.roomAutoplayQueueId() !== null ? "saved" : "off"),
           }
         : {}),
       ...(resolvedPlatform ? { resolvedPlatform } : {}),

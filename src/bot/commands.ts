@@ -17,6 +17,7 @@ export const ADMIN_COMMANDS = new Set([
   "move",
   "vol",
   "mode",
+  "autoplay",
 ]);
 
 /**
@@ -44,6 +45,7 @@ export const KNOWN_COMMANDS = new Set([
   "clear",
   "remove",
   "mode",
+  "autoplay",
   "playlist",
   "album",
   "artist",

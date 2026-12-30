@@ -2573,3 +2573,213 @@ describe("Spotify bridge in BotInstance (lazy playlists, fallback, resume, playn
     expect(shortReply).toContain("Playlist/album URLs cannot be inserted with playnext");
   });
 });
+
+describe("BotInstance related lookahead autoplay", () => {
+  function makeAutoplayCtx(overrides: Record<string, any> = {}) {
+    const db = createDatabase(":memory:");
+    db.saveBotInstance({
+      id: "auto-bot",
+      name: "Auto Bot",
+      nickname: "AutoBot",
+      serverAddress: "127.0.0.1",
+      serverPort: 9987,
+      defaultChannel: "",
+      channelId: "",
+      channelPassword: "",
+      serverPassword: "",
+      serverProtocol: "",
+      ts6ApiKey: "",
+      autoStart: false,
+    });
+    const queue = new PlayQueue();
+    const ytGetRelated = vi.fn(async () => [
+      { id: "yt-r1", name: "Related One", artist: "Artist A", album: "YT", duration: 200, coverUrl: "", platform: "youtube" as const },
+      { id: "yt-r2", name: "Related Two", artist: "Artist B", album: "YT", duration: 210, coverUrl: "", platform: "youtube" as const },
+      { id: "yt-r3", name: "Related Three", artist: "Artist C", album: "YT", duration: 220, coverUrl: "", platform: "youtube" as const },
+    ]);
+    const scGetRelated = vi.fn(async () => [
+      { id: "https://soundcloud.com/art/sc-1", name: "SC One", artist: "SC Artist", album: "SoundCloud", duration: 190, coverUrl: "", platform: "soundcloud" as const },
+      { id: "https://soundcloud.com/art/sc-2", name: "SC Two", artist: "SC Artist 2", album: "SoundCloud", duration: 195, coverUrl: "", platform: "soundcloud" as const },
+    ]);
+    const ctx: any = {
+      id: "auto-bot",
+      name: "Auto Bot",
+      connected: true,
+      autoPaused: false,
+      lifecycleGeneration: 1,
+      isAdvancing: false,
+      database: db,
+      config: {
+        commandPrefix: "!",
+        enabledProviders: ["youtube", "soundcloud"],
+        savedQueuesEnabled: false,
+      },
+      roomSettings: {
+        fairQueue: false,
+        loudnessNormalization: false,
+        autoplayQueueId: null,
+        autoplayMode: "related",
+      },
+      queue,
+      player: {
+        getState: () => "playing",
+        setLoudnessNormalization: vi.fn(),
+        stop: vi.fn(),
+        stopWithFade: vi.fn(),
+        getVolume: () => 75,
+        getElapsed: () => 10,
+        getPlaybackSessionId: () => 1,
+      },
+      tsClient: {
+        getClientId: () => 1,
+        getChannelId: () => 10n,
+        getClientsInChannel: vi.fn(async () => [
+          { id: 1, type: 0, uid: "bot-uid" },
+          { id: 2, type: 0, uid: "human-uid" },
+        ]),
+      },
+      managedVoiceClients: new ManagedVoiceClientRegistry(),
+      voiceServerScope: { host: "127.0.0.1", voicePort: 9987 },
+      youtubeProvider: { platform: "youtube", getRelatedSongs: ytGetRelated },
+      soundcloudProvider: { platform: "soundcloud", getRelatedSongs: scGetRelated },
+      listening: { finish: vi.fn() },
+      jellyfinReporter: { onStop: vi.fn() },
+      sweepLocalAudio: vi.fn(),
+      profileManager: { onSongChange: vi.fn(async () => {}) },
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      emit: vi.fn(),
+      withRequester: (BotInstance.prototype as any).withRequester,
+      applyQueuePolicy: (BotInstance.prototype as any).applyQueuePolicy,
+      roomAutoplayQueueId: (BotInstance.prototype as any).roomAutoplayQueueId,
+      effectiveAutoplayMode: (BotInstance.prototype as any).effectiveAutoplayMode,
+      recordAutoplaySeen: (BotInstance.prototype as any).recordAutoplaySeen,
+      buildAutoplayExclusionSets: (BotInstance.prototype as any).buildAutoplayExclusionSets,
+      pickRelatedAutoplayCandidates: (BotInstance.prototype as any).pickRelatedAutoplayCandidates,
+      hasHumanVoiceListeners: (BotInstance.prototype as any).hasHumanVoiceListeners,
+      getCachedRelated: (BotInstance.prototype as any).getCachedRelated,
+      setCachedRelated: (BotInstance.prototype as any).setCachedRelated,
+      fetchRelatedCandidates: (BotInstance.prototype as any).fetchRelatedCandidates,
+      scheduleRelatedAutoplayRefill: (BotInstance.prototype as any).scheduleRelatedAutoplayRefill,
+      startRelatedAutoplay: (BotInstance.prototype as any).startRelatedAutoplay,
+      updateRoomSettings: BotInstance.prototype.updateRoomSettings,
+      setAutoplayMode: BotInstance.prototype.setAutoplayMode,
+      relatedAutoplayCache: new Map(),
+      autoplaySeenIds: new Set(),
+      autoplaySeenFingerprints: new Set(),
+      ...overrides,
+    };
+    return { ctx, db, queue, ytGetRelated, scGetRelated };
+  }
+
+  async function flushMicrotasks(rounds = 8) {
+    for (let i = 0; i < rounds; i++) {
+      await Promise.resolve();
+    }
+  }
+
+  it("queues 2 lookahead tracks for YouTube, SoundCloud, and Spotify-bridged resolvedSource", async () => {
+    const { ctx, db, queue, ytGetRelated, scGetRelated } = makeAutoplayCtx();
+    try {
+      // YouTube seed
+      queue.add({ id: "yt-seed", name: "Seed", artist: "Art", album: "YT", duration: 200, coverUrl: "", platform: "youtube" });
+      queue.play();
+      ctx.scheduleRelatedAutoplayRefill();
+      await flushMicrotasks();
+      expect(ytGetRelated).toHaveBeenCalledTimes(1);
+      expect(queue.list().slice(1).map((s) => s.id)).toEqual(["yt-r1", "yt-r2"]);
+      expect(queue.list().slice(1).every((s) => s.isAutoplay === true && s.requestedBy === "Autoplay")).toBe(true);
+
+      // Manual track inserts BEFORE trailing autoplay tracks
+      queue.add({ id: "manual-next", name: "Manual", artist: "User", album: "YT", duration: 180, coverUrl: "", platform: "youtube" });
+      expect(queue.list().map((s) => s.id)).toEqual(["yt-seed", "manual-next", "yt-r1", "yt-r2"]);
+
+      // SoundCloud seed prefers SoundCloudProvider
+      queue.clear();
+      queue.add({
+        id: "https://soundcloud.com/artist/seed",
+        name: "SC Seed",
+        artist: "SC Artist",
+        album: "SoundCloud",
+        duration: 210,
+        coverUrl: "",
+        platform: "soundcloud",
+      });
+      queue.play();
+      ctx.scheduleRelatedAutoplayRefill();
+      await flushMicrotasks();
+      expect(scGetRelated).toHaveBeenCalledTimes(1);
+      expect(queue.list().slice(1).map((s) => s.platform)).toEqual(["soundcloud", "soundcloud"]);
+
+      // Spotify-bridged track uses resolvedSource (YouTube) as seed
+      queue.clear();
+      ytGetRelated.mockClear();
+      const bridged: QueuedSong = {
+        id: "spotify:track:abc",
+        name: "Bridged Track",
+        artist: "Pop Star",
+        album: "Album",
+        duration: 205,
+        coverUrl: "",
+        platform: "stream",
+      };
+      queue.add(bridged);
+      queue.play();
+      ctx.currentStream = { song: bridged, url: "https://cdn/audio", resolvedSource: { platform: "youtube", id: "ytResolved99" } };
+      ctx.scheduleRelatedAutoplayRefill();
+      await flushMicrotasks();
+      expect(ytGetRelated).toHaveBeenCalledTimes(1);
+      expect((ytGetRelated.mock.calls as unknown as [{ id: string; platform: string }][])[0][0]).toMatchObject({
+        platform: "youtube",
+        id: "ytResolved99",
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("removes a suggested track without re-suggesting it, refills from cache, and cancels cleanly on off/stop", async () => {
+    const { ctx, db, queue, ytGetRelated } = makeAutoplayCtx();
+    try {
+      queue.add({ id: "yt-seed", name: "Seed", artist: "Art", album: "YT", duration: 200, coverUrl: "", platform: "youtube" });
+      queue.play();
+      ctx.scheduleRelatedAutoplayRefill();
+      await flushMicrotasks();
+      expect(queue.list().map((s) => s.id)).toEqual(["yt-seed", "yt-r1", "yt-r2"]);
+
+      // Remove position 2 (yt-r1) -> records yt-r1 as seen and refills yt-r3 from cache (no extra yt-dlp call)
+      const rmReply = await (BotInstance.prototype as any).cmdRemove.call(ctx, parseCommand("!remove 2", "!")!);
+      expect(rmReply).toBe("Removed: Related One");
+      await flushMicrotasks();
+      expect(ytGetRelated).toHaveBeenCalledTimes(1);
+      expect(queue.list().map((s) => s.id)).toEqual(["yt-seed", "yt-r2", "yt-r3"]);
+
+      // !autoplay off clears pending autoplay tracks and persists
+      const offReply = (BotInstance.prototype as any).cmdAutoplay.call(ctx, parseCommand("!autoplay off", "!")!);
+      expect(offReply).toBe("Autoplay disabled.");
+      expect(queue.list().map((s) => s.id)).toEqual(["yt-seed"]);
+
+      // !autoplay on re-enables related autoplay
+      const onReply = (BotInstance.prototype as any).cmdAutoplay.call(ctx, parseCommand("!autoplay on", "!")!);
+      expect(onReply).toContain("related tracks");
+      await flushMicrotasks();
+      expect(queue.pendingAutoplayCount()).toBeGreaterThan(0);
+
+      // cmdStop cancels an in-flight lookahead fetch so tracks are never appended after stop
+      const pendingLookup = deferred<any[]>();
+      ytGetRelated.mockReturnValueOnce(pendingLookup.promise);
+      queue.clear();
+      ctx.relatedAutoplayCache.clear();
+      queue.add({ id: "yt-slow", name: "Slow", artist: "Art", album: "YT", duration: 200, coverUrl: "", platform: "youtube" });
+      queue.play();
+      ctx.scheduleRelatedAutoplayRefill();
+      (BotInstance.prototype as any).cmdStop.call(ctx);
+      pendingLookup.resolve([
+        { id: "yt-ghost", name: "Ghost", artist: "Art", album: "YT", duration: 200, coverUrl: "", platform: "youtube" },
+      ]);
+      await flushMicrotasks();
+      expect(queue.size()).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+});

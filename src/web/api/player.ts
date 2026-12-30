@@ -399,6 +399,37 @@ export function createPlayerRouter(
     }
   });
 
+  const VALID_AUTOPLAY_MODES = new Set(["off", "related", "saved"]);
+
+  router.post("/:botId/autoplay", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "playMode" }), (req, res) => {
+    try {
+      const bot: BotInstance = (req as any).bot;
+      const { mode, autoplayQueueId } = req.body ?? {};
+      if (typeof mode !== "string" || !VALID_AUTOPLAY_MODES.has(mode)) {
+        res.status(400).json({ error: "mode must be one of: off, related, saved" });
+        return;
+      }
+      if (
+        autoplayQueueId !== undefined &&
+        autoplayQueueId !== null &&
+        (typeof autoplayQueueId !== "number" || !Number.isSafeInteger(autoplayQueueId) || autoplayQueueId <= 0)
+      ) {
+        res.status(400).json({ error: "autoplayQueueId must be a positive integer or null" });
+        return;
+      }
+      const settings = bot.setAutoplayMode(mode as "off" | "related" | "saved", autoplayQueueId);
+      res.json({
+        ok: true,
+        mode: settings.autoplayMode,
+        autoplayQueueId: settings.autoplayQueueId,
+        settings,
+        status: bot.getStatus(),
+      });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
   router.get("/:botId/elapsed", (req, res) => {
     const bot = (req as any).bot;
     res.json({ elapsed: bot.getPlayer().getElapsed() });
