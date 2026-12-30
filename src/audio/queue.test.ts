@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { PlayQueue, queueRequesterKey, withQueueRequester, type QueuedSong, PlayMode } from "./queue.js";
+import { PlayQueue, isAutoplaySong, queueRequesterKey, withQueueRequester, type QueuedSong, PlayMode } from "./queue.js";
 
 function makeSong(id: string, name: string = id): QueuedSong {
   return {
@@ -841,6 +841,82 @@ describe("PlayQueue", () => {
       expect(queue.move(0.5, 1)).toBe(false);
       expect(queue.move(1, 1)).toBe(true);
       expect(queue.getMutation()).toBe(mut0);
+    });
+  });
+
+  describe("lookahead autoplay queue primitives", () => {
+    it("adds autoplay tracks at the tail and inserts manual tracks before them", () => {
+      queue.add(makeSong("m1"));
+      queue.play(); // current = m1 (0)
+      queue.addAutoplay(makeSong("a1"));
+      queue.addAutoplay(makeSong("a2"));
+
+      expect(queue.pendingCount()).toBe(2);
+      expect(queue.pendingAutoplayCount()).toBe(2);
+      expect(isAutoplaySong(queue.list()[1])).toBe(true);
+      expect(isAutoplaySong(queue.list()[2])).toBe(true);
+
+      const idx = queue.add(makeSong("m2"));
+      expect(idx).toBe(1);
+      expect(queue.list().map((s) => s.id)).toEqual(["m1", "m2", "a1", "a2"]);
+      expect(isAutoplaySong(queue.list()[1])).toBe(false);
+
+      queue.addMany([makeSong("m3"), makeSong("m4")]);
+      expect(queue.list().map((s) => s.id)).toEqual(["m1", "m2", "m3", "m4", "a1", "a2"]);
+      expect(queue.pendingCount()).toBe(5);
+      expect(queue.pendingAutoplayCount()).toBe(2);
+
+      // Re-requesting an autoplay song strips the autoplay flag
+      const manualCopy = withQueueRequester(queue.list()[4], "Alice", queueRequesterKey("web", "u1"));
+      expect(isAutoplaySong(manualCopy)).toBe(false);
+    });
+
+    it("keeps pending autoplay tracks at the tail under fair queue rebalancing", () => {
+      const kAlice = queueRequesterKey("web", "alice");
+      const kBob = queueRequesterKey("web", "bob");
+      queue.setFair(true);
+      queue.add(withQueueRequester(makeSong("lead"), "Alice", kAlice));
+      queue.play();
+
+      queue.addAutoplay(makeSong("a1"));
+      queue.addAutoplay(makeSong("a2"));
+      queue.add(withQueueRequester(makeSong("alice-1"), "Alice", kAlice));
+      queue.add(withQueueRequester(makeSong("alice-2"), "Alice", kAlice));
+      queue.add(withQueueRequester(makeSong("bob-1"), "Bob", kBob));
+
+      expect(queue.list().map((s) => s.id)).toEqual([
+        "lead",
+        "bob-1",
+        "alice-1",
+        "alice-2",
+        "a1",
+        "a2",
+      ]);
+      expect(queue.list().slice(-2).every(isAutoplaySong)).toBe(true);
+    });
+
+    it("clears only pending autoplay tracks, preserves active autoplay track, and strips autoplay on restore", () => {
+      queue.add(makeSong("m1"));
+      queue.play();
+      queue.addAutoplay(makeSong("a-current"));
+      queue.addAutoplay(makeSong("a-pending-1"));
+      queue.addAutoplay(makeSong("a-pending-2"));
+      queue.next(); // current = a-current (1)
+
+      const removed = queue.clearPendingAutoplay();
+      expect(removed.map((s) => s.id)).toEqual(["a-pending-1", "a-pending-2"]);
+      expect(queue.list().map((s) => s.id)).toEqual(["m1", "a-current"]);
+      expect(queue.current()?.id).toBe("a-current");
+      expect(isAutoplaySong(queue.current())).toBe(true);
+
+      // Snapshot marks autoplay tracks as transient and restore drops them cleanly
+      const snap = queue.snapshot();
+      expect(snap.songs[1].queueAutoplay).toBe(true);
+      const restored = new PlayQueue();
+      const shouldResume = restored.restore(snap);
+      expect(shouldResume).toBe(false);
+      expect(restored.list().map((s) => s.id)).toEqual(["m1"]);
+      expect(isAutoplaySong(restored.list()[0])).toBe(false);
     });
   });
 });

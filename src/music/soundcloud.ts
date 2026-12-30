@@ -1,6 +1,8 @@
 import {
   SongUrlUnavailable,
+  toPlayFailure,
   type MusicProvider,
+  type RelatedSongsOptions,
   type Song,
   type SongUrlResult,
   type Playlist,
@@ -9,6 +11,8 @@ import {
   type QrCodeResult,
   type AuthStatus,
 } from "./provider.js";
+import { blocksProviderForAdvance } from "../bot/url-retry.js";
+import { buildRelatedSearchQuery, filterRelatedCandidates } from "./related.js";
 import { YtDlpRunner } from "./ytdlp.js";
 import { ProxyConnectionError, type ProxyRuntime } from "../net/proxy.js";
 
@@ -203,6 +207,51 @@ function toSoundCloudUrl(idOrUrl: string): string {
   return `https://api.soundcloud.com/tracks/${trimmed}`;
 }
 
+function entryToSongWithSlugFallback(entry: YtDlpSoundCloudEntry): Song {
+  const song = entryToSong(entry);
+  if (song.id && (song.name === "Unknown" || song.artist === "SoundCloud")) {
+    const slug = parseSoundCloudUrlSlug(song.id);
+    if (slug) {
+      if (song.name === "Unknown" && slug.title) song.name = slug.title;
+      if (song.artist === "SoundCloud" && slug.artist) song.artist = slug.artist;
+    }
+  }
+  return song;
+}
+
+function buildSoundCloudRecommendedUrl(songId: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(toSoundCloudUrl(songId));
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+  if (host !== "soundcloud.com" && host !== "m.soundcloud.com") return null;
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+  if (
+    RESERVED_SC_FIRST_SEGMENTS.has(segments[0].toLowerCase()) ||
+    RESERVED_SC_SECOND_SEGMENTS.has(segments[1].toLowerCase())
+  ) {
+    return null;
+  }
+  return `https://soundcloud.com/${segments[0]}/${segments[1]}/recommended`;
+}
+
+function parseSoundCloudJsonLines(raw: string): Song[] {
+  const songs: Song[] = [];
+  for (const line of raw.trim().split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      songs.push(entryToSongWithSlugFallback(JSON.parse(line) as YtDlpSoundCloudEntry));
+    } catch {
+      // skip malformed yt-dlp entry line
+    }
+  }
+  return songs;
+}
+
 export class SoundCloudProvider implements MusicProvider {
   readonly platform = "soundcloud" as const;
   private quality = "bestaudio";
@@ -316,6 +365,74 @@ export class SoundCloudProvider implements MusicProvider {
     );
     const lines = raw.trim().split(/\r?\n/).filter(Boolean);
     return lines.map((line) => entryToSong(JSON.parse(line) as YtDlpSoundCloudEntry));
+  }
+
+  async getRelatedSongs(seed: Song, options?: RelatedSongsOptions): Promise<Song[]> {
+    const limit = Math.max(1, Math.min(25, options?.limit ?? 10));
+    const fetchCount = Math.min(25, limit + 6);
+
+    if (seed.platform === "soundcloud") {
+      const recUrl = buildSoundCloudRecommendedUrl(seed.id);
+      if (recUrl) {
+        try {
+          const raw = await this.ytdlp.run(
+            [
+              recUrl,
+              "--dump-json",
+              "--flat-playlist",
+              "--playlist-end",
+              String(fetchCount),
+              "--no-warnings",
+              "--quiet",
+            ],
+            {
+              timeoutMs: 25_000,
+              platform: "soundcloud",
+              source: "SoundCloud",
+              songId: seed.id,
+              targetUrl: recUrl,
+            },
+          );
+          const filtered = filterRelatedCandidates(parseSoundCloudJsonLines(raw), {
+            seed,
+            seenIds: options?.excludeIds,
+            limit,
+          });
+          if (filtered.length > 0) return filtered;
+        } catch (err) {
+          if (blocksProviderForAdvance(toPlayFailure("soundcloud", seed.id, err).code)) {
+            throw err;
+          }
+          // Fall through to query search when /recommended is unavailable.
+        }
+      }
+    }
+
+    let seedForQuery = seed;
+    if (seed.platform === "soundcloud" && (!seed.name || seed.name === "Unknown")) {
+      const slug = parseSoundCloudUrlSlug(seed.id);
+      if (slug) {
+        seedForQuery = { ...seed, name: slug.title, artist: slug.artist || seed.artist };
+      }
+    }
+    const query = buildRelatedSearchQuery(seedForQuery);
+    if (!query) return [];
+    const total = Math.max(1, fetchCount);
+    const raw = await this.ytdlp.run(
+      [
+        `scsearch${total}:${query}`,
+        "--dump-json",
+        "--flat-playlist",
+        "--no-warnings",
+        "--quiet",
+      ],
+      { platform: "soundcloud", source: "SoundCloud" },
+    );
+    return filterRelatedCandidates(parseSoundCloudJsonLines(raw), {
+      seed: seedForQuery,
+      seenIds: options?.excludeIds,
+      limit,
+    });
   }
 
   async getRecommendPlaylists(): Promise<Playlist[]> {

@@ -9,9 +9,16 @@ export function queueRequesterKey(scope: "teamspeak" | "web" | "guest", id = "")
   return createHash("sha256").update(scope).update("\0").update(id).digest("hex");
 }
 
+export function isAutoplaySong(song: QueuedSong | null | undefined): boolean {
+  return Boolean(song && (song[autoplay] === true || song.isAutoplay === true));
+}
+
 export function withQueueRequester<T extends QueuedSong>(song: T, name?: string, key?: string): T {
   const {
-    queueRequesterKey: _storedRequester, queuePriority: _storedPriority, queueAutoplay: _storedAutoplay,
+    queueRequesterKey: _storedRequester,
+    queuePriority: _storedPriority,
+    queueAutoplay: _storedAutoplay,
+    isAutoplay: _storedIsAutoplay,
     ...track
   } = song as T & SnapshotSong;
   const requestedBy = name?.trim();
@@ -37,12 +44,13 @@ export interface QueuedSong {
   coverUrl: string;
   duration: number; // seconds
   requestedBy?: string;
+  isAutoplay?: boolean;
   [requester]?: string;
   [priority]?: boolean;
   [autoplay]?: boolean;
 }
 
-type SnapshotSong = Omit<QueuedSong, "url" | typeof requester | typeof priority | typeof autoplay> & {
+type SnapshotSong = Omit<QueuedSong, "url" | "isAutoplay" | typeof requester | typeof priority | typeof autoplay> & {
   queueRequesterKey?: string;
   queuePriority?: true;
   queueAutoplay?: true;
@@ -79,16 +87,93 @@ export class PlayQueue {
     }
   }
 
+  private firstTrailingAutoplayIndex(): number {
+    const start = Math.max(0, this.currentIndex + 1);
+    let idx = this.songs.length;
+    while (idx > start && isAutoplaySong(this.songs[idx - 1])) {
+      idx--;
+    }
+    return idx;
+  }
+
+  private shiftIndicesAfterInsert(insertAt: number, count: number): void {
+    const shift = (i: number) => (i >= insertAt ? i + count : i);
+    this.playedIndices = new Set([...this.playedIndices].map(shift));
+    this.history = this.history.map(shift);
+    this.forwardStack = this.forwardStack.map(shift);
+  }
+
   add(song: QueuedSong): number {
-    this.songs.push(song);
+    const insertAt = this.firstTrailingAutoplayIndex();
+    if (insertAt === this.songs.length) {
+      this.songs.push(song);
+    } else {
+      this.songs.splice(insertAt, 0, song);
+      this.shiftIndicesAfterInsert(insertAt, 1);
+    }
     this.mutation++;
-    return this.rebalance() ? this.songs.lastIndexOf(song) : this.songs.length - 1;
+    return this.rebalance() ? this.songs.lastIndexOf(song) : insertAt;
   }
 
   addMany(songs: QueuedSong[]): void {
-    this.songs.push(...songs);
-    if (songs.length > 0) this.mutation++;
+    if (songs.length === 0) return;
+    const insertAt = this.firstTrailingAutoplayIndex();
+    if (insertAt === this.songs.length) {
+      this.songs.push(...songs);
+    } else {
+      this.songs.splice(insertAt, 0, ...songs);
+      this.shiftIndicesAfterInsert(insertAt, songs.length);
+    }
+    this.mutation++;
     this.rebalance();
+  }
+
+  /** Append a lookahead autoplay suggestion to the tail of the queue. */
+  addAutoplay(song: QueuedSong): number {
+    Object.defineProperty(song, autoplay, { value: true, configurable: true });
+    song.isAutoplay = true;
+    this.songs.push(song);
+    this.mutation++;
+    return this.songs.length - 1;
+  }
+
+  pendingCount(): number {
+    if (this.songs.length === 0) return 0;
+    return Math.max(0, this.songs.length - (this.currentIndex + 1));
+  }
+
+  pendingAutoplayCount(): number {
+    const start = Math.max(0, this.currentIndex + 1);
+    let count = 0;
+    for (let i = start; i < this.songs.length; i++) {
+      if (isAutoplaySong(this.songs[i])) count++;
+    }
+    return count;
+  }
+
+  /** Remove all pending autoplay tracks after currentIndex, keeping indices valid. */
+  clearPendingAutoplay(): QueuedSong[] {
+    const start = Math.max(0, this.currentIndex + 1);
+    const removed: QueuedSong[] = [];
+    const kept: QueuedSong[] = [];
+    const remap = new Map<number, number>();
+    for (let i = 0; i < this.songs.length; i++) {
+      const song = this.songs[i];
+      if (i >= start && isAutoplaySong(song)) {
+        removed.push(song);
+        continue;
+      }
+      remap.set(i, kept.length);
+      kept.push(song);
+    }
+    if (removed.length === 0) return removed;
+    this.mutation++;
+    this.songs = kept;
+    const mapIdx = (i: number) => remap.get(i);
+    this.playedIndices = new Set([...this.playedIndices].map(mapIdx).filter((i): i is number => i !== undefined));
+    this.history = this.history.map(mapIdx).filter((i): i is number => i !== undefined);
+    this.forwardStack = this.forwardStack.map(mapIdx).filter((i): i is number => i !== undefined);
+    return removed;
   }
 
   getMutation(): number {
@@ -99,6 +184,7 @@ export class PlayQueue {
   playAutoplay(song: QueuedSong): void {
     this.mutation++;
     Object.defineProperty(song, autoplay, { value: true, configurable: true });
+    song.isAutoplay = true;
     if (this.current()?.[autoplay] && this.currentIndex === this.songs.length - 1) {
       this.songs[this.currentIndex] = song;
     } else {
@@ -120,6 +206,7 @@ export class PlayQueue {
     if (!this.fair || this.mode === PlayMode.Random || this.mode === PlayMode.RandomLoop) return false;
     const start = this.currentIndex + 1;
     const priorityTracks: number[] = [];
+    const autoplayTracks: number[] = [];
     const groups = new Map<string | undefined, number[]>();
     for (let index = start; index < this.songs.length; index++) {
       const song = this.songs[index];
@@ -127,12 +214,23 @@ export class PlayQueue {
         priorityTracks.push(index);
         continue;
       }
+      if (isAutoplaySong(song)) {
+        autoplayTracks.push(index);
+        continue;
+      }
       const key = song[requester];
       const group = groups.get(key);
       if (group) group.push(index);
       else groups.set(key, [index]);
     }
-    if (groups.size < 2 && priorityTracks.every((index, offset) => index === start + offset)) return false;
+    const tailStart = this.songs.length - autoplayTracks.length;
+    if (
+      groups.size < 2 &&
+      priorityTracks.every((index, offset) => index === start + offset) &&
+      autoplayTracks.every((index, offset) => index === tailStart + offset)
+    ) {
+      return false;
+    }
 
     const lastPriority = priorityTracks.at(-1) ?? this.currentIndex;
     const lastRequester = this.songs[lastPriority]?.[requester];
@@ -142,12 +240,13 @@ export class PlayQueue {
       groups.set(lastRequester, previousGroup);
     }
     // Interleave each requester's first pending track, then each second
-    // track, and so on. Preserve request order within each group.
+    // track, and so on. Preserve request order within each group and keep
+    // pending autoplay tracks at the tail in relative order.
     const rounds: number[][] = [];
     for (const group of groups.values()) {
       group.forEach((index, round) => (rounds[round] ??= []).push(index));
     }
-    const order = [...priorityTracks, ...rounds.flat()];
+    const order = [...priorityTracks, ...rounds.flat(), ...autoplayTracks];
     const moved = new Map(order.map((index, offset) => [index, start + offset]));
     const remap = (index: number) => moved.get(index) ?? index;
     const pending = order.map(index => this.songs[index]);
@@ -492,11 +591,11 @@ export class PlayQueue {
    */
   snapshot(): QueueSnapshot {
     return {
-      songs: this.songs.map(({ url: _url, [requester]: key, [priority]: next, [autoplay]: automatic, ...song }) => ({
+      songs: this.songs.map(({ url: _url, isAutoplay: _isAutoplay, [requester]: key, [priority]: next, [autoplay]: automatic, ...song }) => ({
         ...song,
         ...(key && { queueRequesterKey: key }),
         ...(next && { queuePriority: true }),
-        ...(automatic && { queueAutoplay: true }),
+        ...((automatic || _isAutoplay) && { queueAutoplay: true }),
       })),
       currentIndex: this.currentIndex,
       mode: this.mode,

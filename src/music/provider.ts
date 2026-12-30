@@ -179,6 +179,13 @@ export interface SongUrlRequestOptions {
   refresh?: boolean;
 }
 
+export interface RelatedSongsOptions {
+  /** Maximum number of filtered related candidates to return. */
+  limit?: number;
+  /** Track IDs (raw or `<platform>:<id>`) to exclude from results. */
+  excludeIds?: ReadonlySet<string>;
+}
+
 export interface MusicProvider {
   readonly platform: Platform;
 
@@ -209,4 +216,5 @@ export interface MusicProvider {
     limit?: number
   ): Promise<ArtistSongPage>;
   getArtistAlbums?(artistId: string, limit?: number): Promise<Album[]>;
+  getRelatedSongs?(seed: Song, options?: RelatedSongsOptions): Promise<Song[]>;
 }

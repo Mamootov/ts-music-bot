@@ -1,6 +1,8 @@
 import {
   SongUrlUnavailable,
+  toPlayFailure,
   type MusicProvider,
+  type RelatedSongsOptions,
   type Song,
   type SongUrlResult,
   type Playlist,
@@ -9,6 +11,8 @@ import {
   type QrCodeResult,
   type AuthStatus,
 } from "./provider.js";
+import { blocksProviderForAdvance } from "../bot/url-retry.js";
+import { buildRelatedSearchQuery, filterRelatedCandidates } from "./related.js";
 import { YtDlpRunner } from "./ytdlp.js";
 
 interface YtDlpEntry {
@@ -31,6 +35,43 @@ function entryToSong(entry: YtDlpEntry): Song {
     coverUrl: entry.thumbnail ?? "",
     platform: "youtube",
   };
+}
+
+function extractYouTubeVideoId(idOrUrl: string): string | null {
+  const trimmed = idOrUrl.trim();
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
+    if (host === "youtu.be") {
+      const seg = parsed.pathname.split("/").filter(Boolean)[0] ?? "";
+      return /^[a-zA-Z0-9_-]{11}$/.test(seg) ? seg : null;
+    }
+    if (host === "youtube.com" || host === "music.youtube.com") {
+      const v = parsed.searchParams.get("v") ?? "";
+      if (/^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const parts = parsed.pathname.split("/").filter(Boolean);
+      if ((parts[0] === "shorts" || parts[0] === "embed" || parts[0] === "live") && /^[a-zA-Z0-9_-]{11}$/.test(parts[1] ?? "")) {
+        return parts[1];
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function parseJsonLines(raw: string): Song[] {
+  const songs: Song[] = [];
+  for (const line of raw.trim().split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      songs.push(entryToSong(JSON.parse(line) as YtDlpEntry));
+    } catch {
+      // skip malformed yt-dlp entry line
+    }
+  }
+  return songs;
 }
 
 export class YouTubeProvider implements MusicProvider {
@@ -128,6 +169,56 @@ export class YouTubeProvider implements MusicProvider {
     );
     const lines = raw.trim().split(/\r?\n/).filter(Boolean);
     return lines.map((line) => entryToSong(JSON.parse(line) as YtDlpEntry));
+  }
+
+  async getRelatedSongs(seed: Song, options?: RelatedSongsOptions): Promise<Song[]> {
+    const limit = Math.max(1, Math.min(25, options?.limit ?? 10));
+    const fetchCount = Math.min(25, limit + 6);
+    const videoId = seed.platform === "youtube" ? extractYouTubeVideoId(seed.id) : null;
+
+    if (videoId) {
+      const mixUrl = `https://www.youtube.com/watch?v=${videoId}&list=RD${videoId}`;
+      try {
+        const raw = await this.ytdlp.run(
+          [
+            mixUrl,
+            "--dump-json",
+            "--flat-playlist",
+            "--playlist-end",
+            String(fetchCount),
+            "--no-warnings",
+            "--quiet",
+          ],
+          {
+            timeoutMs: 25_000,
+            platform: "youtube",
+            source: "YouTube",
+            songId: videoId,
+            targetUrl: mixUrl,
+          },
+        );
+        const filtered = filterRelatedCandidates(parseJsonLines(raw), {
+          seed,
+          seenIds: options?.excludeIds,
+          limit,
+        });
+        if (filtered.length > 0) return filtered;
+      } catch (err) {
+        if (blocksProviderForAdvance(toPlayFailure("youtube", videoId, err).code)) {
+          throw err;
+        }
+        // Fall through to query search when the RD mix endpoint is unavailable.
+      }
+    }
+
+    const query = buildRelatedSearchQuery(seed);
+    if (!query) return [];
+    const searched = await this.search(query, fetchCount);
+    return filterRelatedCandidates(searched.songs, {
+      seed,
+      seenIds: options?.excludeIds,
+      limit,
+    });
   }
 
   async getRecommendPlaylists(): Promise<Playlist[]> {
