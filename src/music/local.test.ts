@@ -488,3 +488,20 @@ describe("LocalMusicProvider video upload, end to end (#149)", () => {
     expect(statSync(url).size).toBe(mp3.length); // byte-identical, not remuxed
   }, 60000);
 });
+
+describe("LocalMusicProvider hasSong and index relocation", () => {
+  it("reports file existence via hasSong and relocates stale index paths into uploadDir", async () => {
+    const rec = makeRecord("reloc");
+    rec.filePath = join(dir, "old-root", "local-audio", "reloc.mp3");
+    seed([rec]);
+
+    const p = new LocalMusicProvider(dir);
+    expect(p.hasSong("reloc")).toBe(true);
+    expect(p.hasSong("missing")).toBe(false);
+    expect((await p.getSongUrl("reloc"))?.url).toBe(join(dir, "reloc.mp3"));
+
+    rmSync(join(dir, "reloc.mp3"), { force: true });
+    expect(p.hasSong("reloc")).toBe(false);
+    expect(await p.getSongUrl("reloc")).toBeNull();
+  });
+});

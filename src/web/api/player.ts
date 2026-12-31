@@ -835,7 +835,17 @@ export function createPlayerRouter(
     }
     const limit = parseInt(req.query.limit as string) || 50;
     const records = database.getPlayHistory(req.params.botId, limit);
-    const history = records.map((r) => ({
+    const bot = botManager.getBot(req.params.botId);
+    let localProvider: { hasSong?: (id: string) => boolean } | undefined;
+    try {
+      localProvider = bot?.getProviderFor?.("local") as { hasSong?: (id: string) => boolean } | undefined;
+    } catch {
+      localProvider = undefined;
+    }
+    const visible = typeof localProvider?.hasSong === "function"
+      ? records.filter((r) => r.platform !== "local" || localProvider!.hasSong!(r.songId))
+      : records;
+    const history = visible.map((r) => ({
       rowId: r.id,
       id: r.songId,
       name: r.songName,
@@ -864,6 +874,9 @@ export function createPlayerRouter(
         return;
       }
       const deleted = database.deletePlayHistory(req.params.botId, [rowId]);
+      if (deleted > 0) {
+        botManager.getBot(req.params.botId)?.cleanupQueuedLocalSongs?.("history_deleted");
+      }
       res.json({ deleted });
     }
   );
@@ -879,7 +892,9 @@ export function createPlayerRouter(
       const body = (req.body ?? {}) as { ids?: unknown; all?: unknown };
       if (body.all === true && body.ids === undefined) {
         const deleted = database.clearPlayHistory(req.params.botId);
-        botManager.getBot(req.params.botId)?.listening?.clearRecap();
+        const bot = botManager.getBot(req.params.botId);
+        bot?.listening?.clearRecap();
+        if (deleted > 0) bot?.cleanupQueuedLocalSongs?.("history_deleted");
         res.json({ deleted });
         return;
       }
@@ -890,6 +905,9 @@ export function createPlayerRouter(
         return;
       }
       const deleted = database.deletePlayHistory(req.params.botId, ids);
+      if (deleted > 0) {
+        botManager.getBot(req.params.botId)?.cleanupQueuedLocalSongs?.("history_deleted");
+      }
       res.json({ deleted });
     }
   );

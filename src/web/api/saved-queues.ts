@@ -145,6 +145,7 @@ export function createSavedQueuesRouter(
     for (const { botId } of rooms) {
       botManager.getBot(botId)?.updateRoomSettings(readRoomSettings(database, botId));
     }
+    botManager.getAllBots?.()[0]?.cleanupQueuedLocalSongs?.("saved_queue_deleted");
     logger.info({ userId, id }, "saved queue deleted");
     res.json({ ok: true });
   });

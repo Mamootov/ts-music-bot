@@ -289,7 +289,15 @@ export class LocalMusicProvider implements MusicProvider {
       const raw = readFileSync(this.indexPath, "utf8");
       const parsed = JSON.parse(raw) as LocalSongRecord[];
       this.records = Array.isArray(parsed)
-        ? parsed.filter((r) => r && typeof r.id === "string" && typeof r.filePath === "string")
+        ? parsed
+            .filter((r) => r && typeof r.id === "string" && typeof r.filePath === "string")
+            .map((r) => {
+              if (!existsSync(r.filePath)) {
+                const relocated = path.join(this.uploadDir, path.basename(r.filePath));
+                if (existsSync(relocated)) return { ...r, filePath: relocated };
+              }
+              return r;
+            })
         : [];
     } catch {
       this.records = [];
@@ -418,6 +426,11 @@ export class LocalMusicProvider implements MusicProvider {
       .slice(offset, offset + limit)
       .map((r) => this.toSong(r));
     return { songs, playlists: [], albums: [] };
+  }
+
+  hasSong(songId: string): boolean {
+    const record = this.records.find((r) => r.id === songId);
+    return Boolean(record && existsSync(record.filePath));
   }
 
   async getSongUrl(songId: string): Promise<SongUrlResult | null> {

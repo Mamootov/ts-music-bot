@@ -349,13 +349,19 @@ export class BotManager extends EventEmitter {
     return Array.from(this.bots.values());
   }
 
-  /** Local upload ids still referenced by any bot's queue. The local provider
-   *  uses this to avoid deleting a file another queue/bot is still using. */
+  /** Local upload ids still referenced by any bot's live queue or persisted
+   *  history, favorites, saved queues, and queue snapshots. The local provider
+   *  uses this to avoid deleting a file that can still be replayed or restored. */
   getReferencedLocalSongIds(): Set<string> {
     const ids = new Set<string>();
     for (const bot of this.bots.values()) {
       for (const song of bot.getQueueManager().list()) {
         if (song.platform === "local") ids.add(song.id);
+      }
+    }
+    if (typeof this.database?.getReferencedLocalSongIds === "function") {
+      for (const id of this.database.getReferencedLocalSongIds()) {
+        ids.add(id);
       }
     }
     return ids;

@@ -168,6 +168,8 @@ export interface BotDatabase {
   saveQueueState(state: QueueStateRow): void;
   getQueueState(botId: string): QueueStateRow | null;
   clearQueueState(botId: string): void;
+  /** Local upload song IDs still referenced in persisted history, favorites, saved queues, or snapshots. */
+  getReferencedLocalSongIds(): Set<string>;
   close(): void;
 }
 
@@ -717,6 +719,18 @@ export function createDatabase(dbPath: string): BotDatabase {
   `);
   const selectQueueState = db.prepare("SELECT * FROM queue_state WHERE botId = ?");
   const deleteQueueState = db.prepare("DELETE FROM queue_state WHERE botId = ?");
+  const selectLocalHistoryIds = db.prepare(
+    "SELECT DISTINCT songId FROM play_history WHERE platform = 'local' AND TRIM(songId) <> ''",
+  );
+  const selectLocalFavoriteIds = db.prepare(
+    "SELECT DISTINCT songId FROM favorite_tracks WHERE platform = 'local' AND TRIM(songId) <> ''",
+  );
+  const selectLocalSavedQueues = db.prepare(
+    `SELECT songs FROM saved_queues WHERE songs LIKE '%"local"%'`,
+  );
+  const selectLocalQueueStates = db.prepare(
+    `SELECT songs FROM queue_state WHERE songs LIKE '%"local"%'`,
+  );
 
   return {
     db,
@@ -977,6 +991,30 @@ export function createDatabase(dbPath: string): BotDatabase {
 
     clearQueueState(botId) {
       deleteQueueState.run(botId);
+    },
+
+    getReferencedLocalSongIds() {
+      const ids = new Set<string>();
+      for (const row of selectLocalHistoryIds.all() as Array<{ songId: string }>) {
+        const id = row.songId.trim();
+        if (id) ids.add(id);
+      }
+      for (const row of selectLocalFavoriteIds.all() as Array<{ songId: string }>) {
+        const id = row.songId.trim();
+        if (id) ids.add(id);
+      }
+      for (const row of [
+        ...(selectLocalSavedQueues.all() as Array<{ songs: string }>),
+        ...(selectLocalQueueStates.all() as Array<{ songs: string }>),
+      ]) {
+        for (const song of parseSongs(row.songs)) {
+          if (song.platform === "local" && typeof song.id === "string") {
+            const id = song.id.trim();
+            if (id) ids.add(id);
+          }
+        }
+      }
+      return ids;
     },
 
     close() {
