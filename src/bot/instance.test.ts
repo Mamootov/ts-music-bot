@@ -2782,4 +2782,106 @@ describe("BotInstance related lookahead autoplay", () => {
       db.close();
     }
   });
+
+  it("prevents in-flight lookahead refill from cancelling playNext()->startRelatedAutoplay() and stops transition silence on real cancel", async () => {
+    const lookaheadLookup = deferred<any[]>();
+    const playNextLookup = deferred<any[]>();
+    let playerState: "idle" | "playing" = "playing";
+    const stopSpy = vi.fn((keepAlive?: boolean) => {
+      if (!keepAlive) playerState = "idle";
+      else playerState = "idle";
+    });
+    const resolveAndPlay = vi.fn(async () => {
+      playerState = "playing";
+      return true;
+    });
+    const { ctx, db, queue, ytGetRelated } = makeAutoplayCtx({
+      playNext: BotInstance.prototype.playNext,
+      resolveAndPlay,
+      voteSkipUsers: new Set(),
+      player: {
+        getState: () => playerState,
+        setLoudnessNormalization: vi.fn(),
+        stop: stopSpy,
+        stopWithFade: vi.fn(),
+        getVolume: () => 75,
+        getElapsed: () => 10,
+        getPlaybackSessionId: () => 1,
+      },
+    });
+    try {
+      queue.add({ id: "yt-seed", name: "Seed", artist: "Art", album: "YT", duration: 200, coverUrl: "", platform: "youtube" });
+      queue.play();
+
+      ytGetRelated
+        .mockReturnValueOnce(lookaheadLookup.promise)
+        .mockReturnValueOnce(playNextLookup.promise);
+
+      // Start background lookahead and let it enter ytGetRelated() before skipping.
+      ctx.scheduleRelatedAutoplayRefill();
+      await flushMicrotasks();
+      expect(ytGetRelated).toHaveBeenCalledTimes(1);
+
+      const nextPromise = ctx.playNext();
+      await flushMicrotasks();
+      expect(stopSpy).toHaveBeenCalledWith(true);
+      expect(ytGetRelated).toHaveBeenCalledTimes(2);
+
+      // Resolving the stale lookahead must NOT append to queue or cancel startRelatedAutoplay().
+      lookaheadLookup.resolve([
+        { id: "yt-stale", name: "Stale", artist: "Art", album: "YT", duration: 200, coverUrl: "", platform: "youtube" },
+      ]);
+      await flushMicrotasks();
+      expect(queue.list().map((s) => s.id)).toEqual(["yt-seed"]);
+
+      playNextLookup.resolve([
+        { id: "yt-fresh", name: "Fresh", artist: "Art", album: "YT", duration: 200, coverUrl: "", platform: "youtube" },
+        { id: "yt-fresh-2", name: "Fresh 2", artist: "Art", album: "YT", duration: 210, coverUrl: "", platform: "youtube" },
+      ]);
+      expect(await nextPromise).toBe(true);
+      expect(queue.current()?.id).toBe("yt-fresh");
+      expect(resolveAndPlay).toHaveBeenCalledTimes(1);
+
+      // Legitimate cancellation (autoplay turned off mid-lookup, same playbackRequest) stops transition silence.
+      ctx.relatedAutoplayCache.clear();
+      queue.clear();
+      queue.add({ id: "yt-seed-2", name: "Seed 2", artist: "Art", album: "YT", duration: 200, coverUrl: "", platform: "youtube" });
+      queue.play();
+      playerState = "playing";
+      stopSpy.mockClear();
+      const cancelLookup = deferred<any[]>();
+      ytGetRelated.mockReturnValueOnce(cancelLookup.promise);
+
+      const cancelPromise = ctx.playNext();
+      await flushMicrotasks();
+      expect(stopSpy).toHaveBeenCalledWith(true);
+      ctx.roomSettings.autoplayMode = "off";
+      cancelLookup.resolve([
+        { id: "yt-never", name: "Never", artist: "Art", album: "YT", duration: 200, coverUrl: "", platform: "youtube" },
+      ]);
+      expect(await cancelPromise).toBe(false);
+      expect(stopSpy).toHaveBeenLastCalledWith();
+
+      // Cancellation after a newer playbackRequest started must NOT call player.stop() on the new playback.
+      ctx.roomSettings.autoplayMode = "related";
+      ctx.relatedAutoplayCache.clear();
+      playerState = "playing";
+      stopSpy.mockClear();
+      const supersededLookup = deferred<any[]>();
+      ytGetRelated.mockReturnValueOnce(supersededLookup.promise);
+
+      const supersededPromise = ctx.playNext();
+      await flushMicrotasks();
+      expect(stopSpy).toHaveBeenCalledWith(true);
+      ctx.playbackRequest = Symbol("new-play");
+      ctx.roomSettings.autoplayMode = "off";
+      supersededLookup.resolve([
+        { id: "yt-superseded", name: "Superseded", artist: "Art", album: "YT", duration: 200, coverUrl: "", platform: "youtube" },
+      ]);
+      expect(await supersededPromise).toBe(false);
+      expect(stopSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      db.close();
+    }
+  });
 });

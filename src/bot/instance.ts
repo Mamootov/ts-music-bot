@@ -348,6 +348,7 @@ export class BotInstance extends EventEmitter {
   private autoplayRequest?: { listeners?: Set<number> };
   private autoplayCursor?: { queueId: number; updatedAt: string; index: number };
   private relatedAutoplayToken?: symbol;
+  private relatedAutoplayInFlight = false;
   private relatedAutoplayCache = new Map<string, { fetchedAt: number; songs: Song[] }>();
   private autoplaySeenIds = new Set<string>();
   private autoplaySeenFingerprints = new Set<string>();
@@ -3265,11 +3266,23 @@ export class BotInstance extends EventEmitter {
       return null;
     };
     const generation = this.lifecycleGeneration;
+    const initialPlaybackRequest = this.playbackRequest;
+    const enteredTransitionSilence = this.player.getState() !== "idle";
+    const stopTransitionSilenceIfIdle = () => {
+      if (
+        enteredTransitionSilence &&
+        this.playbackRequest === initialPlaybackRequest &&
+        this.player.getState() === "idle"
+      ) {
+        this.player.stop();
+      }
+    };
     const unchanged = (song: QueuedSong, request: symbol | undefined) =>
       this.connected && this.lifecycleGeneration === generation &&
       this.queue.current() === song && this.playbackRequest === request;
     try {
-      if (this.player.getState() !== "idle") this.player.stop(true);
+      this.relatedAutoplayToken = undefined;
+      if (enteredTransitionSilence) this.player.stop(true);
       this.voteSkipUsers.clear();
       const next = this.queue.next();
       if (next) {
@@ -3301,14 +3314,20 @@ export class BotInstance extends EventEmitter {
             : (this.roomAutoplayQueueId() !== null ? "saved" : "off");
         if (autoplayMode === "related") {
           const fallback = await this.startRelatedAutoplay(maxRetries, captureFailure);
-          if (fallback === "cancelled") return false;
+          if (fallback === "cancelled") {
+            stopTransitionSilenceIfIdle();
+            return false;
+          }
           if (fallback === "started") {
             this.emit("stateChange");
             return true;
           }
         } else if (naturalEnd && this.roomAutoplayQueueId() !== null) {
           const fallback = await this.startRoomAutoplay();
-          if (fallback === "cancelled") return false;
+          if (fallback === "cancelled") {
+            stopTransitionSilenceIfIdle();
+            return false;
+          }
           if (fallback === "started") {
             this.emit("stateChange");
             return true;
@@ -3513,7 +3532,7 @@ export class BotInstance extends EventEmitter {
   }
 
   private scheduleRelatedAutoplayRefill(): void {
-    if (!this.connected || this.autoPaused) return;
+    if (!this.connected || this.autoPaused || this.relatedAutoplayInFlight) return;
     if (this.effectiveAutoplayMode() !== "related") return;
     if (
       typeof this.queue?.getMode !== "function" ||
@@ -3534,6 +3553,7 @@ export class BotInstance extends EventEmitter {
     const generation = this.lifecycleGeneration;
     const isStillValid = () =>
       this.relatedAutoplayToken === token &&
+      !this.relatedAutoplayInFlight &&
       this.connected &&
       this.lifecycleGeneration === generation &&
       !this.autoPaused &&
@@ -3581,47 +3601,53 @@ export class BotInstance extends EventEmitter {
     maxRetries: number,
     onFailure?: (failure: PlayFailure) => void,
   ): Promise<"started" | "unavailable" | "cancelled"> {
+    this.relatedAutoplayToken = undefined;
     if (this.autoPaused) return "unavailable";
     const mode = this.queue.getMode();
     if (mode === PlayMode.Loop || mode === PlayMode.RandomLoop) return "unavailable";
     const seed = this.queue.current();
     if (!seed) return "unavailable";
 
-    const generation = this.lifecycleGeneration;
-    const mutation = this.queue.getMutation();
-    const isCurrent = () =>
-      this.connected &&
-      this.lifecycleGeneration === generation &&
-      !this.autoPaused &&
-      this.effectiveAutoplayMode() === "related" &&
-      this.queue.getMutation() === mutation;
+    this.relatedAutoplayInFlight = true;
+    try {
+      const generation = this.lifecycleGeneration;
+      const mutation = this.queue.getMutation();
+      const isCurrent = () =>
+        this.connected &&
+        this.lifecycleGeneration === generation &&
+        !this.autoPaused &&
+        this.effectiveAutoplayMode() === "related" &&
+        this.queue.getMutation() === mutation;
 
-    if (!(await this.hasHumanVoiceListeners())) {
-      return this.connected && this.lifecycleGeneration === generation ? "unavailable" : "cancelled";
-    }
-    if (!isCurrent()) return "cancelled";
-
-    const candidates = await this.fetchRelatedCandidates(seed, AUTOPLAY_LOOKAHEAD_COUNT);
-    if (!isCurrent()) return "cancelled";
-    if (candidates.length === 0) return "unavailable";
-
-    const addedCount = candidates.length;
-    for (const candidate of candidates) {
-      this.queue.addAutoplay(this.withRequester(candidate, "Autoplay"));
-    }
-
-    const attempts = Math.min(Math.max(1, maxRetries), addedCount);
-    for (let i = 0; i < attempts && this.connected && this.lifecycleGeneration === generation; i++) {
-      const next = this.queue.next();
-      if (!next) break;
-      const playback = this.resolveAndPlay(next, onFailure);
-      const request = this.playbackRequest;
-      if (await playback) return "started";
-      if (!this.connected || this.lifecycleGeneration !== generation || this.playbackRequest !== request) {
-        return "cancelled";
+      if (!(await this.hasHumanVoiceListeners())) {
+        return this.connected && this.lifecycleGeneration === generation ? "unavailable" : "cancelled";
       }
+      if (!isCurrent()) return "cancelled";
+
+      const candidates = await this.fetchRelatedCandidates(seed, AUTOPLAY_LOOKAHEAD_COUNT);
+      if (!isCurrent()) return "cancelled";
+      if (candidates.length === 0) return "unavailable";
+
+      const addedCount = candidates.length;
+      for (const candidate of candidates) {
+        this.queue.addAutoplay(this.withRequester(candidate, "Autoplay"));
+      }
+
+      const attempts = Math.min(Math.max(1, maxRetries), addedCount);
+      for (let i = 0; i < attempts && this.connected && this.lifecycleGeneration === generation; i++) {
+        const next = this.queue.next();
+        if (!next) break;
+        const playback = this.resolveAndPlay(next, onFailure);
+        const request = this.playbackRequest;
+        if (await playback) return "started";
+        if (!this.connected || this.lifecycleGeneration !== generation || this.playbackRequest !== request) {
+          return "cancelled";
+        }
+      }
+      return "unavailable";
+    } finally {
+      this.relatedAutoplayInFlight = false;
     }
-    return "unavailable";
   }
 
   private async startRoomAutoplay(): Promise<"started" | "unavailable" | "cancelled"> {
